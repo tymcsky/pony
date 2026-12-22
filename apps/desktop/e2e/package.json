@@ -1,0 +1,7 @@
+{
+  "name": "pony-desktop-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node run.mjs" },
+  "dependencies": { "playwright-core": "^1.58.0" }
+}

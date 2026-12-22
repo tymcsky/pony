@@ -1,0 +1,436 @@
+import { ArrowUp, ChevronDown, Folder, ImagePlus, Plus, Slash, Square, X } from "lucide-react";
+import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Effort, ImageData, Mode } from "../api";
+import type { SessionView } from "../session";
+import {
+  call,
+  chooseFolder,
+  configure,
+  emptyDraft,
+  NEW,
+  pickFolder,
+  trust,
+  send,
+  sendMessage,
+  setDraft,
+  setMode,
+  slashCommands,
+  toast,
+  useStore,
+} from "../store";
+import { folderName, IconButton, Menu, type MenuItem, Meter, shortNumber } from "./parts";
+
+export const MODES: Record<Mode, [string, string]> = {
+  ask: ["Ask", "Asks about each change and each command"],
+  accept_edits: ["Accept edits", "Changes project files, and asks about commands"],
+  plan: ["Plan", "Changes nothing until you approve a plan"],
+};
+export const EFFORTS: Record<Effort, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Very high",
+  max: "Maximum",
+};
+const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_IMAGE = 10 * 1024 * 1024;
+
+interface Suggestion {
+  label: string;
+  description?: string;
+  pick: () => void;
+}
+
+export function Composer({ view }: { view?: SessionView }) {
+  const active = useStore((state) => state.active);
+  const key = active ?? NEW;
+  const draft = useStore((state) => state.drafts[key]) ?? emptyDraft;
+  const session = useStore((state) => (active ? state.sessions[active] : undefined));
+  const folder = useStore((state) => (active ? session?.cwd : state.folder)) ?? null;
+  const project = useStore((state) => (folder ? state.projects[folder] : undefined));
+  const connected = useStore((state) => state.connection === "ready");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const files = useRef<HTMLInputElement>(null);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [chosen, setChosen] = useState(0);
+  const [sending, setSending] = useState(false);
+  const { text, images } = draft;
+  const working = !!view?.workingSince;
+
+  useLayoutEffect(() => {
+    const area = field.current!;
+    area.style.height = "0";
+    area.style.height = `${Math.min(area.scrollHeight, window.innerHeight * 0.4)}px`;
+  }, [text]);
+  useEffect(() => field.current?.focus(), [key]);
+
+  // What is typed after `/` at the start, or after `@`.
+  const update = async (value: string, cursor: number) => {
+    setDraft(key, { text: value });
+    const before = value.slice(0, cursor);
+    const slash = /^\/([\w-]*)$/.exec(before);
+    if (slash) {
+      const found = slashCommands(active, project).filter(({ name }) => name.startsWith(slash[1]!));
+      setChosen(0);
+      setSuggestions(
+        found.map((command) => ({
+          label: `/${command.name}`,
+          description: command.description,
+          pick: () => {
+            setSuggestions([]);
+            if (command.takesText) setDraft(key, { text: `/${command.name} ` });
+            else {
+              setDraft(key, { text: "" });
+              command.run("");
+            }
+            field.current?.focus();
+          },
+        })),
+      );
+      return;
+    }
+    const mention = /(^|\s)@([^\s@]*)$/.exec(before);
+    if (!mention || !folder) return setSuggestions([]);
+    const query = mention[2]!;
+    const paths = await call("workspace/find", { cwd: folder, query }).catch(() => []);
+    // The user may have gone on typing.
+    if (field.current?.value !== value) return;
+    setChosen(0);
+    setSuggestions(
+      paths.slice(0, 8).map((path) => ({
+        label: path,
+        pick: () => {
+          const start = before.slice(0, before.length - query.length - 1);
+          setDraft(key, { text: `${start}${path} ${value.slice(cursor)}` });
+          setSuggestions([]);
+          field.current?.focus();
+        },
+      })),
+    );
+  };
+
+  const submit = async () => {
+    const message = text.trim();
+    if ((!message && images.length === 0) || sending || !connected) return;
+    setSuggestions([]);
+    const command = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(message);
+    if (command) {
+      const known = slashCommands(active, project).find(({ name }) => name === command[1]);
+      if (known) {
+        setDraft(key, emptyDraft);
+        return known.run(command[2] ?? "");
+      }
+    }
+    setSending(true);
+    setDraft(key, emptyDraft);
+    const sent = await sendMessage(message, images);
+    // Nothing that the user wrote gets lost.
+    if (!sent) setDraft(key, { text: message, images });
+    setSending(false);
+  };
+
+  const attach = async (list: Iterable<File>) => {
+    for (const file of list) {
+      if (!IMAGES.includes(file.type)) {
+        toast(`${file.name} is not a picture. Write @ to name a file of the project.`, true);
+        continue;
+      }
+      if (file.size > MAX_IMAGE) {
+        toast(`${file.name} is larger than 10 MB.`, true);
+        continue;
+      }
+      const image = await readImage(file);
+      const now = useStore.getState().drafts[key]?.images ?? [];
+      setDraft(key, { images: [...now, image] });
+    }
+  };
+  const paste = (event: ClipboardEvent) => {
+    const pasted = [...event.clipboardData.files];
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    void attach(pasted);
+  };
+  const drop = (event: DragEvent) => {
+    event.preventDefault();
+    void attach(event.dataTransfer.files);
+  };
+
+  return (
+    <div className="composer-area">
+      {suggestions.length > 0 && (
+        <ul className="suggestions" role="listbox" id="suggestions" aria-label="Suggestions">
+          {suggestions.map((suggestion, index) => (
+            <li
+              key={suggestion.label}
+              id={`suggestion-${index}`}
+              role="option"
+              aria-selected={index === chosen}
+              ref={(element) => {
+                if (index === chosen) element?.scrollIntoView({ block: "nearest" });
+              }}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                suggestion.pick();
+              }}
+            >
+              <span>{suggestion.label}</span>
+              {suggestion.description && <small>{suggestion.description}</small>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="composer"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={drop}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {images.length > 0 && (
+          <div className="attached">
+            {images.map((image, index) => (
+              <figure key={index}>
+                <img src={`data:${image.media_type};base64,${image.data}`} alt={`Attached picture ${index + 1}`} />
+                <IconButton
+                  label="Remove the picture"
+                  onClick={() => setDraft(key, { images: images.filter((_, at) => at !== index) })}
+                >
+                  <X size={12} />
+                </IconButton>
+              </figure>
+            ))}
+          </div>
+        )}
+        <textarea
+          id="prompt"
+          ref={field}
+          rows={1}
+          aria-label="Message"
+          aria-controls="suggestions"
+          aria-activedescendant={suggestions.length > 0 ? `suggestion-${chosen}` : undefined}
+          placeholder={
+            working ? "Add something while Pony works" : active ? "Reply" : "What should Pony do? Write / for commands, @ for files"
+          }
+          value={text}
+          onChange={({ target }) => void update(target.value, target.selectionStart)}
+          onBlur={() => setSuggestions([])}
+          onPaste={paste}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (suggestions.length > 0) {
+              const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+              if (step) {
+                event.preventDefault();
+                setChosen((chosen + step + suggestions.length) % suggestions.length);
+                return;
+              }
+              if (event.key === "Enter" || event.key === "Tab") {
+                event.preventDefault();
+                suggestions[chosen]?.pick();
+                return;
+              }
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setSuggestions([]);
+                return;
+              }
+            }
+            if (event.key === "Tab" && event.shiftKey) {
+              event.preventDefault();
+              const modes = Object.keys(MODES) as Mode[];
+              const mode = view?.mode ?? useStore.getState().mode;
+              setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!);
+            }
+            if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+        />
+        <div className="composer-row">
+          <Menu
+            up
+            label="Add"
+            className="icon"
+            button={<Plus size={18} />}
+            items={[
+              { label: "Attach a picture", icon: <ImagePlus size={15} />, onPick: () => files.current?.click() },
+              {
+                label: "Commands and skills",
+                icon: <Slash size={15} />,
+                onPick: () => {
+                  field.current?.focus();
+                  void update("/", 1);
+                },
+              },
+            ]}
+          />
+          <input
+            ref={files}
+            type="file"
+            accept={IMAGES.join()}
+            multiple
+            hidden
+            onChange={({ target }) => {
+              void attach([...(target.files ?? [])]);
+              target.value = "";
+            }}
+          />
+          <span className="space" />
+          {working && !text.trim() ? (
+            <button
+              type="button"
+              className="send stop"
+              title="Stop (Esc)"
+              aria-label="Stop"
+              onClick={() => active && void send(active, { type: "interrupt" })}
+            >
+              <Square size={13} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="send"
+              title="Send (Enter)"
+              aria-label="Send"
+              disabled={(!text.trim() && images.length === 0) || sending || !connected}
+            >
+              <ArrowUp size={18} />
+            </button>
+          )}
+        </div>
+      </form>
+      <Controls view={view} folder={folder} />
+    </div>
+  );
+}
+
+function readImage(file: File): Promise<ImageData> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result).split(",")[1] ?? "";
+      resolve({ media_type: file.type, data });
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function Controls({ view, folder }: { view?: SessionView; folder: string | null }) {
+  const { active, sessions, projects, newModel, newEffort } = useStore();
+  const project = folder ? projects[folder] : undefined;
+  const session = active ? sessions[active] : undefined;
+  const chosenMode = useStore((state) => state.mode);
+  const mode = active ? (view?.lastSeq ? view.mode : (session?.mode ?? "ask")) : chosenMode;
+  const model = active ? view?.model || session?.model || "" : (newModel ?? project?.model ?? "");
+  const effort = active ? (view?.lastSeq ? view.effort : session?.effort) : (newEffort ?? project?.effort);
+  const known = project?.models ?? [];
+  const models = known.some(({ id }) => id === model) || !model ? known : [{ id: model, name: model, efforts: [] }, ...known];
+  const efforts = models.find(({ id }) => id === model)?.efforts;
+  const shownEfforts = efforts?.length ? efforts : (Object.keys(EFFORTS) as Effort[]);
+
+  const folders = [...new Set(Object.values(sessions).toSorted((a, b) => b.updated_ms - a.updated_ms).map(({ cwd }) => cwd))];
+  if (folder && !folders.includes(folder)) folders.unshift(folder);
+  const folderItems: MenuItem[] = [
+    ...folders.slice(0, 10).map((cwd) => ({
+      label: folderName(cwd),
+      hint: cwd,
+      checked: cwd === folder,
+      onPick: () => chooseFolder(cwd),
+    })),
+    ...(folders.length > 0 ? ["line" as const] : []),
+    { label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() },
+    ...(folder && project
+      ? [
+          {
+            label: "Trust this project's settings",
+            hint: "Its hooks and MCP servers can start, and it can allow tool calls",
+            checked: project.trusted,
+            onPick: () => void trust(folder, !project.trusted),
+          },
+        ]
+      : []),
+  ];
+  const used = view?.contextUsed || session?.context_tokens || 0;
+  const limit = session?.context_limit;
+  return (
+    <div className="controls">
+      {active ? (
+        <span className="control still" title={folder ?? ""}>
+          <Folder size={14} /> {folder && folderName(folder)}
+        </span>
+      ) : (
+        <Menu
+          up
+          label="Project folder"
+          className="control"
+          button={
+            <>
+              <Folder size={14} /> {folder ? folderName(folder) : "Choose a folder"} <ChevronDown size={13} />
+            </>
+          }
+          items={folderItems}
+        />
+      )}
+      <Menu
+        up
+        id="mode-menu"
+        label="Permission mode (Ctrl+Shift+M)"
+        className={`control mode-${mode}`}
+        button={
+          <>
+            {MODES[mode][0]} <ChevronDown size={13} />
+          </>
+        }
+        items={(Object.keys(MODES) as Mode[]).map((value) => ({
+          label: MODES[value][0],
+          hint: MODES[value][1],
+          checked: value === mode,
+          onPick: () => setMode(value),
+        }))}
+      />
+      <span className="space" />
+      <Menu
+        up
+        end
+        id="model-menu"
+        label="Model and effort (Ctrl+Shift+I)"
+        className="control"
+        button={
+          <>
+            <span className="model-name">{model || "Model"}</span>
+            {effort && <span className="effort">{EFFORTS[effort]}</span>} <ChevronDown size={13} />
+          </>
+        }
+        items={[
+          { heading: "Model" },
+          ...models.map(({ id, name }) => ({
+            label: name,
+            checked: id === model,
+            onPick: () => configure({ model: id }),
+          })),
+          { heading: "Effort" },
+          ...shownEfforts.map((value) => ({
+            label: EFFORTS[value],
+            checked: value === effort,
+            onPick: () => configure({ effort: value }),
+          })),
+        ]}
+      />
+      {active && limit ? (
+        <button
+          type="button"
+          className="control"
+          aria-label={`${shortNumber(used)} of ${shortNumber(limit)} tokens of context used`}
+          title={`${shortNumber(used)} of ${shortNumber(limit)} tokens of context used`}
+          onClick={() => useStore.setState({ rail: true, pane: null })}
+        >
+          <Meter share={used / limit} /> {Math.round((used / limit) * 100)}%
+        </button>
+      ) : null}
+    </div>
+  );
+}

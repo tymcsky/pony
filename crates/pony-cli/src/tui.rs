@@ -63,28 +63,10 @@ const HELP: &str = "\
 Shift+Tab switches the mode. Enter sends, also while Pony works. Ctrl+J starts a new line, and so does \\ before Enter.
 Esc stops the current work. Ctrl+C twice leaves.";
 
-const COMMIT: &str = "Commit the current changes. Look at the status, the diff and the latest \
-commit messages first, and add only the files that belong to the change.";
-
-const INIT: &str = "Write an AGENTS.md in the project folder, which coding agents read at the start \
-of each session. Look at the README, the build files, the CI settings and the folder structure \
-first. Say how to build, how to test, how to run a single test and how to check the style, with \
-commands that you found in the project. Then say what each main part does, and which rules of the \
-project the code alone does not show. Leave out what is obvious and general advice, and stay under \
-60 lines. If there is an AGENTS.md or a CLAUDE.md already, improve that file instead.";
-
-const REVIEW: &str = "Review code for bugs, and change nothing. Work in this order:
-1. Find out what belongs to the review. If it is more than three files, make a task list with one \
-task for each folder or group of files.
-2. Read one group at a time, with the code it depends on where you need it. After each group, write \
-down what you found, each with its path, its line and what goes wrong, and mark the task as done. Do \
-not go back to a finished group.
-3. For each finding, check in the code that it can really happen. Drop it if you cannot name an \
-input or a state that leads to it.
-4. Answer with the findings, the most serious ones first, and say which files you did not look at. \
-Leave out matters of taste. If there is nothing, say so.
-
-What to review: ";
+// The desktop app offers the same.
+const COMMIT: &str = include_str!("../prompts/commit.md");
+const INIT: &str = include_str!("../prompts/init.md");
+const REVIEW: &str = include_str!("../prompts/review.md");
 
 const MODES: &str = "\
 ask           asks about each change and each command

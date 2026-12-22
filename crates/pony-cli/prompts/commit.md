@@ -1,0 +1,1 @@
+Commit the current changes. Look at the status, the diff and the latest commit messages first, and add only the files that belong to the change.
