@@ -34,8 +34,39 @@ struct File {
     shell: Option<PathBuf>,
     max_cost_usd: Option<f64>,
     base_url: Option<String>,
+    checkpoints: Option<bool>,
+    #[serde(default)]
+    sandbox: FileSandbox,
     #[serde(default)]
     permissions: FileRules,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileSandbox {
+    enabled: Option<bool>,
+    network: Option<bool>,
+    #[serde(default)]
+    write: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxSettings {
+    pub enabled: bool,
+    /// Whether commands may use the network.
+    pub network: bool,
+    /// More folders that commands may write to.
+    pub write: Vec<PathBuf>,
+}
+
+impl Default for SandboxSettings {
+    fn default() -> Self {
+        SandboxSettings {
+            enabled: true,
+            network: false,
+            write: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -49,7 +80,7 @@ struct FileRules {
     deny: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub model: Option<String>,
     pub effort: Option<Effort>,
@@ -59,9 +90,28 @@ pub struct Settings {
     /// Another server with the Anthropic API, such as llama-server. It is only read from the user's
     /// own file, because the server gets to see everything.
     pub base_url: Option<String>,
+    /// Whether the project's files are saved before each turn.
+    pub checkpoints: bool,
+    pub sandbox: SandboxSettings,
     pub rules: Rules,
     /// Things the user should know, such as project settings that were ignored.
     pub warnings: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            model: None,
+            effort: None,
+            shell: None,
+            max_cost_usd: None,
+            base_url: None,
+            checkpoints: true,
+            sandbox: SandboxSettings::default(),
+            rules: Rules::default(),
+            warnings: Vec::new(),
+        }
+    }
 }
 
 impl Settings {
@@ -110,6 +160,11 @@ impl Settings {
             self.effort = file.effort.or(self.effort);
             self.shell = file.shell.or(self.shell.take());
             self.max_cost_usd = file.max_cost_usd.or(self.max_cost_usd);
+            self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
+            let sandbox = &mut self.sandbox;
+            sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
+            sandbox.network = file.sandbox.network.unwrap_or(sandbox.network);
+            sandbox.write.extend(file.sandbox.write);
             return Ok(());
         }
         let mut ignored = Vec::new();
@@ -124,6 +179,17 @@ impl Settings {
         }
         if file.max_cost_usd.is_some() {
             ignored.push("cost limit");
+        }
+        if file.checkpoints.is_some() {
+            ignored.push("checkpoints setting");
+        }
+        let FileSandbox {
+            enabled,
+            network,
+            write,
+        } = &file.sandbox;
+        if enabled.is_some() || network.is_some() || !write.is_empty() {
+            ignored.push("sandbox settings");
         }
         if !ignored.is_empty() {
             self.warnings.push(format!(
@@ -206,7 +272,7 @@ mod tests {
         write(
             &root.join(".poney"),
             "config.toml",
-            "model = 'b'\nbase_url = 'http://x'\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
+            "model = 'b'\nbase_url = 'http://x'\n[sandbox]\nenabled = false\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
         );
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!(settings.model.as_deref(), Some("a"));
@@ -215,12 +281,14 @@ mod tests {
             (1, 1)
         );
         assert_eq!(settings.warnings.len(), 2);
+        assert!(settings.sandbox.enabled);
 
         set_trusted(&home, &root, true).unwrap();
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!(settings.model.as_deref(), Some("b"));
         assert_eq!(settings.effort, Some(Effort::High));
         assert_eq!(settings.rules.allow.len(), 2);
+        assert!(!settings.sandbox.enabled);
         assert_eq!(settings.base_url, None);
 
         set_trusted(&home, &root, false).unwrap();

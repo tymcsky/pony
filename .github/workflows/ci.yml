@@ -15,6 +15,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # The sandbox tests fail, instead of being skipped, if there is no sandbox.
+  PONEY_REQUIRE_SANDBOX: 1
 
 jobs:
   test:
@@ -33,6 +35,12 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install bubblewrap and allow it to work
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked --no-fail-fast

@@ -154,6 +154,11 @@ pub fn approval(approval: &Approval, width: usize) -> Vec<Line> {
         let lines = mark.add(text::printable(&approval.title), plain().bold());
         return wrap_all(vec![lines], width, "  ");
     }
+    if approval.tool == "present_plan" {
+        let mut lines = vec![mark.add("The plan:", plain().bold()), Line::default()];
+        lines.extend(markdown::render(&approval.detail, width));
+        return lines;
+    }
     if approval.tool == "shell" {
         let detail = text::printable(&approval.detail);
         let mut lines = vec![mark.add("Run this command:", plain())];

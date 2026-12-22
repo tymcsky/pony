@@ -19,7 +19,7 @@ use crossterm::{
 use futures_util::StreamExt;
 use poney_engine::{Approvals, Thread};
 use poney_protocol::{
-    Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Item, ItemKind,
+    Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Item, ItemKind, Mode,
     NoticeLevel, TurnStatus,
 };
 use poney_providers::{MODELS, model_info};
@@ -33,6 +33,11 @@ use screen::{Line, Live, Screen, color, dim, plain};
 const HELP: &str = "\
 /model [name]    show the models, or switch to one
 /effort <level>  low, medium, high, xhigh or max
+/mode [name]     what is allowed without asking: ask, accept-edits or plan
+/undo            take back the last turn, with its changes to files
+/undo files      take back only the changes to files
+/redo            bring back the files that the last undo changed
+/sandbox         whether commands are sandboxed
 /cost            what this session has used
 /image <file>    attach an image to the next message
 /commit          commit the changes
@@ -40,11 +45,16 @@ const HELP: &str = "\
 /new, /clear     start a new session
 /quit            leave
 
-Enter sends, also while Poney works. Ctrl+J starts a new line, and so does \\ before Enter.
+Shift+Tab switches the mode. Enter sends, also while Poney works. Ctrl+J starts a new line, and so does \\ before Enter.
 Esc stops the current work. Ctrl+C twice leaves.";
 
 const COMMIT: &str = "Commit the current changes. Look at the status, the diff and the latest \
 commit messages first, and add only the files that belong to the change.";
+
+const MODES: &str = "\
+ask           asks about each change and each command
+accept-edits  changes files in the project without asking, and asks about commands
+plan          changes nothing, and asks you to approve a plan first";
 
 /// An answer only counts after this long without a key press. Otherwise a question that appears
 /// while the user writes a message would take the next letter as the answer.
@@ -168,8 +178,10 @@ impl App {
                         Next::Quit => break,
                         Next::NewSession => {
                             let (model, effort) = thread.model();
+                            let mode = thread.mode();
                             thread.close().await;
                             thread = self.session.start_new(Approvals::Ask, model, effort)?;
+                            thread.send(Command::SetMode { mode });
                             self.reset();
                             events = self.open(&thread);
                         }
@@ -256,7 +268,26 @@ impl App {
             }
             Event::UsageUpdated { usage, .. } => self.context = usage.context() + usage.output,
             Event::Notice { level, message } => self.notice(level, &message),
+            Event::FilesRestored {
+                files,
+                conversation,
+                redo,
+                ..
+            } => {
+                let mut message = match (redo, conversation) {
+                    (true, _) => "Brought the changes back.".to_owned(),
+                    (false, true) => "Took back the last turn.".to_owned(),
+                    (false, false) => "Took back the changes of the last turn.".to_owned(),
+                };
+                match files.is_empty() {
+                    true => message.push_str(" No file changed."),
+                    false => message.push_str(&format!(" Files:\n  {}", files.join("\n  "))),
+                }
+                self.info(&message);
+            }
             Event::ThreadStarted { .. }
+            | Event::ModeChanged { .. }
+            | Event::CheckpointSaved { .. }
             | Event::ThreadRenamed { .. }
             | Event::ThreadConfigured { .. } => {}
         }
@@ -458,6 +489,14 @@ impl App {
         let totals = thread.totals();
         let mut parts = vec![format!("{model} ({effort})")];
         let more = if totals.cost_incomplete { "+" } else { "" };
+        match thread.mode() {
+            Mode::Ask => {}
+            Mode::AcceptEdits => parts.insert(0, "accept edits".into()),
+            Mode::Plan => parts.insert(0, "plan mode".into()),
+        }
+        if self.session.sandbox.is_none() {
+            parts.push("no sandbox".into());
+        }
         parts.push(format!("${:.2}{more}", totals.cost_usd));
         if let Some(info) = model_info(&model)
             && self.context > 0
@@ -530,6 +569,15 @@ impl App {
         }
         self.quit_asked = None;
 
+        if key.code == KeyCode::BackTab {
+            let mode = match thread.mode() {
+                Mode::Ask => Mode::AcceptEdits,
+                Mode::AcceptEdits => Mode::Plan,
+                Mode::Plan => Mode::Ask,
+            };
+            thread.send(Command::SetMode { mode });
+            return Ok(Next::Go);
+        }
         if self.declining {
             match key.code {
                 KeyCode::Esc => self.declining = false,
@@ -670,6 +718,34 @@ impl App {
                 }
                 Err(message) => self.notice(NoticeLevel::Error, &message),
             },
+            ("mode", "") => self.info(&format!("{MODES}\n\nNow: {}", thread.mode())),
+            ("mode", name) => match name.parse::<Mode>() {
+                Ok(mode) => {
+                    thread.send(Command::SetMode { mode });
+                    self.info(&format!("The mode is now {mode}."));
+                }
+                Err(message) => self.notice(NoticeLevel::Error, &message),
+            },
+            ("undo", "") => thread.send(Command::Undo { conversation: true }),
+            ("undo", "files") => thread.send(Command::Undo {
+                conversation: false,
+            }),
+            ("undo", _) => self.notice(NoticeLevel::Error, "Use /undo or /undo files."),
+            ("redo", _) => thread.send(Command::Redo),
+            ("sandbox", _) => {
+                let message = match &self.session.sandbox {
+                    None => "Commands run without a sandbox. They can do whatever you can do.",
+                    Some(sandbox) if sandbox.blocks_network() => {
+                        "Commands can write only to the project and a temporary folder, and have \
+                         no network. Poney asks before it runs one outside the sandbox."
+                    }
+                    Some(_) => {
+                        "Commands can write only to the project and a temporary folder. They can \
+                         use the network. Poney asks before it runs one outside the sandbox."
+                    }
+                };
+                self.info(message);
+            }
             ("cost", _) => {
                 let totals = thread.totals();
                 let usage = totals.usage;

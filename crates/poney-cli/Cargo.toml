@@ -24,6 +24,7 @@ keyring.workspace = true
 poney-engine.workspace = true
 poney-protocol.workspace = true
 poney-providers.workspace = true
+poney-sandbox.workspace = true
 poney-store.workspace = true
 poney-tools.workspace = true
 pulldown-cmark.workspace = true

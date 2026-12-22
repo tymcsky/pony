@@ -1,23 +1,28 @@
 //! The agent loop.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::future::join_all;
 use poney_protocol::{
-    Approval, Decision, Event, Item, ItemKind, NoticeLevel, ToolStatus, TurnStatus,
+    Approval, Checkpoint, Decision, Event, Item, ItemKind, Mode, NoticeLevel, ToolStatus,
+    TurnStatus,
     model::{Block, Message, ToolSpec},
     new_id,
 };
 use poney_providers::{
     ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd, model_info,
 };
-use poney_tools::{Prepared, Running, Tool, ToolOutput};
+use poney_tools::{Access, Prepared, Running, Tool, ToolOutput};
 use serde_json::Value;
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{Approvals, Shared, ThreadConfig, Totals};
-use crate::permissions::Verdict;
+use super::{Approvals, History, Job, Shared, ThreadConfig, Totals};
+use crate::{instructions, permissions::Verdict, prompt};
 
 /// How often a reply that broke off is requested again.
 const MAX_RETRIES: u32 = 3;
@@ -37,6 +42,11 @@ pub struct Worker {
     pub messages: Vec<Message>,
     /// Goes in front of the first message.
     pub opening: Option<String>,
+    pub history: History,
+    /// The mode that the model knows about.
+    pub told: Mutex<Option<Mode>>,
+    /// Things that happened between turns and that the model has to know.
+    pub notes: Vec<String>,
 }
 
 struct Call {
@@ -46,6 +56,115 @@ struct Call {
 }
 
 impl Worker {
+    /// Saves the files before a turn, so that it can be undone.
+    pub async fn checkpoint(&mut self) {
+        let files = match &self.config.checkpoints {
+            None => None,
+            Some(checkpoints) => match checkpoints.save().await {
+                Ok(tree) => Some(tree),
+                Err(error) => {
+                    // It would fail again each time.
+                    self.config.checkpoints = None;
+                    let message = format!(
+                        "The files could not be saved, so /undo cannot bring them back in this \
+                         session: {error}."
+                    );
+                    self.shared.hub.notice(NoticeLevel::Warning, message);
+                    None
+                }
+            },
+        };
+        let messages = self.messages.len();
+        let checkpoint = Checkpoint { files, messages };
+        self.emit(Event::CheckpointSaved { checkpoint });
+    }
+
+    fn emit(&mut self, event: Event) {
+        self.history.follow(&event);
+        self.shared.hub.emit(event);
+    }
+
+    pub async fn job(&mut self, job: Job) -> Result<(), String> {
+        let (tree, messages, redo) = match job {
+            Job::Undo { conversation } => {
+                let last = self.history.checkpoints.last().cloned();
+                let last = last.ok_or("There is nothing to undo.")?;
+                if last.files.is_none() && !conversation {
+                    return Err("The files were not saved before the last turn.".into());
+                }
+                (last.files, conversation.then_some(last.messages), false)
+            }
+            Job::Redo => {
+                let tree = self.history.undone.clone();
+                (Some(tree.ok_or("There is nothing to redo.")?), None, true)
+            }
+        };
+        let (mut files, mut before) = (Vec::new(), String::new());
+        if let Some(tree) = tree {
+            let checkpoints = self.config.checkpoints.as_ref();
+            let checkpoints = checkpoints.ok_or("Files are not saved in this session.")?;
+            let restored = checkpoints.restore(&tree).await;
+            let restored = restored.map_err(|error| {
+                format!("The files could not be brought back completely: {error}.")
+            })?;
+            (files, before) = (restored.files, restored.before);
+        }
+        match messages {
+            Some(messages) => self.rewind(messages)?,
+            None if files.is_empty() => {}
+            None => {
+                let what = match redo {
+                    true => "brought back the changes to files that they had undone",
+                    false => "undid the changes to files from the last turn",
+                };
+                let files = files.join(", ");
+                self.notes
+                    .push(format!("The person {what}. These files changed: {files}"));
+            }
+        }
+        self.emit(Event::FilesRestored {
+            files,
+            before,
+            conversation: messages.is_some(),
+            redo,
+        });
+        Ok(())
+    }
+
+    fn rewind(&mut self, messages: usize) -> Result<(), String> {
+        let saved = self.shared.hub.rewind(messages);
+        saved.map_err(|error| error.to_string())?;
+        self.messages.truncate(messages);
+        self.notes.clear();
+        let told = match self.messages.is_empty() {
+            true => {
+                let context = &self.config.context;
+                let instructions = instructions::load(&self.config.home, &context.root);
+                let opening = prompt::opening(&context.root, &context.shell, &instructions);
+                self.opening = Some(opening);
+                Some(Mode::default())
+            }
+            // The message that named the mode may be gone.
+            false => None,
+        };
+        *self.told.lock().unwrap() = told;
+        Ok(())
+    }
+
+    /// Tells the model what changed, in front of or after what it gets anyway.
+    fn take_notes(&mut self) -> Option<Block> {
+        let mode = self.shared.gate.mode();
+        if self.told.lock().unwrap().replace(mode) != Some(mode) {
+            self.notes.push(prompt::mode(mode).into());
+        }
+        if self.notes.is_empty() {
+            return None;
+        }
+        let notes = std::mem::take(&mut self.notes).join("\n");
+        let text = format!("<note>\n{notes}\n</note>");
+        Some(Block::Text { text })
+    }
+
     pub fn start_turn(&self) -> Totals {
         let mut totals = self.shared.totals.lock().unwrap();
         // Whether the price is known is reported for each turn.
@@ -188,6 +307,11 @@ impl Worker {
     /// Sends tool results together with everything the user wrote meanwhile.
     fn add_user_message(&mut self, mut blocks: Vec<Block>) -> Result<(), String> {
         let inputs: Vec<_> = self.shared.inputs.lock().unwrap().drain(..).collect();
+        if (!blocks.is_empty() || !inputs.is_empty())
+            && let Some(notes) = self.take_notes()
+        {
+            blocks.push(notes);
+        }
         for input in inputs {
             self.shared.hub.emit(Event::ItemCompleted {
                 item: Item {
@@ -399,7 +523,7 @@ impl Worker {
         prepared: &Prepared,
         cancel: &CancellationToken,
     ) -> Option<Decision> {
-        let gate = &self.config.gate;
+        let gate = &self.shared.gate;
         let (reason, session) = match gate.check(&prepared.access) {
             Verdict::Allow => return Some(Decision::Allow),
             Verdict::Deny { reason } => {
@@ -409,6 +533,13 @@ impl Worker {
             }
             Verdict::Ask { reason, session } => (reason, session),
         };
+        let plan = matches!(prepared.access, Access::Plan(_));
+        if self.config.approvals == Approvals::Decline && plan {
+            let reason = "Nobody is there to approve the plan. Give it as your answer instead.";
+            return Some(Decision::Deny {
+                reason: Some(reason.into()),
+            });
+        }
         if self.config.approvals == Approvals::Decline {
             return Some(Decision::Deny {
                 reason: Some(format!(
@@ -426,7 +557,9 @@ impl Worker {
             .unwrap()
             .insert(approval_id.clone(), sender);
         let detail = match (&prepared.access, &prepared.diff) {
-            (poney_tools::Access::Shell(command), _) => command.clone(),
+            (Access::Shell(text) | Access::Unsandboxed(text) | Access::Plan(text), _) => {
+                text.clone()
+            }
             (_, Some(diff)) => diff.clone(),
             (_, None) => prepared.title.clone(),
         };
@@ -447,7 +580,17 @@ impl Worker {
             () = cancel.cancelled() => return None,
             decision = answer => decision.ok()?,
         };
-        if decision == Decision::AllowForSession
+        let mode = match decision {
+            Decision::Allow if plan => Some(Mode::Ask),
+            Decision::AllowForSession if plan => Some(Mode::AcceptEdits),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            gate.set_mode(mode);
+            // The result of the call says it.
+            *self.told.lock().unwrap() = Some(mode);
+            self.shared.hub.emit(Event::ModeChanged { mode });
+        } else if decision == Decision::AllowForSession
             && let Some(grant) = session
         {
             gate.grant(grant);
