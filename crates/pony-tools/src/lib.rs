@@ -19,7 +19,10 @@ mod web;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -45,6 +48,8 @@ pub struct ToolContext {
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
     pub background: Arc<Background>,
+    /// How many bytes a result can have, if the model has little room.
+    max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
 }
@@ -57,6 +62,7 @@ impl ToolContext {
             hidden_env,
             sandbox: None,
             background: Arc::default(),
+            max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
         }
     }
@@ -64,6 +70,17 @@ impl ToolContext {
     pub fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
         self.sandbox = sandbox;
         self
+    }
+
+    /// Sets how many bytes a result can have. Tools that return long text in parts then make smaller
+    /// ones, so that nothing is missing from their middle.
+    pub fn limit_results(&self, bytes: usize) {
+        self.max_result.store(bytes, Ordering::Relaxed);
+    }
+
+    /// The most that a tool returns whose own limit is `bytes`.
+    fn result_limit(&self, bytes: usize) -> usize {
+        self.max_result.load(Ordering::Relaxed).min(bytes)
     }
 
     fn mark_seen(&self, path: &Path, bytes: Vec<u8>) {

@@ -37,8 +37,9 @@ impl Tool for ReadFile {
             name: "read_file".into(),
             description: format!(
                 "Reads a text file or an image (PNG, JPEG, GIF, WebP). Text comes back with line \
-                 numbers, which are not part of the file. At most {MAX_LINES} lines are returned; \
-                 use offset and limit for the rest of a long file."
+                 numbers, which are not part of the file. A long file comes in parts of at most \
+                 {MAX_LINES} lines: use offset for the next part, or grep to find the lines you \
+                 need. Do not read a part again that you already have."
             ),
             input_schema: json!({
                 "type": "object",
@@ -114,13 +115,16 @@ impl Read {
             return Err(format!("{name} is a binary file."));
         }
         let text = String::from_utf8_lossy(&bytes);
-        let output = number_lines(&text, self.offset, self.limit, &name);
+        let output = {
+            let max = context.result_limit(MAX_OUTPUT_BYTES);
+            number_lines(&text, self.offset, self.limit, max, &name)
+        };
         context.mark_seen(&self.path, bytes);
         Ok(ToolOutput::ok(output))
     }
 }
 
-fn number_lines(text: &str, offset: usize, limit: usize, name: &str) -> String {
+fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
     let total = text.lines().count();
     if total == 0 {
         return format!("{name} is empty.");
@@ -131,7 +135,7 @@ fn number_lines(text: &str, offset: usize, limit: usize, name: &str) -> String {
     let mut output = String::new();
     let mut last = offset - 1;
     for (index, line) in text.lines().enumerate().skip(offset - 1).take(limit) {
-        if output.len() > MAX_OUTPUT_BYTES {
+        if output.len() > max {
             break;
         }
         last = index + 1;
@@ -144,7 +148,8 @@ fn number_lines(text: &str, offset: usize, limit: usize, name: &str) -> String {
     if last < total {
         writeln!(
             output,
-            "[{total} lines in all; continue with offset {}]",
+            "[These are lines {offset} to {last} of {total}. For more, continue with offset {}, or \
+             search the file with grep.]",
             last + 1
         )
         .unwrap();

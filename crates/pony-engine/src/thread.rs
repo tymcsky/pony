@@ -1,6 +1,7 @@
 //! A thread: one conversation, and the task that works on it.
 
 mod hub;
+mod steer;
 mod turn;
 
 use std::{
@@ -31,6 +32,7 @@ use crate::{
     prompt,
 };
 use hub::Hub;
+use steer::Steer;
 use turn::Worker;
 
 #[derive(Debug, thiserror::Error)]
@@ -247,6 +249,7 @@ impl Thread {
             specs: meta.tools,
             system: meta.system,
             config,
+            steer: Steer::resume(&messages),
             messages,
             opening,
             history,

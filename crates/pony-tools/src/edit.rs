@@ -192,7 +192,9 @@ impl Action for Change {
             None => "Created",
         };
         context.mark_seen(&self.path, self.after);
-        ToolOutput::ok(format!("{verb} {name}."))
+        ToolOutput::ok(format!(
+            "{verb} {name}. The file now has exactly this content, so there is no need to read it again."
+        ))
     }
 }
 

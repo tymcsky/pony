@@ -98,6 +98,10 @@ refuses a request:
 context_tokens = 32768
 ```
 
+A model with little room gets long files and results in smaller parts, and at up to 100K tokens one
+reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,
+Pony tells it so, and ends the turn after eight repetitions in a row.
+
 ## Permissions
 
 Without rules, Pony may read the project, except for files that usually hold secrets, and run a few

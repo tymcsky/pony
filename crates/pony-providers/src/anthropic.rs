@@ -173,7 +173,9 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
     let cache = json!({ "type": "ephemeral" });
     let mut body = json!({
         "model": request.model,
-        "max_tokens": info.map_or(64_000, |info| info.max_output),
+        "max_tokens": request
+            .max_output
+            .unwrap_or_else(|| info.map_or(64_000, |info| info.max_output)),
         "stream": true,
         // One breakpoint after the fixed part, and an automatic one that moves with the messages.
         "system": [{ "type": "text", "text": request.system, "cache_control": cache }],

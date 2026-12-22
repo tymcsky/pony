@@ -85,7 +85,7 @@ impl Tool for WebFetch {
 
 #[async_trait]
 impl Action for Fetch {
-    async fn run(self: Box<Self>, _: &ToolContext, running: Running) -> ToolOutput {
+    async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
         let result = tokio::select! {
             () = running.cancel.cancelled() => Err("The user stopped this.".into()),
             result = tokio::time::timeout(TIME_LIMIT, load(self.url)) => {
@@ -93,7 +93,10 @@ impl Action for Fetch {
             }
         };
         match result {
-            Ok(text) => ToolOutput::ok(part(&text, self.offset)),
+            Ok(text) => {
+                let max = context.result_limit(MAX_PAGE_BYTES);
+                ToolOutput::ok(part(&text, self.offset, max))
+            }
             Err(message) => ToolOutput::error(message),
         }
     }
@@ -120,7 +123,10 @@ async fn load(mut url: Url) -> Result<String, String> {
             let text = read(response).await?;
             return match status.is_success() {
                 true => Ok(text),
-                false => Err(format!("The site answered {status}.\n{}", part(&text, 0))),
+                false => Err(format!(
+                    "The site answered {status}.\n{}",
+                    part(&text, 0, MAX_PAGE_BYTES)
+                )),
             };
         }
         let target = response.headers().get(header::LOCATION);
@@ -179,9 +185,9 @@ async fn read(mut response: Response) -> Result<String, String> {
     markdown.map_err(|error| format!("The page cannot be read: {error}"))
 }
 
-fn part(text: &str, offset: usize) -> String {
+fn part(text: &str, offset: usize, max: usize) -> String {
     let start = text.ceil_char_boundary(offset.min(text.len()));
-    let end = text.floor_char_boundary((start + MAX_PAGE_BYTES).min(text.len()));
+    let end = text.floor_char_boundary((start + max).min(text.len()));
     match (&text[start..end], end == text.len()) {
         (part, _) if part.trim().is_empty() => "(there is no text here)".into(),
         (part, true) => part.into(),
@@ -252,9 +258,12 @@ mod tests {
     #[test]
     fn a_long_page_comes_in_parts() {
         let text = "é".repeat(MAX_PAGE_BYTES);
-        let first = part(&text, 0);
+        let first = part(&text, 0, MAX_PAGE_BYTES);
         assert!(first.ends_with(&format!("offset {MAX_PAGE_BYTES}.]")));
-        assert_eq!(part(&text, MAX_PAGE_BYTES), "é".repeat(MAX_PAGE_BYTES / 2));
-        assert!(part(&text, usize::MAX).contains("no text"));
+        assert_eq!(
+            part(&text, MAX_PAGE_BYTES, MAX_PAGE_BYTES),
+            "é".repeat(MAX_PAGE_BYTES / 2)
+        );
+        assert!(part(&text, usize::MAX, MAX_PAGE_BYTES).contains("no text"));
     }
 }
