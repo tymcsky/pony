@@ -41,6 +41,10 @@ const model = await startModel([
   say("The first sum was wrong. It is **2** now."),
   call("ask_user", { question: "Which sums are next?", choices: [{ label: "Harder ones", explanation: "With three numbers." }, { label: "None" }] }),
   say("I changed it as you asked."),
+  call("agent", { name: "checker", task: "Check the sums." }),
+  say("All sums are right."),
+  say("The agent agrees."),
+  say("Yes, I counted twice."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -54,7 +58,7 @@ async function open() {
     app = spawn(args[1], [args[2]], { env, stdio: ["ignore", "pipe", "inherit"] });
     const url = await new Promise((resolve) => app.stdout.once("data", (data) => resolve(String(data).trim())));
     browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
-    page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+    page = await browser.newPage({ viewport: { width: Number(process.env.WIDTH ?? 1360), height: 860 } });
     await page.goto(url);
     return;
   }
@@ -186,13 +190,29 @@ try {
     assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /3 \+ 3 = 6/);
     await shot("6-file");
   });
+  await step("the user can talk to an agent", async () => {
+    await page.keyboard.press("Control+Backslash");
+    await page.getByLabel("Message", { exact: true }).fill("Let an agent check them");
+    await page.keyboard.press("Enter");
+    await page.getByText("The agent agrees.").waitFor();
+    // The list beside the chat is hidden in a narrow window, but the menu is always there.
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: /^checker/ }).click();
+    await page.getByText("All sums are right.").waitFor();
+    await page.getByLabel("Message to checker").fill("Are you sure?");
+    await page.keyboard.press("Enter");
+    await page.getByText("Yes, I counted twice.").waitFor();
+    await shot("7-agent");
+    await page.keyboard.press("Escape");
+    await page.getByText("The agent agrees.").waitFor();
+  });
   await step("the session is still there after the app was closed", async () => {
     await close();
     await open();
     page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
     await page.getByRole("button", { name: /Fix the sums/ }).first().click();
     await page.getByText("I changed it as you asked.").waitFor();
-    await shot("7-again");
+    await shot("8-again");
   });
   assert.deepEqual(errors, []);
 } catch (error) {

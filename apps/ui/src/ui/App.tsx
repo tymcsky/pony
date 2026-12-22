@@ -20,6 +20,7 @@ import {
   type Detail,
   dismissToast,
   loadProject,
+  openAgent,
   openSession,
   type Pane,
   refreshChanges,
@@ -30,6 +31,7 @@ import {
   useFolder,
   useStore,
 } from "../store";
+import { AgentChat } from "./Agent";
 import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat, Shoe } from "./Chat";
 import { Composer } from "./Composer";
@@ -103,7 +105,8 @@ function useKeys(showKeys: () => void) {
       if (event.key === "Escape") {
         // In a terminal and in dialogs it has its own meaning.
         const inside = (event.target as HTMLElement).closest?.(".terminal, dialog, .editor");
-        if (active && views[active]?.workingSince && !inside) done(() => void send(active, { type: "interrupt" }));
+        if (useStore.getState().agent && !inside) done(() => openAgent(null));
+        else if (active && views[active]?.workingSince && !inside) done(() => void send(active, { type: "interrupt" }));
         return;
       }
       if (!ctrl || event.altKey) return;
@@ -169,6 +172,8 @@ export function App() {
   useEffect(() => {
     document.title = session ? `${title} – Pony` : "Pony";
   }, [title, session]);
+  const agentId = useStore((state) => state.agent);
+  const agent = (view?.agents.length ? view.agents : session?.agents)?.find(({ id }) => id === agentId);
   const question = view?.approvals[0];
   const Card = question?.choices?.length ? QuestionCard : ApprovalCard;
   return (
@@ -192,7 +197,9 @@ export function App() {
         {connection === "lost" && <Lost />}
         <div className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
           <main>
-            {session && view ? (
+            {session && agent ? (
+              <AgentChat session={session} agent={agent} key={agent.id} />
+            ) : session && view ? (
               <>
                 <Chat id={session.session_id} view={view} key={session.session_id} />
                 <div className="bottom">
@@ -239,9 +246,11 @@ export function App() {
 }
 
 function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) {
-  const { active, pane, paneWide, rail, detail } = useStore();
+  const { active, agent, pane, paneWide, rail, detail, views } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const changes = useStore((state) => (session ? state.changes[session.cwd] : undefined));
+  const inView = active ? views[active]?.agents : undefined;
+  const agents = (inView?.length ? inView : session?.agents) ?? [];
   const [naming, setNaming] = useState(false);
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
@@ -284,6 +293,18 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
           ...(session
             ? [{ label: "Rename", icon: <Pencil size={15} />, onPick: () => setNaming(true) }, ...sessionMenu(session), "line" as const]
             : []),
+          ...(agents.length > 0
+            ? [
+                { heading: "Agents" },
+                ...agents.map(({ id, name, state }) => ({
+                  label: name,
+                  hint: state,
+                  checked: id === agent,
+                  onPick: () => openAgent(id === agent ? null : id),
+                })),
+                "line" as const,
+              ]
+            : []),
           { heading: "Show" },
           ...(Object.keys(DETAILS) as Detail[]).map((value) => ({
             label: DETAILS[value][0],
@@ -312,7 +333,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
         </IconButton>
       ) : (
         session && (
-          <IconButton className="wide-only" label="Session details" active={rail} onClick={() => useStore.setState({ rail: !rail })}>
+          <IconButton className="wide-only rail-button" label="Session details" active={rail} onClick={() => useStore.setState({ rail: !rail })}>
             <PanelRight size={17} />
           </IconButton>
         )
