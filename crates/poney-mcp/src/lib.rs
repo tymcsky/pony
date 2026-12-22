@@ -4,6 +4,7 @@
 //! descriptions of these tools are long, the model does not get them all, but two tools with which
 //! it can find and call them.
 
+mod oauth;
 mod server;
 mod tools;
 
@@ -13,6 +14,7 @@ use futures_util::future::join_all;
 use poney_tools::Tool;
 use serde::Deserialize;
 
+pub use oauth::{Secrets, login, logout};
 use server::Server;
 use tools::{CallTool, FindTools, RemoteTool};
 
@@ -34,6 +36,10 @@ pub struct ServerConfig {
     pub url: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Names Poney at a server that does not let it register itself.
+    pub client_id: Option<String>,
+    /// Where the browser comes back to after a sign-in, for servers that need to know it before.
+    pub callback_port: Option<u16>,
     /// The only tools to offer. All of them if this is missing.
     pub tools: Option<Vec<String>>,
     pub enabled: Option<bool>,
@@ -47,6 +53,9 @@ impl ServerConfig {
         match (&self.command, &self.url) {
             (Some(_), None) if !self.headers.is_empty() => {
                 Err("headers only work together with url".into())
+            }
+            (Some(_), None) if self.client_id.is_some() || self.callback_port.is_some() => {
+                Err("client_id and callback_port only work together with url".into())
             }
             (None, Some(_)) if !self.args.is_empty() || !self.env.is_empty() => {
                 Err("args and env only work together with command".into())
@@ -111,17 +120,24 @@ pub struct Servers {
 impl Servers {
     /// Connects to all servers at the same time. Servers that do not work are left out, and
     /// [`Servers::status`] says why. The servers do not see the variables in `hidden_env`, unless
-    /// their settings name them.
+    /// their settings name them. `secrets` has the sign-ins.
     pub async fn connect(
         configs: &BTreeMap<String, ServerConfig>,
         root: PathBuf,
         hidden_env: &[String],
+        secrets: &Arc<dyn Secrets>,
     ) -> Self {
         let configs = configs
             .iter()
             .filter(|(_, config)| config.enabled != Some(false));
         let connections = configs.map(|(name, config)| {
-            let server = Server::new(name, config.clone(), root.clone(), hidden_env.to_vec());
+            let server = Server::new(
+                name,
+                config.clone(),
+                root.clone(),
+                hidden_env.to_vec(),
+                secrets.clone(),
+            );
             async move {
                 let tools = server.list_tools().await;
                 (Arc::new(server), tools)

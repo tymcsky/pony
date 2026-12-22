@@ -15,6 +15,7 @@ futures-util.workspace = true
 http.workspace = true
 poney-protocol.workspace = true
 poney-tools.workspace = true
+reqwest.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true

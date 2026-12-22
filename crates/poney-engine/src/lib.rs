@@ -4,6 +4,7 @@ mod checkpoints;
 mod command;
 pub mod hooks;
 mod instructions;
+mod memory;
 pub mod permissions;
 mod prompt;
 pub mod settings;
@@ -11,6 +12,7 @@ mod skills;
 mod thread;
 
 pub use checkpoints::Checkpoints;
+pub use memory::{Memory, Remember};
 pub use permissions::{Gate, Rule, Rules};
 pub use settings::Settings;
 pub use skills::{Skill, Skills, UseSkill};

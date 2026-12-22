@@ -13,6 +13,7 @@ use std::{
 use poney_protocol::{
     Effort, Event, EventEnvelope, ItemKind,
     model::{Block, Message, Role, ToolSpec},
+    new_id, now_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -136,6 +137,50 @@ impl Store {
         Ok((session, writer))
     }
 
+    /// Copies a session, so that both can go on from here on their own. Returns the identifier of
+    /// the copy.
+    pub fn branch(&self, id: &str, name: Option<&str>) -> Result<String, StoreError> {
+        let id = self.resolve(id)?;
+        let path = self.path(&id);
+        let (session, valid_len) = read(&path)?;
+        let mut text = fs::read(&path)?;
+        text.truncate(usize::try_from(valid_len).unwrap_or(usize::MAX));
+        let new = new_id();
+        let mut writer = self.create(SessionMeta {
+            id: new.clone(),
+            ..first_meta(&text).unwrap_or(session.meta)
+        })?;
+        for line in text.split_inclusive(|byte| *byte == b'\n').skip(1) {
+            let mut record = serde_json::from_slice(line).map_err(io::Error::from)?;
+            if let Record::Event { envelope } = &mut record {
+                envelope.thread_id.clone_from(&new);
+            }
+            writer.append(&record)?;
+        }
+        // Two sessions with one name could not be told apart.
+        let name = match (name, &session.name) {
+            (Some(name), _) => Some(name.to_owned()),
+            (None, Some(name)) => Some(self.free_name(name)?),
+            (None, None) => None,
+        };
+        if let Some(name) = name {
+            writer.event(&EventEnvelope {
+                thread_id: new.clone(),
+                seq: session.events.last().map_or(0, |event| event.seq) + 1,
+                at_ms: now_ms(),
+                event: Event::ThreadRenamed { name },
+            })?;
+        }
+        Ok(new)
+    }
+
+    fn free_name(&self, name: &str) -> Result<String, StoreError> {
+        let sessions = self.list()?;
+        let is_free = |name: &String| sessions.iter().all(|s| s.name.as_ref() != Some(name));
+        let mut names = (2..).map(|number| format!("{name} {number}"));
+        Ok(names.find(is_free).unwrap_or_default())
+    }
+
     pub fn read(&self, id: &str) -> Result<Session, StoreError> {
         Ok(read(&self.path(&self.resolve(id)?))?.0)
     }
@@ -196,6 +241,15 @@ impl Store {
             Err(fs::TryLockError::WouldBlock) => Err(StoreError::InUse(id.into())),
             Err(fs::TryLockError::Error(error)) => Err(error.into()),
         }
+    }
+}
+
+/// The header as it was written, before later changes of the model.
+fn first_meta(text: &[u8]) -> Option<SessionMeta> {
+    let line = text.split(|byte| *byte == b'\n').next()?;
+    match serde_json::from_slice(line).ok()? {
+        Record::Meta(meta) => Some(meta),
+        _ => None,
     }
 }
 
@@ -352,7 +406,7 @@ fn private(options: &mut OpenOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poney_protocol::{Item, new_id, now_ms};
+    use poney_protocol::Item;
     use serde_json::json;
 
     fn meta() -> SessionMeta {
@@ -416,6 +470,34 @@ mod tests {
         assert_eq!(store.list().unwrap()[0].preview, "hi");
         let latest = store.latest_in(Path::new("/work")).unwrap();
         assert_eq!(latest, Some(meta.id));
+    }
+
+    #[test]
+    fn a_branch_goes_its_own_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let meta = meta();
+        let mut writer = store.create(meta.clone()).unwrap();
+        let hello = Message::user(vec![Block::Text { text: "hi".into() }]);
+        writer.message(&hello).unwrap();
+        writer.event(&event(1, said("hi"))).unwrap();
+        let named = Event::ThreadRenamed { name: "fix".into() };
+        writer.event(&event(2, named)).unwrap();
+
+        // This also works while the session is open.
+        let branch = store.branch("fix", None).unwrap();
+        let (copy, mut other) = store.open(&branch).unwrap();
+        assert_eq!(copy.name.as_deref(), Some("fix 2"));
+        assert_eq!(copy.messages, std::slice::from_ref(&hello));
+        assert_eq!(copy.meta.system, meta.system);
+        assert!(copy.events.iter().all(|event| event.thread_id == branch));
+        let seqs: Vec<_> = copy.events.iter().map(|event| event.seq).collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        other.message(&hello).unwrap();
+        assert_eq!(store.read(&meta.id).unwrap().messages.len(), 1);
+
+        let branch = store.branch("fix", Some("other")).unwrap();
+        assert_eq!(store.resolve("other").unwrap(), branch);
     }
 
     #[test]

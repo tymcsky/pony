@@ -45,6 +45,13 @@ Run `poney` in a project folder and write what you want.
 `poney --continue` goes on with the latest session of the folder, and `poney --resume` lets you
 choose one.
 
+`/branch` goes on in a copy of the session, so you can try something and still return to the old one.
+`poney --continue --branch` does the same at the start. Both sessions share the project's files.
+`/export` writes the session as Markdown into the project, and `poney export <session>` prints it.
+
+If something does not work, `poney doctor` checks the settings, the model, the sandbox and the rest,
+without using any tokens.
+
 In scripts, `poney -p` answers one prompt. Nobody can approve anything there, so allow what it needs:
 
 ```
@@ -109,7 +116,8 @@ ask = ["shell(git push *)"]
 deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 ```
 
-- A rule names `read`, `edit`, `shell`, `unsandboxed`, `fetch` or `mcp`, with an optional pattern.
+- A rule names `read`, `edit`, `shell`, `unsandboxed`, `fetch` or `mcp`, with an optional pattern, or
+  `memory`.
   Deny wins over ask, and ask wins over allow.
 - Poney can load web pages, and asks once for each site. `fetch(*.rust-lang.org)` allows sites in
   advance. It cannot search the web yet.
@@ -190,6 +198,15 @@ everything. Poney only knows the prices of Claude models.
 Poney follows `AGENTS.md` and `CLAUDE.md` in the project, in the folders above it up to the top of the
 repository, and in `~/.poney`.
 
+## Memory
+
+Poney can note things for later sessions, for example when you correct it or ask it to remember
+something. It asks before it saves a note, because a note also counts in every later session. To
+allow this in advance, add `memory` to the `allow` rules.
+
+`/memory` shows the notes about the project and where they are. You can edit that file, which is in
+`~/.poney/memory`. `memory = false` in the settings turns this off.
+
 ## Skills
 
 A skill is a folder with a `SKILL.md` that says how to do something, in the
@@ -230,7 +247,10 @@ tools = ["get_issue", "search"]                           # only these, if you s
 - The programs run outside the sandbox, with your permissions.
 - If the tools need a lot of context, the model looks them up when it needs them.
 - A session keeps the tools that it started with, so a new server needs a new session.
-- Servers that need a sign-in in the browser do not work yet.
+- `poney mcp login tracker` signs you in in the browser, for servers that offer this, and
+  `poney mcp logout tracker` forgets it. The sign-in is in the system's credential store. If a server
+  does not let Poney register itself, set the `client_id` and `callback_port` that you registered
+  there.
 
 ## Hooks
 
@@ -262,8 +282,9 @@ Hooks and MCP servers in the settings of a project only start after `poney trust
 ## What leaves your computer
 
 Your messages, and the files and command output that the agent looks at, go to the Anthropic API,
-or to the provider or server in your settings. MCP servers get the calls that are meant for them. A site that Poney loads a page from sees the address of that page.
-Sessions are stored unencrypted in `~/.poney/sessions`. There is no telemetry.
+or to the provider or server in your settings. MCP servers get the calls that are meant for them. A site that Poney loads a page from sees the
+address of that page.
+Sessions and notes are stored unencrypted in `~/.poney`. There is no telemetry.
 
 If a safety check of the model declines a request, the API may answer it with another Claude model.
 The default model, Claude Opus 5.6, needs an organization with 30-day data retention.

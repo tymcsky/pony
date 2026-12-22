@@ -24,6 +24,7 @@ enum Scope {
     Unsandboxed,
     Fetch,
     Mcp,
+    Memory,
 }
 
 /// A rule such as `read(docs/**)`, `edit(src/**)`, `shell(cargo test *)` or just `shell`.
@@ -60,9 +61,10 @@ impl FromStr for Rule {
             "unsandboxed" => Scope::Unsandboxed,
             "fetch" => Scope::Fetch,
             "mcp" => Scope::Mcp,
+            "memory" if pattern.is_none() => Scope::Memory,
             _ => {
                 return Err(format!(
-                    "invalid rule `{text}`: use read, edit, shell, unsandboxed, fetch or mcp"
+                    "invalid rule `{text}`: use read, edit, shell, unsandboxed, fetch, mcp or memory"
                 ));
             }
         };
@@ -171,6 +173,7 @@ pub enum Grant {
     Fetch(String),
     /// A tool of an MCP server, as `server/tool`.
     Mcp(String),
+    Memory,
     /// Agreeing to a plan with this switches to [`Mode::AcceptEdits`].
     AcceptEdits,
 }
@@ -181,6 +184,7 @@ impl Grant {
             Grant::ProjectEdits | Grant::AcceptEdits => "all edits inside the project".into(),
             Grant::ReadFile(path) => format!("reading {}", paths::display(root, path)),
             Grant::Fetch(site) => format!("everything from {site}"),
+            Grant::Memory => "all changes to its notes".into(),
             Grant::Mcp(tool) => format!("every call of {tool}"),
             Grant::Command(_) | Grant::Unsandboxed(_) => "exactly this command".into(),
         }
@@ -243,6 +247,7 @@ impl Gate {
             Access::Unsandboxed(script) => self.check_unsandboxed(script),
             Access::Fetch(site) => self.check_fetch(site),
             Access::Mcp { server, tool } => self.check_mcp(&format!("{server}/{tool}")),
+            Access::Remember => self.check_memory(),
             Access::Nothing => Verdict::Allow,
             Access::Plan(_) if self.mode() == Mode::Plan => ask(
                 "Poney asks to carry out this plan",
@@ -275,6 +280,21 @@ impl Gate {
             return Verdict::Allow;
         }
         ask(format!("It would load a page from {site}"), Some(grant))
+    }
+
+    /// Notes come back in every later session, so nothing gets there unnoticed.
+    fn check_memory(&self) -> Verdict {
+        let matches = |rule: &Rule| rule.scope == Scope::Memory;
+        if let Some(verdict) = self.restrict(matches) {
+            return verdict;
+        }
+        if self.rules.allow.iter().any(matches) || self.has_grant(&Grant::Memory) {
+            return Verdict::Allow;
+        }
+        ask(
+            "Poney would know this in later sessions too",
+            Some(Grant::Memory),
+        )
     }
 
     fn check_mcp(&self, tool: &str) -> Verdict {
@@ -547,6 +567,7 @@ mod tests {
                         tool: tool.into(),
                     }
                 }
+                "memory" => Access::Remember,
                 "plan" => Access::Plan(target.into()),
                 _ => Access::Shell(target.into()),
             };
@@ -718,6 +739,13 @@ mod tests {
         assert_eq!(f.check("outside", "git push --force"), "deny");
         f.gate.grant(Grant::Command("npm install".into()));
         assert_eq!(f.check("outside", "npm install"), "ask");
+    }
+
+    #[test]
+    fn notes_ask_unless_a_rule_allows_them() {
+        assert_eq!(fixture(&[], &[], &[]).check("memory", ""), "ask");
+        assert_eq!(fixture(&["memory"], &[], &[]).check("memory", ""), "allow");
+        assert!("memory(x)".parse::<Rule>().is_err());
     }
 
     #[test]

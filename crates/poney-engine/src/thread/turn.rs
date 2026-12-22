@@ -171,12 +171,7 @@ impl Worker {
             true => {
                 let context = &self.config.context;
                 let instructions = instructions::load(&self.config.home, &context.root);
-                let opening = prompt::opening(
-                    &context.root,
-                    &context.shell,
-                    &instructions,
-                    &self.config.skills,
-                );
+                let opening = self.config.opening(&instructions);
                 self.opening = Some(opening);
                 Some(Mode::default())
             }
@@ -256,12 +251,7 @@ impl Worker {
         }
         let context = &self.config.context;
         let instructions = instructions::load(&self.config.home, &context.root);
-        let opening = prompt::opening(
-            &context.root,
-            &context.shell,
-            &instructions,
-            &self.config.skills,
-        );
+        let opening = self.config.opening(&instructions);
         let mut text = format!(
             "{opening}\n<summary>\nThe conversation so far was replaced by this summary, which you \
              wrote. Go on from it without mentioning it.\n\n{summary}\n</summary>\n"
