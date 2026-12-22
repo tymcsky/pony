@@ -85,8 +85,8 @@ add the rule `ask = ["shell"]`.
 
 Pony can give a part of the work to another agent, for example to search a large project, or to look
 into three things at the same time. Such an agent has a conversation of its own and returns only its
-answer, so the main conversation stays small. Ask for it ("use agents to review each crate"), or let
-the model decide.
+answer, so the main conversation stays small. The model decides by
+itself when that helps. You can also ask for it ("use agents to review each crate").
 
 - An agent either only reads, or can also change files. Each one that changes files works in its own
   copy of the project, so several can do so at the same time.
@@ -108,7 +108,7 @@ history, but without a branch. Pony removes a copy at the end of the session if 
 its changes, or else after 30 days. If no copy can be made, agents that change files take turns.
 
 A local server usually works on one request at a time. Pony asks `llama-server` how many it takes,
-and lets its agents wait for each other. The main conversation goes first. While one agent runs a
+and lets no more agents work at the same time. The others wait. The main conversation goes first. While one agent runs a
 longer command, such as a build, another one uses the model.
 
 ```toml
@@ -116,7 +116,7 @@ parallel_requests = 2    # if your server takes more at once, and Pony cannot fi
 
 [agents]
 enabled = true
-max_running = 4          # how many work at the same time
+max_running = 4          # how many work at the same time, if the server takes that many requests
 copies = true            # false lets those that change files take turns in the project itself
 ```
 

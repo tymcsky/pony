@@ -23,6 +23,8 @@ const STEPS_BETWEEN_REMINDERS: u32 = 12;
 /// After how many files that the model read in one turn it is reminded of its agents. If it reads all
 /// of a project by itself, its conversation has to be summarized again and again.
 const FILES_FOR_AGENTS: usize = 8;
+/// The same for the open tasks in a list.
+const TASKS_FOR_AGENTS: usize = 3;
 /// How much of the request a reminder repeats.
 const MAX_REQUEST_CHARS: usize = 400;
 /// A result that is shorter than this is not worth replacing.
@@ -55,6 +57,8 @@ pub struct Steer {
     tasks: Option<Tasks>,
     /// The files that it read in this turn. `None` if it has no agents, or knows about them.
     alone: Option<HashSet<String>>,
+    /// How many tasks are open.
+    open: usize,
     /// The files that the model read, the latest last.
     files: Vec<String>,
 }
@@ -145,16 +149,17 @@ impl Steer {
         let Some(entries) = input["tasks"].as_array() else {
             return;
         };
-        let (mut list, mut is_open) = (String::new(), false);
+        let (mut list, mut open) = (String::new(), 0);
         for entry in entries {
             let status = entry["status"].as_str().unwrap_or("pending");
-            is_open |= !matches!(status, "done" | "completed");
+            open += usize::from(!matches!(status, "done" | "completed"));
             let title = entry["title"].as_str().unwrap_or_default();
             list.push_str(&format!("- [{status}] {}\n", title.replace('\n', " ")));
         }
+        self.open = open;
         self.tasks = Some(Tasks {
             list,
-            is_open,
+            is_open: open > 0,
             age: 0,
             asked: false,
         });
@@ -208,6 +213,16 @@ impl Steer {
                  know: take a step that you have not taken yet, or give your answer."
                     .into(),
             );
+        }
+        if self.alone.is_some() && self.open >= TASKS_FOR_AGENTS {
+            self.alone = None;
+            return Course::Note(format!(
+                "Your list has {} open tasks. If some of them can be done apart from each other, in \
+                 different files, settle how they fit together, and give each one to an agent of \
+                 the kind work, all in one reply. If they are small or build on each other, go on \
+                 yourself.",
+                self.open
+            ));
         }
         let read = self.alone.as_ref().map_or(0, HashSet::len);
         if read >= FILES_FOR_AGENTS {
@@ -444,6 +459,12 @@ mod tests {
         steer.start_turn(true);
         steer.check_result("agent", &json!({}), &mut String::new());
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
+        let task = json!({"title": "x", "status": "pending"});
+        let tasks = json!({"tasks": vec![task; TASKS_FOR_AGENTS]});
+        steer.start_turn(true);
+        steer.update_tasks(&tasks);
+        assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("agent")));
+        assert_eq!(steer.after_calls(false), Course::Fine);
         steer.start_turn(false);
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
     }

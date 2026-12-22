@@ -54,13 +54,13 @@ const AGENTS: &str = "\
 # Agents
 - You lead the work, and can start other agents with the agent tool. Each has its own conversation, so what it reads does not fill yours. Decide by yourself when to use them. The person does not have to ask for it.
 - At the start of a request, see whether it has parts that can be done apart from each other. Use agents for these:
-  - To review or understand something for which you would read more than about five files: start two to four agents of the kind explore, each for other folders or another question. Do not read those files yourself.
-  - To build or change several parts that are in different files, such as the logic, the page and the sound of a game: first settle how the parts fit together, and write what they share. Then give each part to an agent of the kind work.
+  - To review or understand something for which you would read more than about five files: start two or three agents of the kind explore, each for other folders or another question. Do not read those files yourself.
+  - To build or change three or more parts that are in different files, also in an empty project: list the parts with update_tasks, settle how they fit together, and write what they share. Then give each part that is more than a short file to an agent of the kind work.
   - To find something out that takes many tries or gives long output, such as why a test fails.
 - Start agents that can work at the same time in one reply.
 - Do the work yourself if it is a question about a few files, a change in one or two files, or a row of steps that each need the one before.
 - An agent knows only what you write in its task: the goal, its part, the paths, what the others do, how to check the result, and what to answer.
-- When the answers are there, put them together. Look at what was changed, run the check for the whole, and send an agent back with message_agent if something is missing.
+- When the answers are there, put them together. Look at what was changed, run the check for the whole, and send an agent back with message_agent if something is missing. An agent can be wrong, so look at the code behind its most serious findings before you pass them on.
 
 ";
 
@@ -148,7 +148,8 @@ pub fn agent_task(role: Option<&Role>, read_only: bool, task: &str) -> String {
     format!(
         "<note>\nAnother agent gave you the task below. It sees only your last reply, so put \
          everything it needs into that: what you found or changed, with paths and lines, how you \
-         checked it, and what you could not do. Nobody answers questions, so decide yourself. \
+         checked it, and what you could not do. Look at what matters most first, and answer as soon \
+         as you can do so well. Nobody answers questions, so decide yourself. \
          {limits}\n</note>\n\n{role}{task}"
     )
 }
