@@ -1,4 +1,5 @@
 import COMMIT from "../../../crates/pony-cli/prompts/commit.md?raw";
+import COORDINATE from "../../../crates/pony-cli/prompts/coordinate.md?raw";
 import INIT from "../../../crates/pony-cli/prompts/init.md?raw";
 import REVIEW from "../../../crates/pony-cli/prompts/review.md?raw";
 import { create } from "zustand";
@@ -591,6 +592,15 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       description: "Look for bugs in the current changes, or in what you name",
       takesText: true,
       run: (what) => void sendMessage(`${REVIEW}${what.trim() || UNCOMMITTED}`),
+    },
+    {
+      name: "coordinate",
+      description: "Let several agents work on a goal at the same time",
+      takesText: true,
+      run: (goal) => {
+        if (goal.trim()) prompt(COORDINATE, `The goal: ${goal.trim()}`);
+        else toast("Write the goal after /coordinate.", true);
+      },
     },
     {
       name: "init",
