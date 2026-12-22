@@ -17,6 +17,11 @@ const REPEATS_BEFORE_NOTE: u32 = 2;
 const MAX_REPEATS: u32 = 8;
 /// After how many replies the model is reminded of a task list that it left alone.
 const TASKS_ARE_STALE: u32 = 10;
+/// After how many replies in a turn the model is reminded of the whole request. In a long turn, small
+/// models lose themselves in one detail while other parts are not even begun.
+const STEPS_BETWEEN_REMINDERS: u32 = 12;
+/// How much of the request a reminder repeats.
+const MAX_REQUEST_CHARS: usize = 400;
 /// A result that is shorter than this is not worth replacing.
 const SHORT_BYTES: usize = 300;
 
@@ -40,6 +45,10 @@ pub struct Steer {
     results: HashMap<u64, u64>,
     repeated: u32,
     nudges: u32,
+    /// How many replies with calls this turn had.
+    steps: u32,
+    /// What the user asked for first and last in this turn.
+    requests: Vec<String>,
     tasks: Option<Tasks>,
     /// The files that the model read, the latest last.
     files: Vec<String>,
@@ -71,10 +80,25 @@ impl Steer {
     }
 
     pub fn start_turn(&mut self) {
-        (self.repeated, self.nudges) = (0, 0);
+        (self.repeated, self.nudges, self.steps) = (0, 0, 0);
+        self.requests.clear();
         if let Some(tasks) = &mut self.tasks {
             (tasks.age, tasks.asked) = (0, false);
         }
+    }
+
+    /// Remembers what the user wrote, for reminders in a long turn.
+    pub fn asked(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let mut short: String = text.chars().take(MAX_REQUEST_CHARS).collect();
+        if short.len() < text.len() {
+            short.push_str(" [...]");
+        }
+        self.requests.truncate(1);
+        self.requests.push(short);
     }
 
     /// Earlier results are no longer in the conversation.
@@ -157,6 +181,7 @@ impl Steer {
     /// Follows a reply with calls. `all_same` says that none of them brought anything new.
     pub fn after_calls(&mut self, all_same: bool) -> Course {
         self.nudges = 0;
+        self.steps += 1;
         self.repeated = if all_same { self.repeated + 1 } else { 0 };
         if self.repeated >= MAX_REPEATS {
             return Course::Stuck;
@@ -177,6 +202,17 @@ impl Steer {
                     tasks.list
                 ));
             }
+            return Course::Fine;
+        }
+        if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.requests.is_empty() {
+            return Course::Note(format!(
+                "You have taken {} steps. The request was:\n{}\nLook at it as a whole. If it needs \
+                 parts that do not exist yet, write a simple version of them next, before you \
+                 improve, tune or examine anything else. If several parts are left, list them with \
+                 update_tasks. If you know enough to answer, answer now.",
+                self.steps,
+                self.requests.join("\n")
+            ));
         }
         Course::Fine
     }
@@ -328,6 +364,30 @@ mod tests {
         assert_eq!(steer.after_calls(false), Course::Fine);
         let last = (0..MAX_REPEATS).map(|_| steer.after_calls(true)).last();
         assert_eq!(last, Some(Course::Stuck));
+    }
+
+    #[test]
+    fn a_long_turn_is_reminded_of_the_request() {
+        let mut steer = Steer::default();
+        steer.asked("Finish the game");
+        steer.asked("Be quick");
+        steer.asked("Add sound");
+        for _ in 1..STEPS_BETWEEN_REMINDERS {
+            assert_eq!(steer.after_calls(false), Course::Fine);
+        }
+        let Course::Note(note) = steer.after_calls(false) else {
+            panic!("no reminder");
+        };
+        assert!(note.contains("Finish the game\nAdd sound\n"), "{note}");
+        assert_eq!(steer.after_calls(false), Course::Fine);
+        // A task list has its own reminder.
+        steer.update_tasks(&json!({"tasks": [{"title": "Sound", "status": "pending"}]}));
+        steer.steps = STEPS_BETWEEN_REMINDERS - 1;
+        assert_eq!(steer.after_calls(false), Course::Fine);
+        steer.start_turn();
+        assert!(steer.requests.is_empty());
+        steer.asked(&"x".repeat(MAX_REQUEST_CHARS + 1));
+        assert!(steer.requests[0].ends_with("x [...]"));
     }
 
     #[test]
