@@ -1,0 +1,209 @@
+import { ArrowLeft, FolderOpen } from "lucide-react";
+import { useState } from "react";
+import type { SettingChange } from "../../api";
+import { isLlamaServer, type ModelForm, modelForm, type ModelNumber, modelTable, type Place, type Table } from "../../settings";
+import { change, saveKey, useSettings, useValues } from "../../settingsStore";
+import { attempt, call, describeError } from "../../store";
+import { IconButton, shortNumber } from "../parts";
+import { Confirm, effortOptions, type Found, Result, Row, Section, Select } from "./fields";
+import { describeServer } from "./Models";
+
+const PLACES: [Place, string][] = [
+  ["local", "On this computer"],
+  ["server", "At an address"],
+  ["anthropic", "Anthropic"],
+  ["openai", "OpenAI"],
+  ["main", "On the main server"],
+];
+
+export function ModelEditor({ name: before, table, isNew, onClose }: { name: string; table: Table; isNew: boolean; onClose: () => void }) {
+  const values = useValues();
+  const running = useSettings((state) => state.local?.models.some((model) => model.name === before && model.state !== "stopped"));
+  const [form, setForm] = useState<ModelForm>(() => {
+    const form = modelForm(before, table);
+    return isNew && !table.server ? { ...form, place: "server", api: "openai" } : form;
+  });
+  const [key, setKey] = useState("");
+  const [found, setFound] = useState<Found>(null);
+  const put = (next: Partial<ModelForm>) => setForm((form) => ({ ...form, ...next }));
+  const { place } = form;
+  const isLocal = place === "local";
+  const isLlama = isLocal && isLlamaServer(form);
+  const total = Number(form.context) * Math.max(Number(form.slots) || 1, 1);
+
+  const save = async () => {
+    try {
+      const name = form.name.trim();
+      const next = modelTable(form, table);
+      if ((isNew || name !== before) && values.models?.[name]) throw new Error(`There already is a model called ${name}.`);
+      const changes: SettingChange[] = [{ path: ["models", name], value: next }];
+      if (!isNew && name !== before) {
+        changes.unshift({ path: ["models", before], value: null });
+        // Whatever used the old name goes on with the new one.
+        if (values.model === before) changes.push({ path: ["model"], value: name });
+        if (values.agents?.model === before) changes.push({ path: ["agents", "model"], value: name });
+      }
+      if (!(await change(changes))) return;
+      if (key.trim() && place === "server" && !(await saveKey(`server ${form.url.trim().replace(/\/+$/, "")}`, key))) return;
+      onClose();
+    } catch (error) {
+      setFound({ text: describeError(error), bad: true });
+    }
+  };
+  const remove = async () => {
+    const changes: SettingChange[] = [{ path: ["models", before], value: null }];
+    if (values.model === before) changes.push({ path: ["model"], value: null });
+    if (values.agents?.model === before) changes.push({ path: ["agents", "model"], value: null });
+    if (await change(changes)) onClose();
+  };
+  const check = async () => {
+    setFound({ text: "Asking the server…" });
+    try {
+      const { provider, base_url, api_key_env } = modelTable(form, table);
+      setFound({ text: describeServer(await call("settings/check_server", { provider, base_url, api_key_env })) });
+    } catch (error) {
+      setFound({ text: describeError(error), bad: true });
+    }
+  };
+  const pick = async (field: "program" | "file" | "draft") => {
+    const what = field === "program" ? { title: "Choose the server program", kind: "Programs", extensions: ["exe"] } : { title: "Choose a model", kind: "Models", extensions: ["gguf"] };
+    const path = await attempt(() => call("app/pick_file", what));
+    if (path) put({ [field]: path });
+  };
+
+  const text = (field: "name" | "url" | "model" | "keyVariable" | "context" | "slots" | "layers" | "port" | "more", label: string, options: { hint?: string; placeholder?: string; wide?: boolean; number?: boolean } = {}) => (
+    <Row label={label} hint={options.hint} wide={options.wide}>
+      {(id) => (
+        <input
+          id={id}
+          className={options.number ? "number" : options.wide ? "mono" : ""}
+          inputMode={options.number ? "numeric" : undefined}
+          spellCheck={false}
+          placeholder={options.placeholder}
+          value={form[field]}
+          onChange={(event) => put({ [field]: event.target.value })}
+        />
+      )}
+    </Row>
+  );
+  const path = (field: "program" | "file" | "draft", label: string, hint?: string, placeholder?: string) => (
+    <Row label={label} hint={hint} wide>
+      {(id) => (
+        <span className="path-field">
+          <input id={id} className="mono" spellCheck={false} placeholder={placeholder} value={form[field]} onChange={(event) => put({ [field]: event.target.value })} />
+          <IconButton label={`Choose: ${label}`} onClick={() => void pick(field)}>
+            <FolderOpen size={16} />
+          </IconButton>
+        </span>
+      )}
+    </Row>
+  );
+  const number = (field: ModelNumber, label: string, hint?: string, placeholder = "Default") => (
+    <Row label={label} hint={hint}>
+      {(id) => (
+        <input id={id} className="number" inputMode="decimal" placeholder={placeholder} value={form.numbers[field]} onChange={(event) => put({ numbers: { ...form.numbers, [field]: event.target.value.replace(",", ".") } })} />
+      )}
+    </Row>
+  );
+
+  return (
+    <div className="model-editor">
+      <button type="button" className="quiet back" onClick={onClose}>
+        <ArrowLeft size={15} /> All models
+      </button>
+      <Section title={isNew ? "New model" : before}>
+        {text("name", "Name", { hint: "What you call it in Pony." })}
+        <Row label="Where it runs">{(id) => <Select id={id} value={place} onChange={(place) => put({ place: place as Place })} options={PLACES} />}</Row>
+        {place === "server" && (
+          <>
+            {text("url", "Address", { placeholder: "https://openrouter.ai/api/v1" })}
+            <ApiRow form={form} put={put} />
+            <Row label="API key" hint="Saved in the credential store of your system.">
+              {(id) => <input id={id} type="password" autoComplete="off" placeholder={isNew ? "None" : "Leave it as it is"} value={key} onChange={(event) => setKey(event.target.value)} />}
+            </Row>
+            {text("keyVariable", "Or a variable with the key", { hint: "The name of an environment variable. It is used instead of a saved key." })}
+          </>
+        )}
+        {!isLocal && text("model", "What the server calls it", { placeholder: form.name || "The same name" })}
+      </Section>
+      {isLocal && (
+        <Section title="Server" hint={isLlama ? "These are options of llama-server. A change needs a new start of the model." : "Pony passes the options on as they are."}>
+          {path("file", "Model file")}
+          {path("program", "Program", undefined, "llama-server")}
+          {isLlama && (
+            <>
+              {text("context", "Context of each conversation", { number: true, placeholder: "From the model", hint: "In tokens. More needs more graphics memory." })}
+              {text("slots", "Conversations at once", { number: true, placeholder: "Automatic", hint: "Each sub-agent that works needs one, and so does the main agent." })}
+              {total > 0 && Number(form.slots) > 1 && (
+                <p className="setting-note">
+                  Together they need room for {shortNumber(total)} tokens. If the graphics memory is not enough, give each one less.
+                </p>
+              )}
+              {text("layers", "Layers on the graphics card", { number: true, placeholder: "Automatic", hint: "99 puts all of them there. Fewer save graphics memory, and are slower." })}
+              <Row label="Precision of the context" hint="8 bits need half the memory of 16, with almost the same quality.">
+                {(id) => <Select id={id} value={form.cache} onChange={(cache) => put({ cache })} options={[["", "Default, 16 bits"], ["f16", "16 bits"], ["q8_0", "8 bits"], ["q4_0", "4 bits"]]} />}
+              </Row>
+              {path("draft", "Draft model", "A small model that guesses ahead, which makes the large one faster. It needs graphics memory too.", "None")}
+            </>
+          )}
+          {text("port", "Port", { number: true, placeholder: "8080", hint: "Models with the same port take turns." })}
+          {!isLlama && <ApiRow form={form} put={put} />}
+          <Row label={isLlama ? "More options" : "Options"} hint="As on the command line." wide>
+            {(id) => <textarea id={id} className="lines" rows={3} spellCheck={false} value={form.more} onChange={(event) => put({ more: event.target.value })} />}
+          </Row>
+        </Section>
+      )}
+      <Section title="Pictures">
+        <Row label="The model can see pictures" hint="Pony asks the server. Choose it here if that is wrong.">
+          {(id) => <Select id={id} value={form.images} onChange={(images) => put({ images })} options={[["", "As the server says"], ["true", "Yes"], ["false", "No"]]} />}
+        </Row>
+      </Section>
+      <Section title="Thinking">
+        <Row label="Effort">{(id) => <Select id={id} value={form.effort} options={effortOptions("As in the session")} onChange={(effort) => put({ effort })} />}</Row>
+        {number("max_thinking_tokens", "Thinking limit", "In tokens, for llama-server. 0 turns thinking off.", "No limit")}
+      </Section>
+      <Section title="Choice of words" hint="The maker of a model often recommends values. Current Claude and OpenAI models only take the defaults.">
+        {number("temperature", "Temperature", "Lower is more predictable, higher is more varied.")}
+        {number("top_p", "Top P")}
+        {number("top_k", "Top K")}
+        {number("min_p", "Min P", "Only for llama-server, like the next two.")}
+        {number("repeat_penalty", "Repeat penalty", "A little above 1 helps a model that goes in circles.")}
+        {number("presence_penalty", "Presence penalty")}
+      </Section>
+      <Section title="Limits and prices">
+        {number("max_output_tokens", "Longest reply", "In tokens, with the thinking.")}
+        {number("context_tokens", "Context that Pony uses", "In tokens. Less than the server has keeps small models on track.", "All of it")}
+        {number("parallel_requests", "Requests at once", "If the server does not say it.", "From the server")}
+        {number("input_price", "Price for input", "In dollars for a million tokens, for the cost limits.", "None")}
+        {number("output_price", "Price for output", undefined, "None")}
+      </Section>
+      <div className="form-buttons sticky">
+        <button type="button" className="primary" onClick={() => void save()}>
+          Save
+        </button>
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+        {!isLocal && (
+          <button type="button" onClick={() => void check()}>
+            Check
+          </button>
+        )}
+        <Result found={found} />
+        {!isNew && (
+          <Confirm className="quiet end" disabled={running} question={`Remove ${before}?`} yes="Remove" onConfirm={() => void remove()}>
+            <span title={running ? "Stop it first." : undefined}>Remove</span>
+          </Confirm>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ApiRow({ form, put }: { form: ModelForm; put: (next: Partial<ModelForm>) => void }) {
+  return (
+    <Row label="API" hint="OpenAI's is the more common one.">
+      {(id) => <Select id={id} value={form.api} onChange={(api) => put({ api: api as ModelForm["api"] })} options={[["openai", "OpenAI"], ["anthropic", "Anthropic"]]} />}
+    </Row>
+  );
+}

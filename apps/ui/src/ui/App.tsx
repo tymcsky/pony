@@ -17,11 +17,13 @@ import { emptyView, running } from "../session";
 import {
   attempt,
   call,
+  closeSettings,
   type Detail,
   dismissToast,
   loadProject,
   openAgent,
   openSession,
+  openSettings,
   type Pane,
   refreshChanges,
   send,
@@ -41,6 +43,7 @@ import { LineCounts } from "./Diff";
 import { SidePanel } from "./Panes";
 import { Divider, folderName, IconButton, Menu } from "./parts";
 import { Rail } from "./Rail";
+import { Settings } from "./settings/Settings";
 import { sessionMenu, Sidebar } from "./Sidebar";
 
 const DETAILS: Record<Detail, [string, string]> = {
@@ -68,6 +71,7 @@ const KEYS: [string, string][] = [
   ["Ctrl+O", "How much of the work to show"],
   ["Ctrl+Shift+M", "Permission mode"],
   ["Ctrl+Shift+I", "Model and effort"],
+  ["Ctrl+,", "Settings"],
   ["Ctrl+/", "This list"],
 ];
 
@@ -112,6 +116,11 @@ function useKeys(showKeys: () => void) {
         // Holding the key to leave an agent must not stop the session too.
         if (event.repeat) return;
         // In a terminal and in dialogs it has its own meaning.
+        if (useStore.getState().settingsPage) {
+          // What is written in a field is not thrown away by accident.
+          if (!(event.target as HTMLElement).closest?.("input, textarea, select")) done(closeSettings);
+          return;
+        }
         const inside = (event.target as HTMLElement).closest?.(".terminal, dialog, .editor");
         if (useStore.getState().agent && !inside) done(() => openAgent(null));
         else if (active && views[active]?.workingSince && !inside) done(() => void send(active, { type: "interrupt" }));
@@ -131,6 +140,7 @@ function useKeys(showKeys: () => void) {
       else if (code === "Backquote") done(() => togglePane("terminal"));
       else if (code === "Backslash") done(() => useStore.setState({ pane: null }));
       else if (code === "Slash") done(showKeys);
+      else if (code === "Comma") done(() => (useStore.getState().settingsPage ? closeSettings() : openSettings()));
       else if (code === "KeyO") {
         const all = Object.keys(DETAILS) as Detail[];
         done(() => useStore.setState({ detail: all[(all.indexOf(detail) + 1) % all.length] }));
@@ -159,7 +169,7 @@ function useTheme() {
 }
 
 export function App() {
-  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection } = useStore();
+  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection, settingsPage } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const view = useStore((state) => (active ? (state.views[active] ?? emptyView) : undefined));
   const cwd = useFolder();
@@ -201,9 +211,10 @@ export function App() {
         />
       )}
       <div className="stage">
-        <TitleBar title={title} showKeys={showKeys} />
+        {!settingsPage && <TitleBar title={title} showKeys={showKeys} />}
         {connection === "lost" && <Lost />}
-        <div className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
+        {settingsPage && <Settings page={settingsPage} />}
+        <div hidden={!!settingsPage} className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
           <main>
             {session && agent ? (
               <AgentChat session={session} agent={agent} key={agent.id} />

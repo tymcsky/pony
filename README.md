@@ -145,6 +145,7 @@ gives them another one:
 ```toml
 [agents]
 model = "cloud"
+effort = "low"                       # if they should work less hard than the session
 
 [models.cloud]                       # on a server of its own, next to the main one
 provider = "openai"
@@ -169,6 +170,26 @@ from the latest run of [Desktop app](https://github.com/tymcsky/pony/actions/wor
 anyway". It brings its own `pony`, and uses the same settings and sessions as the one in the terminal.
 
 Ctrl+/ shows the keyboard shortcuts. [apps/desktop](apps/desktop) says how to build it.
+
+## Settings
+
+Everything is in `~/.pony/config.toml`. You can change it in three ways, which all keep your comments:
+
+- **In the desktop app**, with the gear or Ctrl+,. An idle session that is open uses the new settings
+  as soon as you close them, and one that works uses them afterwards.
+- **In the terminal**, with `pony config`, or `/config` in a session:
+
+  ```
+  pony config keys                                   # every setting, and what it means
+  pony config set model glimmer                      # the main agent
+  pony config set agents.model small                 # the sub-agents
+  pony config set agents.max_running 2               # how many of them work at once
+  pony config add permissions.allow "shell(cargo test *)"
+  pony config unset agents.max_running               # back to the default
+  ```
+
+  `pony models` and `pony mcp` have commands of their own to add, remove and switch things.
+- **In an editor.** Pony says so if the file has a mistake.
 
 ## Background process
 
@@ -235,6 +256,8 @@ images = false               # whether the model can see pictures, if Pony gets 
 
 What is not set is left to the server. A model with up to 100K tokens on llama-server may think for a
 24th of its room, unless you set something else. Then it has to act.
+
+`repeat_penalty` and `presence_penalty` also only go to llama-server.
 
 ## Permissions
 
@@ -395,6 +418,36 @@ base_url = "http://127.0.0.1:8080"
 model = "local"
 ```
 
+Pony can also start the server for you, and switch between models that do not fit into the graphics
+memory together. Give it the command, or the script that you use now:
+
+```
+pony models add glimmer --script C:\llama\start-glimmer.cmd
+pony models add small -- llama-server -m small.gguf --jinja -c 65536 --parallel 2
+pony models start small       # stops the model that has the same address
+pony models use small         # for new sessions
+pony models                   # what runs
+```
+
+The desktop app has this under Models in the settings, with a field for each important option. In the
+file it looks like this:
+
+```toml
+[models.small]
+base_url = "http://127.0.0.1:8080"
+
+[models.small.server]
+program = "llama-server"
+args = ["-m", "small.gguf", "--jinja", "-c", "65536", "--parallel", "2", "--port", "8080"]
+```
+
+llama-server shares its context between the conversations that it works on at once. With `-c 65536`
+and `--parallel 2`, each one has 32K tokens. More sub-agents than `--parallel` allows only wait, so a
+higher `agents.max_running` does not make them faster.
+
+A server that Pony started goes on when Pony ends. Pony only stops servers that it started itself, or
+that are a llama-server.
+
 ### Other providers
 
 Pony also speaks OpenAI's Chat Completions API, which OpenRouter, LM Studio, Ollama, vLLM and most
@@ -408,7 +461,8 @@ model = "qwen/qwen3-coder"
 ```
 
 Without `base_url`, Pony uses OpenAI itself, with the key from `pony auth login --openai` or
-`OPENAI_API_KEY`. These settings only work in `~/.pony/config.toml`, because the server sees
+`OPENAI_API_KEY`. `pony auth login --server <address>` saves a key for another server in the
+system's credential store, so that it needs no variable. These settings only work in `~/.pony/config.toml`, because the server sees
 everything. Pony only knows the prices of Claude models. For another one, add `input_price` and
 `output_price` to its table in `[models]`, in dollars per million tokens. The cost limits then count
 it too.
@@ -463,6 +517,9 @@ tools = ["get_issue", "search"]                           # only these, if you s
 ```
 
 - `pony mcp` shows whether they work and what they offer.
+- `pony mcp add docs -- npx -y @example/docs-server` adds one, and `pony mcp disable docs` turns it
+  off for a while. In the desktop app you can also paste the JSON that many servers show in their
+  instructions.
 - Each new tool asks. `mcp(tracker/get_*)` allows tools in advance.
 - The programs run outside the sandbox, with your permissions.
 - If the tools need a lot of context, the model looks them up when it needs them.
@@ -523,6 +580,7 @@ cargo clippy --all-targets
 | `pony-providers` | model APIs |
 | `pony-tools` | files, search, shell, task list and web pages |
 | `pony-mcp` | tools from MCP servers |
+| `pony-local` | starts and stops the servers of local models |
 | `pony-apps` | opens and uses web pages, terminal programs and windows |
 | `pony-sandbox` | limits for commands, one method per system |
 | `pony-engine` | the agent loop, permissions and settings |

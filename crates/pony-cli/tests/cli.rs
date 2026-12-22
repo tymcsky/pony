@@ -13,8 +13,8 @@ use std::{
 
 use pony_daemon::{Client, Incoming, Program};
 use pony_protocol::{
-    Command as SessionCommand, Decision, Event,
-    daemon::{Notification, Request, SessionInfo, SessionState},
+    Command as SessionCommand, Decision, Event, EventEnvelope,
+    daemon::{Notification, Request, SessionInfo, SessionState, SettingChange, SettingsInfo},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -596,4 +596,96 @@ async fn the_background_process_starts_when_a_client_needs_it() {
     assert!(Client::stop(&home).await.unwrap());
     let end = timeout(Duration::from_secs(60), incoming.recv()).await;
     assert!(matches!(end.unwrap(), Some(Incoming::Disconnected)));
+}
+
+#[test]
+fn settings_can_be_changed_in_the_terminal() {
+    let project = Project::new();
+    let server = Server::start(Vec::new());
+    let pony = |args: &[&str]| project.pony(&server, args, "");
+    stdout(&pony(&["config", "set", "agents.max_running", "2"]));
+    stdout(&pony(&[
+        "config",
+        "add",
+        "permissions.allow",
+        "shell(cargo test *)",
+    ]));
+    stdout(&pony(&[
+        "mcp",
+        "add",
+        "docs",
+        "--url",
+        "https://docs.example/mcp",
+    ]));
+    stdout(&pony(&["mcp", "disable", "docs"]));
+    let script = project.path("start.cmd");
+    fs::write(
+        &script,
+        "\"%~dp0llama-server.exe\" ^\r\n -m a.gguf --port 8099 %*\r\n",
+    )
+    .unwrap();
+    let script = script.display().to_string();
+    stdout(&pony(&["models", "add", "small", "--script", &script]));
+    stdout(&pony(&["models", "use", "small"]));
+    let shown = stdout(&pony(&["config"]));
+    for line in [
+        "agents.max_running = 2",
+        "permissions.allow = [\"shell(cargo test *)\"]",
+        "mcp.docs.enabled = false",
+        "model = \"small\"",
+        "models.small.base_url = \"http://127.0.0.1:8099\"",
+        "models.small.server.args = [\"-m\",\"a.gguf\",\"--port\",\"8099\"]",
+    ] {
+        assert!(shown.contains(line), "{line} is not in\n{shown}");
+    }
+    assert!(stdout(&pony(&["models"])).contains("small  http://127.0.0.1:8099  stopped"));
+    let wrong = pony(&["config", "set", "agents.max_running", "some"]);
+    assert!(!wrong.status.success());
+}
+
+#[tokio::test]
+async fn an_open_session_gets_new_settings_when_it_is_opened_again() {
+    let server = Server::start(Vec::new());
+    let project = Project::new();
+    let mut process = project
+        .command(&server, &["daemon", "run"])
+        .spawn()
+        .unwrap();
+    let home = project.home();
+    let client = loop {
+        if let Ok((client, _, _)) = Client::connect_running(&home, "test").await {
+            break client;
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    let session = client.start(project.path(""), None, None, None).await;
+    let id = session.unwrap().session_id;
+    let starts = async || {
+        client.open(&id).await.unwrap();
+        let events = client.subscribe(&id, 0).await.unwrap().events;
+        let is_start =
+            |envelope: &&EventEnvelope| matches!(envelope.event, Event::ThreadStarted { .. });
+        events.iter().filter(is_start).count()
+    };
+    assert_eq!(starts().await, 1);
+
+    let read: SettingsInfo = client.call(&Request::ReadSettings {}).await.unwrap();
+    let change = |version: &str, value: Value| Request::ChangeSettings {
+        version: version.into(),
+        changes: vec![SettingChange {
+            path: vec!["agents".into(), "max_running".into()],
+            value,
+        }],
+    };
+    let first = change(&read.version, json!(1));
+    let changed = client.call::<SettingsInfo>(&first).await.unwrap();
+    assert_eq!(changed.values["agents"]["max_running"], 1);
+    // Someone else who still has the old version does not overwrite this.
+    let second = change(&read.version, json!(2));
+    let late = client.call::<SettingsInfo>(&second).await;
+    assert!(late.unwrap_err().contains("changed elsewhere"));
+    assert_eq!(starts().await, 2);
+    assert_eq!(starts().await, 2);
+    client.shutdown().await.unwrap();
+    assert!(process.wait().unwrap().success());
 }

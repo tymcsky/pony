@@ -5,6 +5,7 @@
 
 pub mod anthropic;
 mod catalog;
+mod describe;
 pub mod openai;
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use catalog::{MODELS, ModelInfo, cost_usd, model_info};
+pub use describe::describe;
 
 /// One request. `system`, `tools` and earlier `messages` must not change during a session, because
 /// both caching and replayed reasoning depend on them.
@@ -39,6 +41,10 @@ pub struct Tuning {
     pub top_k: Option<u32>,
     /// Only llama-server knows this one.
     pub min_p: Option<f64>,
+    /// How much less likely words are that were there before. Only llama-server gets it.
+    pub repeat_penalty: Option<f64>,
+    /// The same, but once for each word, however often it was there.
+    pub presence_penalty: Option<f64>,
     /// After how many tokens the model has to stop thinking and act.
     pub max_thinking_tokens: Option<u64>,
     /// What the server then puts at the end of the thoughts, if the usual text does not fit.
@@ -113,6 +119,12 @@ impl Tuning {
         }
         if let Some(min_p) = self.min_p {
             fields.insert("min_p".into(), min_p.into());
+        }
+        if let Some(penalty) = self.repeat_penalty {
+            fields.insert("repeat_penalty".into(), penalty.into());
+        }
+        if let Some(penalty) = self.presence_penalty {
+            fields.insert("presence_penalty".into(), penalty.into());
         }
         if let Some(max) = self.max_thinking_tokens {
             fields.insert("reasoning_budget_tokens".into(), max.into());

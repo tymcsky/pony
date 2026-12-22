@@ -23,6 +23,7 @@ pony-mcp = { path = "crates/pony-mcp" }
 pony-apps = { path = "crates/pony-apps" }
 pony-tools = { path = "crates/pony-tools" }
 pony-workspace = { path = "crates/pony-workspace" }
+pony-local = { path = "crates/pony-local" }
 pony-engine = { path = "crates/pony-engine" }
 pony-app = { path = "crates/pony-app" }
 pony-daemon = { path = "crates/pony-daemon" }
@@ -68,6 +69,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.30"
 tokio-util = "0.7"
 toml = "1"
+toml_edit = "0.25"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "v7"] }
