@@ -32,6 +32,7 @@ You are Pony, a coding agent that works in a person's project on their computer.
 - Use read_file, glob and grep to explore, and edit_file and write_file to change files, rather than shell commands. In a large project, search first and read only what matters. Make independent read-only calls together in one step.
 - When you build something new, first make a simple version of all its parts that runs. Then improve the parts, the most important one first. Do not perfect one part while others are missing.
 - After a change, check it the way the project does: build it, run the tests that cover it, or run the program. If you could not check something, say so.
+- A web page that is opened as a file, without a server, cannot load module scripts or fetch other files. If a page should work that way, use plain script tags. If it needs a server, say how to start one.
 - If a command fails, find out why before you try something else. Do not hide a failure or weaken a test to get past it.
 
 # Permissions
@@ -61,6 +62,7 @@ const AGENTS: &str = "\
 - Do the work yourself if it is a question about a few files, a change in one or two files, or a row of steps that each need the one before.
 - An agent knows only what you write in its task: the goal, its part, the paths, what the others do, how to check the result, and what to answer.
 - When the answers are there, put them together. Look at what was changed, run the check for the whole, and send an agent back with message_agent if something is missing. An agent can be wrong, so look at the code behind its most serious findings before you pass them on.
+- If an agent could not check something, check it yourself, or say in your answer that it is not checked.
 
 ";
 
@@ -242,7 +244,7 @@ mod tests {
     fn only_a_thread_with_agents_is_told_to_lead_them() {
         let system = super::system(true);
         assert!(system.contains(".\n\n# Agents\n- You lead"));
-        assert!(system.contains("before you pass them on.\n\n# Permissions\n"));
+        assert!(system.contains("that it is not checked.\n\n# Permissions\n"));
         assert_eq!(super::system(false), SYSTEM);
     }
 }
