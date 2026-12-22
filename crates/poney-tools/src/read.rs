@@ -61,7 +61,7 @@ impl Tool for ReadFile {
         let input: Input = parse(input)?;
         let path = paths::resolve(&context.root, &input.path)?;
         let offset = input.offset.unwrap_or(1).max(1);
-        let mut title = paths::display(&context.root, &path);
+        let mut title = format!("Read {}", paths::display(&context.root, &path));
         if offset > 1 {
             write!(title, ":{offset}").unwrap();
         }

@@ -1,5 +1,37 @@
 [package]
 name = "poney-cli"
+description = "Poney, a coding agent for the terminal"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
+
+[[bin]]
+name = "poney"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anthropic.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+keyring.workspace = true
+poney-engine.workspace = true
+poney-protocol.workspace = true
+poney-providers.workspace = true
+poney-store.workspace = true
+poney-tools.workspace = true
+pulldown-cmark.workspace = true
+rpassword.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,712 @@
+//! The interactive session.
+
+mod editor;
+mod markdown;
+mod screen;
+mod view;
+
+use std::{
+    collections::VecDeque,
+    path::Path,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use crossterm::{
+    event::{Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    style::{Color, Stylize},
+};
+use futures_util::StreamExt;
+use poney_engine::{Approvals, Thread};
+use poney_protocol::{
+    Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Item, ItemKind,
+    NoticeLevel, TurnStatus,
+};
+use poney_providers::{MODELS, model_info};
+use poney_tools::load_image;
+use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+
+use crate::{setup::Session, text};
+use editor::Editor;
+use screen::{Line, Live, Screen, color, dim, plain};
+
+const HELP: &str = "\
+/model [name]    show the models, or switch to one
+/effort <level>  low, medium, high, xhigh or max
+/cost            what this session has used
+/image <file>    attach an image to the next message
+/commit          commit the changes
+/rename <name>   name this session
+/new, /clear     start a new session
+/quit            leave
+
+Enter sends, also while Poney works. Ctrl+J starts a new line, and so does \\ before Enter.
+Esc stops the current work. Ctrl+C twice leaves.";
+
+const COMMIT: &str = "Commit the current changes. Look at the status, the diff and the latest \
+commit messages first, and add only the files that belong to the change.";
+
+/// An answer only counts after this long without a key press. Otherwise a question that appears
+/// while the user writes a message would take the next letter as the answer.
+const SETTLE: Duration = Duration::from_millis(500);
+/// How soon Ctrl+C has to be pressed again.
+const QUIT_WINDOW: Duration = Duration::from_secs(2);
+/// Keys that arrive faster than this were pasted.
+const PASTE_GAP: Duration = Duration::from_millis(8);
+
+pub async fn run(session: Session, images: Vec<ImageData>) -> anyhow::Result<ExitCode> {
+    let thread = session.start(Approvals::Ask)?;
+    let mut app = App::new(session, images);
+    app.screen = Some(Screen::open()?);
+    let result = app.run(thread).await;
+    drop(app.screen.take());
+    let id = result?;
+    println!("Continue with: poney --resume {id}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What the main loop does after a key press.
+enum Next {
+    Go,
+    NewSession,
+    Quit,
+}
+
+struct Running {
+    id: String,
+    tool: String,
+    title: String,
+    output: String,
+}
+
+struct App {
+    session: Session,
+    screen: Option<Screen>,
+    editor: Editor,
+    /// Lines that go to the terminal's history with the next frame.
+    finished: Vec<Line>,
+    /// The part of the current answer that is not finished yet.
+    answer: String,
+    reasoning: String,
+    running: Vec<Running>,
+    approvals: VecDeque<Approval>,
+    /// The approval that was printed last, so that it is not printed again.
+    printed: Option<String>,
+    /// Calls that the user has seen in full because they were asked about them.
+    seen: Vec<String>,
+    /// The user writes why they decline.
+    declining: bool,
+    /// Messages that the model has not received yet.
+    queued: VecDeque<String>,
+    images: Vec<ImageData>,
+    working_since: Option<Instant>,
+    activity: String,
+    /// The tokens in the last request.
+    context: u64,
+    last_key: Instant,
+    quit_asked: Option<Instant>,
+}
+
+impl App {
+    fn new(session: Session, images: Vec<ImageData>) -> Self {
+        App {
+            session,
+            screen: None,
+            editor: Editor::default(),
+            finished: Vec::new(),
+            answer: String::new(),
+            reasoning: String::new(),
+            running: Vec::new(),
+            approvals: VecDeque::new(),
+            printed: None,
+            seen: Vec::new(),
+            declining: false,
+            queued: VecDeque::new(),
+            images,
+            working_since: None,
+            activity: String::new(),
+            context: 0,
+            last_key: Instant::now(),
+            quit_asked: None,
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.screen.as_ref().map_or(80, |screen| screen.width)
+    }
+
+    /// Runs until the user leaves. Returns the identifier of the last session.
+    async fn run(&mut self, mut thread: Thread) -> anyhow::Result<String> {
+        let title = Line::new("Poney ", plain().bold())
+            .add(env!("CARGO_PKG_VERSION"), dim())
+            .add("  /help shows what you can do", dim());
+        self.finished.push(title);
+        for warning in self.session.settings.warnings.clone() {
+            self.notice(NoticeLevel::Warning, &warning);
+        }
+        let mut events = self.open(&thread);
+        let mut input = EventStream::new();
+        loop {
+            self.draw(&thread)?;
+            let tick = async {
+                match self.working_since {
+                    Some(_) => tokio::time::sleep(Duration::from_millis(120)).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                Some(event) = events.recv() => {
+                    self.event(event.event);
+                    while let Ok(event) = events.try_recv() {
+                        self.event(event.event);
+                    }
+                }
+                next = input.next() => {
+                    let Some(next) = next else { break };
+                    match self.input(next?, &mut input, &thread).await? {
+                        Next::Go => {}
+                        Next::Quit => break,
+                        Next::NewSession => {
+                            let (model, effort) = thread.model();
+                            thread.close().await;
+                            thread = self.session.start_new(Approvals::Ask, model, effort)?;
+                            self.reset();
+                            events = self.open(&thread);
+                        }
+                    }
+                }
+                () = tick => {}
+            }
+        }
+        let id = thread.id().to_owned();
+        thread.close().await;
+        Ok(id)
+    }
+
+    fn reset(&mut self) {
+        self.answer.clear();
+        self.reasoning.clear();
+        self.running.clear();
+        self.approvals.clear();
+        self.queued.clear();
+        self.declining = false;
+        self.working_since = None;
+        self.context = 0;
+        self.print(vec![Line::new("New session.", dim())]);
+    }
+
+    /// Shows what happened in the session so far and follows it from here on.
+    fn open(&mut self, thread: &Thread) -> UnboundedReceiver<EventEnvelope> {
+        let (history, events) = thread.subscribe(0);
+        for envelope in history {
+            // Old questions were answered, or their turn is gone.
+            if !matches!(envelope.event, Event::ApprovalRequested { .. }) {
+                self.event(envelope.event);
+            }
+        }
+        // A session that was cut off can end inside a turn.
+        self.working_since = None;
+        self.running.clear();
+        events
+    }
+
+    /// Prints lines to the history, with an empty line before them.
+    fn print(&mut self, lines: Vec<Line>) {
+        self.finished.push(Line::default());
+        self.finished.extend(lines);
+    }
+
+    fn notice(&mut self, level: NoticeLevel, message: &str) {
+        self.print(view::notice(level, message, self.width()));
+    }
+
+    fn info(&mut self, message: &str) {
+        self.notice(NoticeLevel::Info, message);
+    }
+
+    fn event(&mut self, event: Event) {
+        match event {
+            Event::TurnStarted { .. } => {
+                self.working_since = Some(Instant::now());
+                self.activity = "Thinking".into();
+            }
+            Event::TurnCompleted { status, .. } => {
+                self.working_since = None;
+                self.approvals.clear();
+                self.declining = false;
+                self.reasoning.clear();
+                self.seen.clear();
+                if status == TurnStatus::Interrupted {
+                    self.info("Stopped.");
+                }
+            }
+            Event::ItemStarted { item } => self.item_started(item),
+            Event::ItemDelta { item_id, text } => {
+                match self.running.iter_mut().find(|call| call.id == item_id) {
+                    Some(call) => call.output.push_str(&text),
+                    None if self.activity == "Answering" => self.stream(&text),
+                    None => self.reasoning.push_str(&text),
+                }
+            }
+            Event::ItemCompleted { item } => self.item_completed(item),
+            Event::Activity { message } => self.activity = message,
+            Event::ApprovalRequested { approval } => self.approvals.push_back(approval),
+            Event::ApprovalResolved { approval_id, .. } => {
+                self.approvals.retain(|approval| approval.id != approval_id);
+            }
+            Event::UsageUpdated { usage, .. } => self.context = usage.context() + usage.output,
+            Event::Notice { level, message } => self.notice(level, &message),
+            Event::ThreadStarted { .. }
+            | Event::ThreadRenamed { .. }
+            | Event::ThreadConfigured { .. } => {}
+        }
+    }
+
+    fn item_started(&mut self, item: Item) {
+        match item.kind {
+            ItemKind::AgentMessage { .. } => {
+                self.activity = "Answering".into();
+                self.answer.clear();
+                self.finished.push(Line::default());
+            }
+            ItemKind::Reasoning { .. } => {
+                self.activity = "Thinking".into();
+                self.reasoning.clear();
+            }
+            ItemKind::ToolCall { tool, title, .. } => {
+                self.activity = "Working".into();
+                self.running.push(Running {
+                    id: item.id,
+                    tool,
+                    title,
+                    output: String::new(),
+                });
+            }
+            ItemKind::UserMessage { .. } => {}
+        }
+    }
+
+    /// Adds to the answer, and prints the part of it that is finished.
+    fn stream(&mut self, text: &str) {
+        self.answer.push_str(text);
+        let (done, rest) = markdown::finished_part(&self.answer);
+        if done.is_empty() {
+            return;
+        }
+        let mut lines = view::agent(done, self.width());
+        lines.push(Line::default());
+        self.answer = rest.to_owned();
+        self.finished.extend(lines);
+    }
+
+    fn item_completed(&mut self, item: Item) {
+        let width = self.width();
+        match item.kind {
+            ItemKind::UserMessage { text, images } => {
+                self.queued.pop_front();
+                self.print(view::user(&text, images, width));
+                self.activity = "Thinking".into();
+            }
+            ItemKind::AgentMessage { text } => {
+                // Deltas are not kept, so the text of an older message only comes now.
+                if self.answer.is_empty() && self.activity == "Answering" {
+                    self.stream(&text);
+                }
+                let rest = std::mem::take(&mut self.answer);
+                self.finished.extend(view::agent(&rest, width));
+                self.activity = "Thinking".into();
+            }
+            ItemKind::Reasoning { .. } => self.reasoning.clear(),
+            ItemKind::ToolCall {
+                tool,
+                title,
+                status,
+                output,
+                diff,
+                ..
+            } => {
+                self.running.retain(|call| call.id != item.id);
+                let call = view::ToolCall {
+                    tool: &tool,
+                    title: &title,
+                    status,
+                    output: &output,
+                    diff: diff.as_deref(),
+                    was_shown: self.seen.contains(&item.id),
+                };
+                let lines = view::tool(&call, width);
+                self.print(lines);
+                self.activity = "Thinking".into();
+            }
+        }
+    }
+
+    fn draw(&mut self, thread: &Thread) -> anyhow::Result<()> {
+        let Some(mut screen) = self.screen.take() else {
+            return Ok(());
+        };
+        let live = self.live(thread, screen.width, screen.height);
+        let finished = std::mem::take(&mut self.finished);
+        let drawn = screen.draw(&finished, &live);
+        self.screen = Some(screen);
+        Ok(drawn?)
+    }
+
+    fn live(&mut self, thread: &Thread, width: usize, height: usize) -> Live {
+        // Print the question in full, where it can be scrolled.
+        if let Some(approval) = self.approvals.front()
+            && self.printed.as_ref() != Some(&approval.id)
+        {
+            self.printed = Some(approval.id.clone());
+            self.seen.push(approval.item_id.clone());
+            let lines = view::approval(approval, width);
+            self.print(lines);
+            self.last_key = Instant::now();
+        }
+
+        let mut above = Vec::new();
+        if !self.answer.is_empty() {
+            above.extend(view::agent(&self.answer, width));
+        } else if !self.reasoning.trim().is_empty() {
+            let reasoning = text::printable(self.reasoning.trim());
+            let lines: Vec<_> = reasoning.lines().map(|l| Line::new(l, dim())).collect();
+            let lines = view::wrap_all(lines, width, "");
+            above.extend_from_slice(&lines[lines.len().saturating_sub(4)..]);
+        }
+        if !self.running.is_empty() {
+            above.push(Line::default());
+        }
+        for call in &self.running {
+            above.extend(view::running(&call.tool, &call.title, &call.output, width));
+        }
+        for message in &self.queued {
+            let message = text::shorten(&text::printable(message), width.saturating_sub(10));
+            above.push(Line::new(format!("  Queued: {message}"), dim()));
+        }
+
+        let mut below = vec![Line::default()];
+        below.extend(self.status(width));
+        let (rows, (row, column)) = self.editor.rows(width.saturating_sub(3));
+        // Keep the row with the cursor visible.
+        let visible = rows.len().min((height / 3).max(1));
+        let first = (row + 1).saturating_sub(visible);
+        let rule = Line::new("─".repeat(width), dim());
+        below.push(rule.clone());
+        let cursor_line = below.len() + row - first;
+        for (index, row) in rows.iter().enumerate().skip(first).take(visible) {
+            let mark = if index == 0 { "> " } else { "  " };
+            below.push(Line::new(mark, color(Color::Cyan)).add(row, plain()));
+        }
+        below.push(rule);
+        below.push(self.footer(thread, width));
+
+        // Leave a row free, because the live area must be smaller than the screen.
+        let room = height.saturating_sub(1);
+        let cut_below = below.len().saturating_sub(room);
+        below.drain(..cut_below);
+        let start = above.len().saturating_sub(room - below.len());
+        let mut lines = above.split_off(start);
+        let cursor = (lines.len() + cursor_line).saturating_sub(cut_below);
+        lines.append(&mut below);
+        let asks = !self.approvals.is_empty() && !self.declining;
+        Live {
+            lines,
+            cursor: (!asks).then_some((cursor, column + 2)),
+        }
+    }
+
+    fn status(&self, width: usize) -> Vec<Line> {
+        if self.declining {
+            let text = "What should Poney do instead? Enter sends it, Esc goes back.";
+            return vec![Line::new(text, color(Color::Yellow))];
+        }
+        if let Some(approval) = self.approvals.front() {
+            let mut lines = vec![Line::new(
+                format!("{}.", approval.reason),
+                color(Color::Yellow),
+            )];
+            let option = |line: Line, key: &str, text: &str| {
+                line.add(key, plain().bold())
+                    .add(format!(" {text}   "), plain())
+            };
+            let mut options = option(Line::default(), "y", "allow once");
+            options = option(options, "n", "decline");
+            options = option(options, "t", "decline and say why");
+            lines.push(option(options, "Esc", "stop"));
+            if let Some(scope) = &approval.session_scope {
+                let text = format!("allow {scope} for this session");
+                lines.push(option(Line::default(), "a", &text));
+            }
+            return view::wrap_all(lines, width, "");
+        }
+        let Some(since) = self.working_since else {
+            return Vec::new();
+        };
+        const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let elapsed = since.elapsed();
+        let frame = FRAMES[elapsed.as_millis() as usize / 120 % FRAMES.len()];
+        let time = match elapsed.as_secs() {
+            seconds @ 0..60 => format!("{seconds} s"),
+            seconds => format!("{} min {} s", seconds / 60, seconds % 60),
+        };
+        let line = Line::new(format!("{frame} {}", self.activity), color(Color::Cyan));
+        vec![line.add(format!("  {time}, Esc stops"), dim())]
+    }
+
+    fn footer(&self, thread: &Thread, width: usize) -> Line {
+        let (model, effort) = thread.model();
+        let totals = thread.totals();
+        let mut parts = vec![format!("{model} ({effort})")];
+        let more = if totals.cost_incomplete { "+" } else { "" };
+        parts.push(format!("${:.2}{more}", totals.cost_usd));
+        if let Some(info) = model_info(&model)
+            && self.context > 0
+        {
+            parts.push(format!("{}% context", self.context * 100 / info.context));
+        }
+        if !self.images.is_empty() {
+            parts.push(format!("{} image(s) attached", self.images.len()));
+        }
+        let quitting = self.quit_asked.is_some_and(|at| at.elapsed() < QUIT_WINDOW);
+        match quitting {
+            true => parts = vec!["Press Ctrl+C again to leave".into()],
+            false => parts.push(self.session.folders.root.display().to_string()),
+        }
+        Line::new(text::shorten(&parts.join("  ·  "), width), dim())
+    }
+
+    async fn input(
+        &mut self,
+        input: Input,
+        stream: &mut EventStream,
+        thread: &Thread,
+    ) -> anyhow::Result<Next> {
+        match input {
+            Input::Paste(text) => {
+                self.last_key = Instant::now();
+                self.editor.insert(&text);
+            }
+            Input::Resize(..) => {
+                if let Some(screen) = &mut self.screen {
+                    screen.resize()?;
+                }
+            }
+            Input::Key(key) if key.kind != KeyEventKind::Release => {
+                // Windows sends pasted text as key presses. An Enter that is directly followed by
+                // another key belongs to a paste, and must not send half of it.
+                if cfg!(windows) && key.code == KeyCode::Enter && self.approvals.is_empty() {
+                    while let Ok(Some(next)) = timeout(PASTE_GAP, stream.next()).await {
+                        match next? {
+                            Input::Key(next) if next.kind == KeyEventKind::Release => {}
+                            Input::Key(next) => {
+                                self.editor.insert("\n");
+                                return self.key(next, thread);
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                return self.key(key, thread);
+            }
+            _ => {}
+        }
+        Ok(Next::Go)
+    }
+
+    fn key(&mut self, key: KeyEvent, thread: &Thread) -> anyhow::Result<Next> {
+        let settled = self.last_key.elapsed() >= SETTLE;
+        self.last_key = Instant::now();
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+
+        if ctrl && key.code == KeyCode::Char('c') {
+            if self.quit_asked.is_some_and(|at| at.elapsed() < QUIT_WINDOW) {
+                return Ok(Next::Quit);
+            }
+            self.quit_asked = Some(Instant::now());
+            thread.send(Command::Interrupt);
+            self.declining = false;
+            self.editor.take();
+            return Ok(Next::Go);
+        }
+        self.quit_asked = None;
+
+        if self.declining {
+            match key.code {
+                KeyCode::Esc => self.declining = false,
+                KeyCode::Enter => {
+                    let reason = self.editor.take().trim().to_owned();
+                    let reason = (!reason.is_empty()).then_some(reason);
+                    self.answer_approval(Decision::Deny { reason }, thread);
+                }
+                _ => {
+                    self.editor.key(key);
+                }
+            }
+            return Ok(Next::Go);
+        }
+        if let Some(approval) = self.approvals.front()
+            && (settled || key.code == KeyCode::Esc)
+        {
+            let decision = match key.code {
+                KeyCode::Char('y') => Decision::Allow,
+                KeyCode::Char('a') if approval.session_scope.is_some() => Decision::AllowForSession,
+                KeyCode::Char('n') => Decision::Deny { reason: None },
+                KeyCode::Char('t') => {
+                    self.declining = true;
+                    return Ok(Next::Go);
+                }
+                KeyCode::Esc => {
+                    thread.send(Command::Interrupt);
+                    return Ok(Next::Go);
+                }
+                // Anything else is the start of a message.
+                _ => return self.edit(key, thread),
+            };
+            self.answer_approval(decision, thread);
+            return Ok(Next::Go);
+        }
+
+        self.edit(key, thread)
+    }
+
+    fn edit(&mut self, key: KeyEvent, thread: &Thread) -> anyhow::Result<Next> {
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        match key.code {
+            KeyCode::Esc => thread.send(Command::Interrupt),
+            KeyCode::Char('d') if ctrl && self.editor.text().is_empty() => return Ok(Next::Quit),
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                self.editor.insert("\n");
+            }
+            KeyCode::Enter if self.editor.text().ends_with('\\') => {
+                let text = self.editor.take();
+                self.editor.insert(text.trim_end_matches('\\'));
+                self.editor.insert("\n");
+            }
+            KeyCode::Enter => return self.submit(thread),
+            _ => {
+                self.editor.key(key);
+            }
+        }
+        Ok(Next::Go)
+    }
+
+    fn answer_approval(&mut self, decision: Decision, thread: &Thread) {
+        self.declining = false;
+        if let Some(approval) = self.approvals.pop_front() {
+            thread.send(Command::ResolveApproval {
+                approval_id: approval.id,
+                decision,
+            });
+        }
+    }
+
+    fn submit(&mut self, thread: &Thread) -> anyhow::Result<Next> {
+        let text = self.editor.take();
+        let text = text.trim();
+        if text.is_empty() && self.images.is_empty() {
+            return Ok(Next::Go);
+        }
+        if !text.is_empty() {
+            self.editor.remember(text);
+        }
+        let first = text.split_whitespace().next().unwrap_or("");
+        // A message can also start with a path, such as /etc/hosts.
+        if first.starts_with('/') && !first[1..].contains(['/', '.']) {
+            let argument = text[first.len()..].trim().to_owned();
+            return Ok(self.command(&first[1..], &argument, thread));
+        }
+        self.say(text, thread);
+        Ok(Next::Go)
+    }
+
+    fn say(&mut self, text: &str, thread: &Thread) {
+        self.queued.push_back(text.into());
+        thread.send(Command::SendMessage {
+            text: text.into(),
+            images: std::mem::take(&mut self.images),
+        });
+    }
+
+    fn command(&mut self, name: &str, argument: &str, thread: &Thread) -> Next {
+        match (name, argument) {
+            ("help", _) => self.info(HELP),
+            ("quit" | "exit", _) => return Next::Quit,
+            ("new" | "clear", _) => return Next::NewSession,
+            ("model", "") => {
+                let (current, _) = thread.model();
+                let models = MODELS.iter().map(|model| {
+                    let mark = if model.id == current { "●" } else { " " };
+                    let (input, output) = (model.input, model.output);
+                    format!("{mark} {:<20} ${input:.2} in, ${output:.2} out", model.id)
+                });
+                let models: Vec<_> = models.collect();
+                let text = "Dollars per million tokens. Switch with /model <name>.";
+                self.info(&format!("{}\n{text}", models.join("\n")));
+            }
+            ("model", model) => {
+                thread.send(Command::Configure {
+                    model: Some(model.into()),
+                    effort: None,
+                });
+                match model_info(model) {
+                    Some(_) => self.info(&format!("Using {model} from the next request on.")),
+                    None => self.info(&format!(
+                        "Using {model} from the next request on. Poney does not know this model, \
+                         so its cost is not counted."
+                    )),
+                }
+            }
+            ("effort", level) => match level.parse::<Effort>() {
+                Ok(effort) => {
+                    thread.send(Command::Configure {
+                        model: None,
+                        effort: Some(effort),
+                    });
+                    self.info(&format!("Using {effort} effort from the next request on."));
+                }
+                Err(message) => self.notice(NoticeLevel::Error, &message),
+            },
+            ("cost", _) => {
+                let totals = thread.totals();
+                let usage = totals.usage;
+                let more = match totals.cost_incomplete {
+                    true => " and the unknown price of some requests",
+                    false => "",
+                };
+                self.info(&format!(
+                    "${:.4}{more}, at list prices\n{} tokens in, {} read from the cache, {} \
+                     written to it, {} out",
+                    totals.cost_usd, usage.input, usage.cache_read, usage.cache_write, usage.output
+                ));
+            }
+            ("image", "") => self.notice(NoticeLevel::Error, "Which file? /image <file>"),
+            ("image", file) => {
+                let path = self
+                    .session
+                    .folders
+                    .root
+                    .join(Path::new(file.trim_matches('"')));
+                match load_image(&path) {
+                    Ok(image) => self.images.push(image),
+                    Err(message) => self.notice(NoticeLevel::Error, &message),
+                }
+            }
+            ("commit", "") => self.say(COMMIT, thread),
+            ("commit", more) => self.say(&format!("{COMMIT}\n\n{more}"), thread),
+            ("rename", "") => self.notice(NoticeLevel::Error, "Which name? /rename <name>"),
+            ("rename", name) => {
+                thread.send(Command::Rename { name: name.into() });
+                self.info(&format!("This session is now called {name}."));
+            }
+            _ => {
+                let message = format!("There is no command /{name}. /help lists them.");
+                self.notice(NoticeLevel::Error, &message);
+            }
+        }
+        Next::Go
+    }
+}

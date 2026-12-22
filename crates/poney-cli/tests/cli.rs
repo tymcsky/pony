@@ -1,0 +1,250 @@
+//! Runs the real program against a stand-in for the Anthropic API.
+
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// Answers each request with the next reply and keeps what was asked.
+struct Server {
+    url: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Server {
+    fn start(replies: Vec<Value>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        thread::spawn(move || {
+            for reply in replies {
+                let (stream, _) = listener.accept().unwrap();
+                seen.lock().unwrap().push(answer(stream, &reply));
+            }
+        });
+        Server { url, requests }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+fn answer(stream: TcpStream, content: &Value) -> Value {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    let request: Value = serde_json::from_slice(&body).unwrap();
+
+    let mut stream = reader.into_inner();
+    let events = stream_of(content, &request["model"]);
+    let headers = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    stream.write_all(headers.as_bytes()).unwrap();
+    for event in events {
+        let text = format!(
+            "event: {}\ndata: {event}\n\n",
+            event["type"].as_str().unwrap()
+        );
+        stream.write_all(text.as_bytes()).unwrap();
+    }
+    request
+}
+
+/// The events with which the API sends a message of these content blocks.
+fn stream_of(content: &Value, model: &Value) -> Vec<Value> {
+    let usage = json!({"input_tokens": 1000, "output_tokens": 1});
+    let mut events = vec![json!({"type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": model, "content": [],
+        "stop_reason": null, "stop_sequence": null, "usage": usage,
+    }})];
+    let mut stop = "end_turn";
+    for (index, block) in content.as_array().unwrap().iter().enumerate() {
+        let mut start = block.clone();
+        let delta = match block["type"].as_str().unwrap() {
+            "text" => {
+                start["text"] = json!("");
+                json!({"type": "text_delta", "text": block["text"]})
+            }
+            _ => {
+                stop = "tool_use";
+                start["input"] = json!({});
+                json!({"type": "input_json_delta", "partial_json": block["input"].to_string()})
+            }
+        };
+        events.extend([
+            json!({"type": "content_block_start", "index": index, "content_block": start}),
+            json!({"type": "content_block_delta", "index": index, "delta": delta}),
+            json!({"type": "content_block_stop", "index": index}),
+        ]);
+    }
+    events.extend([
+        json!({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": null},
+               "usage": {"output_tokens": 100}}),
+        json!({"type": "message_stop"}),
+    ]);
+    events
+}
+
+fn say(text: &str) -> Value {
+    json!([{"type": "text", "text": text}])
+}
+
+fn call(tool: &str, input: Value) -> Value {
+    json!([{"type": "tool_use", "id": "toolu_1", "name": tool, "input": input}])
+}
+
+struct Project {
+    dir: TempDir,
+}
+
+impl Project {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("work")).unwrap();
+        let project = Project { dir };
+        fs::write(project.path("bug.txt"), "1 + 1 = 3\n").unwrap();
+        project
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join("work").join(name)
+    }
+
+    fn poney(&self, server: &Server, args: &[&str], input: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_poney"))
+            .args(args)
+            .current_dir(self.path(""))
+            .env("PONEY_HOME", self.dir.path().join("home"))
+            .env("ANTHROPIC_API_KEY", "test-key")
+            .env("ANTHROPIC_BASE_URL", &server.url)
+            .env("NO_PROXY", "127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The program may leave without reading its input.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        child.wait_with_output().unwrap()
+    }
+}
+
+fn stdout(output: &Output) -> String {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+#[test]
+fn a_prompt_is_answered() {
+    let server = Server::start(vec![say("Hello.")]);
+    let output = Project::new().poney(&server, &["-p", "Greet me"], "some piped text");
+    assert_eq!(stdout(&output), "Hello.\n");
+    let request = &server.requests()[0];
+    assert_eq!(request["model"], "claude-opus-5-6");
+    assert_eq!(request["stream"], true);
+    let message = request["messages"][0].to_string();
+    assert!(message.contains("Greet me") && message.contains("some piped text"));
+}
+
+#[test]
+fn a_bug_is_fixed_when_the_rules_allow_it() {
+    let server = Server::start(vec![
+        call("read_file", json!({"path": "bug.txt"})),
+        call(
+            "edit_file",
+            json!({"path": "bug.txt", "old_text": "= 3", "new_text": "= 2"}),
+        ),
+        call("shell", json!({"command": "echo checked"})),
+        say("Fixed."),
+    ]);
+    let project = Project::new();
+    let args = ["-p", "Fix it", "--allow", "edit(*.txt)", "--output", "json"];
+    let answer: Value = serde_json::from_str(&stdout(&project.poney(&server, &args, ""))).unwrap();
+    assert_eq!(answer["answer"], "Fixed.");
+    assert_eq!(answer["status"]["type"], "completed");
+    assert_eq!(answer["usage"]["input"], 4000);
+    assert_eq!(answer["cost_usd"], 0.024);
+    let text = fs::read_to_string(project.path("bug.txt")).unwrap();
+    assert_eq!(text, "1 + 1 = 2\n");
+    let last = server.requests()[3]["messages"].to_string();
+    assert!(last.contains("checked"), "{last}");
+}
+
+#[test]
+fn a_change_without_permission_does_not_happen() {
+    let server = Server::start(vec![
+        call("write_file", json!({"path": "new.txt", "content": "x"})),
+        say("I could not."),
+    ]);
+    let project = Project::new();
+    let args = ["-p", "Write", "--output", "stream-json"];
+    let events = stdout(&project.poney(&server, &args, ""));
+    let events: Vec<Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events[0]["event"]["type"], "thread_started");
+    assert_eq!(events.last().unwrap()["event"]["type"], "turn_completed");
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"]["item"]["status"] == "denied")
+    );
+    assert!(!project.path("new.txt").exists());
+}
+
+#[test]
+fn a_session_goes_on_where_it_stopped() {
+    let server = Server::start(vec![say("One."), say("Two.")]);
+    let project = Project::new();
+    stdout(&project.poney(&server, &["-p", "first"], ""));
+    let output = project.poney(&server, &["-c", "-p", "second"], "");
+    assert_eq!(stdout(&output), "Two.\n");
+    let requests = server.requests();
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["content"][0]["text"], "One.");
+    assert_eq!(requests[0]["system"], requests[1]["system"]);
+    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+
+    let sessions = stdout(&project.poney(&server, &["sessions"], ""));
+    assert!(sessions.contains("first"), "{sessions}");
+}
+
+#[test]
+fn mistakes_are_explained() {
+    let server = Server::start(vec![]);
+    let project = Project::new();
+    let run = |args: &[&str]| {
+        let output = project.poney(&server, args, "");
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(run(&["-p", ""]).contains("the prompt is empty"));
+    assert!(run(&["-p", "x", "--allow", "nonsense"]).contains("invalid rule"));
+    assert!(run(&["-p", "x", "--resume", "missing"]).contains("missing"));
+    assert!(run(&[]).contains("needs a terminal"));
+}

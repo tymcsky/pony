@@ -369,6 +369,7 @@ mod tests {
     use super::*;
 
     struct Fixture {
+        #[cfg_attr(windows, expect(dead_code, reason = "it keeps the folder"))]
         dir: tempfile::TempDir,
         gate: Gate,
     }

@@ -87,7 +87,7 @@ impl Tool for Glob {
         let base = paths::resolve(&context.root, input.path.as_deref().unwrap_or("."))?;
         Ok(Prepared {
             access: Access::Read(base.clone()),
-            title: title(&input.pattern, input.path.as_deref()),
+            title: title("Find files", &input.pattern, input.path.as_deref()),
             diff: None,
             action: Box::new(FindFiles {
                 glob: matcher(&input.pattern)?,
@@ -134,7 +134,7 @@ impl Tool for Grep {
             .map_err(|error| format!("Invalid pattern: {error}"))?;
         Ok(Prepared {
             access: Access::Read(base.clone()),
-            title: title(&input.pattern, input.path.as_deref()),
+            title: title("Search", &input.pattern, input.path.as_deref()),
             diff: None,
             action: Box::new(SearchFiles {
                 base,
@@ -147,10 +147,10 @@ impl Tool for Grep {
     }
 }
 
-fn title(pattern: &str, path: Option<&str>) -> String {
+fn title(verb: &str, pattern: &str, path: Option<&str>) -> String {
     match path {
-        Some(path) => format!("{pattern} in {path}"),
-        None => pattern.into(),
+        Some(path) => format!("{verb} {pattern} in {path}"),
+        None => format!("{verb} {pattern}"),
     }
 }
 

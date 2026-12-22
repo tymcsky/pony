@@ -2,6 +2,7 @@
 
 use anthropic::{
     ApiErrorKind, CallError, Client, StreamError,
+    error::RequestError,
     streaming::EventStream,
     types::beta::messages::{
         BetaContentBlock as ContentBlock, BetaContentBlockDelta as Delta,
@@ -255,6 +256,9 @@ fn stop(message: &BetaMessage) -> Stop {
 fn call_error(error: CallError) -> ProviderError {
     let kind = match &error {
         CallError::Api(error) => kind(error.kind()),
+        CallError::Request(
+            RequestError::MissingCredentials { .. } | RequestError::Credentials(_),
+        ) => ErrorKind::Credentials,
         CallError::Request(_) => ErrorKind::InvalidRequest,
         CallError::Timeout(_) | CallError::Connection(_) => ErrorKind::Connection,
         _ => ErrorKind::Other,
