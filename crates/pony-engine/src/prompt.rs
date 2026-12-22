@@ -383,10 +383,8 @@ mod tests {
 
     #[test]
     fn the_task_of_an_agent_is_found_behind_the_notes() {
-        let role = Role {
-            instructions: "Be strict.".into(),
-            ..Role::default()
-        };
+        let mut role = Role::default();
+        role.instructions = "Be strict.".into();
         for role in [None, Some(&role)] {
             let text = agent_task(role, false, "Fix <note>\n it");
             assert_eq!(without_notes(&text), "Fix <note>\n it");
