@@ -116,6 +116,11 @@ impl Session {
         let user = dirs::home_dir();
         let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
         settings.warnings.append(&mut skills.warnings);
+        if !cfg!(windows) && !settings.sandbox.hosts.is_empty() {
+            let text =
+                "The sandbox setting `hosts` only works on Windows. Commands have no network.";
+            settings.warnings.push(text.into());
+        }
         let sandbox = match settings.sandbox.enabled && !options.no_sandbox {
             false => None,
             true => match open_sandbox(&folders, &settings, &skills) {
@@ -373,6 +378,7 @@ pub fn open_sandbox(
         write,
         read,
         network,
+        hosts,
         ..
     } = &settings.sandbox;
     // The user trusts what this folder's settings say, so commands must not be able to add some.
@@ -389,7 +395,35 @@ pub fn open_sandbox(
         write: write.iter().map(find).collect::<Result<_, _>>()?,
         read,
         network: *network,
+        hosts: hosts.clone(),
     })
+}
+
+/// `pony sandbox --setup` and `--remove`: changes Windows so that commands have no network, or back.
+pub fn sandbox_setup(folders: &Folders, remove: bool, yes: bool) -> anyhow::Result<()> {
+    println!("{}\n", pony_sandbox::describe_setup(remove)?);
+    if !yes {
+        if !io::stdin().is_terminal() {
+            bail!("nobody can confirm this here. Add --yes if you agree");
+        }
+        print!("Go on? Windows then asks for your approval. [y/N] ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("Nothing changed.");
+            return Ok(());
+        }
+    }
+    pony_sandbox::change_setup(remove, &folders.home)?;
+    match remove {
+        true => println!("Done. Commands can use the network again."),
+        false => println!(
+            "Done. Commands have no network in every Pony that you start from now on. Check it \
+             with `pony sandbox`."
+        ),
+    }
+    Ok(())
 }
 
 /// `pony sandbox`: says what the sandbox does here, or runs a command in it.
@@ -408,9 +442,13 @@ pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
         if sandbox.limits_reading() {
             println!("In your own folder, they can read only the project and development tools.");
         }
-        match sandbox.blocks_network() {
-            true => println!("They have no network."),
-            false => println!("They can use the network."),
+        match (sandbox.blocks_network(), sandbox.hosts()) {
+            (true, []) => println!("They have no network."),
+            (true, hosts) => println!("They can only reach these hosts: {}", hosts.join(", ")),
+            (false, _) => println!("They can use the network."),
+        }
+        if let Some(problem) = sandbox.network_problem() {
+            println!("To change that: {problem}.");
         }
         if !settings.sandbox.enabled {
             println!("Your settings turn it off.");

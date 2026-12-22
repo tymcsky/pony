@@ -2157,6 +2157,8 @@ dependencies = [
 name = "pony-sandbox"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.4",
  "tempfile",
  "windows-sys 0.61.2",
 ]
