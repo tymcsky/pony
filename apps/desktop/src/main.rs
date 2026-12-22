@@ -94,6 +94,27 @@ fn may_open(url: &Url) -> bool {
     own || dev || frame
 }
 
+/// The interface has its own menu for a right click. This also covers the preview.
+#[cfg(windows)]
+fn hide_browser_menu(
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
+) -> windows_core::Result<()> {
+    use webview2_com::{
+        ContextMenuRequestedEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_11,
+    };
+    use windows_core::Interface;
+
+    let handler = ContextMenuRequestedEventHandler::create(Box::new(|_, event| match event {
+        Some(event) => unsafe { event.SetHandled(true) },
+        None => Ok(()),
+    }));
+    let mut token = 0;
+    unsafe {
+        let webview: ICoreWebView2_11 = controller.CoreWebView2()?.cast()?;
+        webview.add_ContextMenuRequested(&handler, &mut token)
+    }
+}
+
 fn show(handle: &AppHandle) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.unminimize();
@@ -125,14 +146,24 @@ fn main() {
             tauri.manage(App::new(pony(), move |notification| {
                 let _ = handle.emit("notification", notification);
             })?);
-            WebviewWindowBuilder::new(tauri, "main", WebviewUrl::default())
+            let window = WebviewWindowBuilder::new(tauri, "main", WebviewUrl::default())
                 .title("Pony")
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(380.0, 480.0)
                 // Files that are dropped go to the page, as pictures for a message.
                 .disable_drag_drop_handler()
                 .on_navigation(may_open)
+                // Pasting with the mouse would bring up a question otherwise.
+                .enable_clipboard_access()
                 .build()?;
+            #[cfg(windows)]
+            window.with_webview(|webview| {
+                if let Err(error) = hide_browser_menu(&webview.controller()) {
+                    eprintln!("The menu of the browser stays: {error}");
+                }
+            })?;
+            #[cfg(not(windows))]
+            let _ = window;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![call, ready])

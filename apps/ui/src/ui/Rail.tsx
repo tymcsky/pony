@@ -1,16 +1,26 @@
-import { Check, Circle, CircleDot, GitBranch, GitCommitHorizontal, Square } from "lucide-react";
+import { GitBranch, GitCommitHorizontal } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
-import type { SessionView } from "../session";
-import { openAgent, send, slashCommands, useStore } from "../store";
+import { running, type SessionView } from "../session";
+import { call, openFile, send, slashCommands, useStore } from "../store";
+import { AgentList, agentsOf, CommandList, TaskList } from "./Activity";
 import { LineCounts } from "./Diff";
-import { folderName, IconButton, Meter, shortNumber } from "./parts";
+import { folderName, Meter, shortNumber } from "./parts";
 
 /** Cards beside the chat: where the session runs, what it changed and what it is doing. */
 export function Rail({ session, view }: { session: SessionInfo; view: SessionView }) {
   const id = session.session_id;
   const changes = useStore((state) => state.changes[session.cwd]);
   const project = useStore((state) => state.projects[session.cwd]);
-  const agents = view.agents.length > 0 ? view.agents : session.agents;
+  const agents = agentsOf(session, view);
+  const { commands } = running(agents, session.background);
+  const [instructions, setInstructions] = useState<string | null>();
+  useEffect(() => {
+    call("workspace/list", { cwd: session.cwd, path: "" }).then(
+      (entries) => setInstructions(["AGENTS.md", "CLAUDE.md"].find((name) => entries.some((entry) => entry.name === name)) ?? null),
+      () => {},
+    );
+  }, [session.cwd, changes]);
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
   const count = (changes?.files.length ?? 0) + (changes?.omitted ?? 0);
@@ -34,6 +44,28 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
           )}
           <dt>Runs</dt>
           <dd>On this computer</dd>
+          {instructions !== undefined && (
+            <>
+              <dt>Instructions</dt>
+              <dd>
+                {instructions ? (
+                  <button type="button" className="link" data-file={instructions} onClick={() => void openFile(instructions)}>
+                    {instructions}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="link"
+                    title="Pony looks at the project and writes an AGENTS.md"
+                    disabled={view.workingSince !== null}
+                    onClick={() => slashCommands(id).find(({ name }) => name === "init")?.run("")}
+                  >
+                    Let Pony write them
+                  </button>
+                )}
+              </dd>
+            </>
+          )}
           {project && (
             <>
               <dt>Sandbox</dt>
@@ -94,51 +126,20 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
       </section>
       {view.tasks.length > 0 && (
         <section>
-          <h2>Tasks</h2>
-          <ul className="tasks">
-            {view.tasks.map((task, index) => (
-              <li key={index} className={task.status}>
-                {task.status === "done" ? <Check size={14} /> : task.status === "in_progress" ? <CircleDot size={14} /> : <Circle size={14} />}
-                <span>{task.title}</span>
-              </li>
-            ))}
-          </ul>
+          <h2>Pony's steps</h2>
+          <TaskList tasks={view.tasks} agents={agents} />
         </section>
       )}
       {agents.length > 0 && (
         <section>
           <h2>Agents</h2>
-          <ul className="agents">
-            {agents.map((agent) => (
-              <li key={agent.name}>
-                <span className={`dot ${agent.state === "working" ? "working" : agent.state}`} />
-                <button type="button" className="agent" title={`Open the conversation of ${agent.name}`} onClick={() => openAgent(agent.id)}>
-                  <strong>{agent.name}</strong> <em>{agent.state}</em>
-                  <p>{(agent.state === "working" && view.agentActivity[agent.name]) || agent.task}</p>
-                </button>
-                {["working", "waiting"].includes(agent.state) && (
-                  <IconButton label={`Stop ${agent.name}`} onClick={() => void send(id, { type: "stop_agent", name: agent.name })}>
-                    <Square size={12} />
-                  </IconButton>
-                )}
-              </li>
-            ))}
-          </ul>
+          <AgentList session={id} view={view} agents={agents} />
         </section>
       )}
-      {session.background.some(({ end }) => end == null) && (
+      {commands.length > 0 && (
         <section>
           <h2>In the background</h2>
-          <ul className="agents">
-            {session.background
-              .filter(({ end }) => end == null)
-              .map((command) => (
-                <li key={command.id}>
-                  <span className="dot working" />
-                  <code>{command.title}</code>
-                </li>
-              ))}
-          </ul>
+          <CommandList session={id} commands={commands} />
         </section>
       )}
     </aside>

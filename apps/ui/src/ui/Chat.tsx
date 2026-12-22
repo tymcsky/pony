@@ -1,8 +1,10 @@
 import {
   ArrowDown,
   Ban,
+  Bot,
   ChevronRight,
   CircleAlert,
+  Copy,
   FilePenLine,
   FileText,
   FoldVertical,
@@ -17,10 +19,10 @@ import {
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLines } from "../diff";
 import { type Entry, groupRows, type Row, type SessionView, summarize, type ToolEntry } from "../session";
-import { type Detail, openAgent, useStore } from "../store";
+import { copy, type Detail, openAgent, useStore } from "../store";
 import { Diff, LineCounts } from "./Diff";
 import { Markdown } from "./Markdown";
-import { duration, shortNumber } from "./parts";
+import { duration, IconButton, shortNumber } from "./parts";
 
 /** More output than this is cut in the middle. */
 const MAX_OUTPUT = 20_000;
@@ -68,7 +70,13 @@ export function Chat({ id, view }: { id: string; view: SessionView }) {
       >
         <div className="chat-content" ref={content}>
           {rows.map((row, index) => (
-            <RowView key={row.id} row={row} detail={detail} last={index === rows.length - 1} />
+            <RowView
+              key={row.id}
+              row={row}
+              detail={detail}
+              last={index === rows.length - 1}
+              answer={row.kind === "turn" ? answerBefore(rows, index) : undefined}
+            />
           ))}
           {view.queued.map((text, index) => (
             <div className="user queued" key={index}>
@@ -98,6 +106,20 @@ export function Chat({ id, view }: { id: string; view: SessionView }) {
   );
 }
 
+/** The text that the turn ended with, for the button that copies it. */
+function answerBefore(rows: Row[], index: number): string | undefined {
+  const row = rows[index - 1];
+  return row?.kind === "text" ? row.text : undefined;
+}
+
+function CopyButton({ label, text }: { label: string; text: string }) {
+  return (
+    <IconButton label={label} className="copy" onClick={() => void copy(text)}>
+      <Copy size={14} />
+    </IconButton>
+  );
+}
+
 function Working({ since, activity }: { since: number; activity: string }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -123,12 +145,15 @@ export function Shoe({ size = 18 }: { size?: number }) {
 }
 
 const RowView = memo(
-  function RowView({ row, detail, last }: { row: Row; detail: Detail; last: boolean }) {
+  function RowView({ row, detail, last, answer }: { row: Row; detail: Detail; last: boolean; answer?: string }) {
     switch (row.kind) {
       case "user":
         return (
           <div className="user">
-            <div className="bubble">{row.text}</div>
+            <div className="bubble-row">
+              <CopyButton label="Copy your message" text={row.text} />
+              <div className="bubble">{row.text}</div>
+            </div>
             {row.images > 0 && <small>{row.images === 1 ? "1 image" : `${row.images} images`}</small>}
           </div>
         );
@@ -184,6 +209,7 @@ const RowView = memo(
           <div className="turn-end">
             {row.status.type === "interrupted" ? "Stopped after" : "Took"} {duration(row.seconds)}
             {cost}
+            {answer && <CopyButton label="Copy the answer" text={answer} />}
           </div>
         );
       }
@@ -192,6 +218,7 @@ const RowView = memo(
   (before, after) =>
     before.detail === after.detail &&
     before.last === after.last &&
+    before.answer === after.answer &&
     (before.row === after.row ||
       (before.row.kind === "work" &&
         after.row.kind === "work" &&
@@ -209,12 +236,13 @@ function Work({ steps, detail, last }: { steps: Entry[]; detail: Detail; last: b
   const open = chosen ?? detail === "verbose";
   const running = tools.findLast((step) => step.status === "running");
   const failed = tools.filter((step) => step.status === "failed").length;
-  const edits = tools.filter((step) => step.diff);
+  // Changes and agents are what the user looks for.
+  const important = tools.filter((step) => step.diff || step.tool === "agent");
   return (
     <div className={`work ${open ? "open" : ""}`}>
       <button type="button" className="work-summary" aria-expanded={open} onClick={() => setChosen(!open)}>
         <ChevronRight size={15} className="chevron" />
-        <span>{running && last ? running.title : summarize(tools)}</span>
+        <span>{running && last && !important.includes(running) ? running.title : summarize(tools)}</span>
         {failed > 0 && <em>{failed === 1 ? "1 failed" : `${failed} failed`}</em>}
       </button>
       {open
@@ -225,13 +253,14 @@ function Work({ steps, detail, last }: { steps: Entry[]; detail: Detail; last: b
               <Reasoning key={step.id} text={step.text} />
             ) : null,
           )
-        : edits.map((step) => <Step key={step.id} step={step} open={false} />)}
+        : important.map((step) => <Step key={step.id} step={step} open={false} />)}
     </div>
   );
 }
 
 function StepIcon({ tool }: { tool: string }) {
   if (tool === "shell") return <SquareTerminal size={15} />;
+  if (tool === "agent") return <Bot size={15} />;
   if (["edit_file", "write_file"].includes(tool)) return <FilePenLine size={15} />;
   if (tool === "read_file") return <FileText size={15} />;
   if (["glob", "grep"].includes(tool)) return <Search size={15} />;
@@ -245,7 +274,7 @@ function Step({ step, open }: { step: ToolEntry; open: boolean }) {
   const status = { running: "", succeeded: "", failed: "Failed", denied: "Declined", cancelled: "Stopped" }[step.status];
   return (
     <div className={`step ${step.status}`}>
-      <button type="button" aria-expanded={shown} onClick={() => setShown(!shown)}>
+      <button type="button" aria-expanded={shown} data-file={step.input?.path} onClick={() => setShown(!shown)}>
         {step.status === "denied" ? <Ban size={15} /> : <StepIcon tool={step.tool} />}
         <span className={step.tool === "shell" ? "mono" : ""}>{step.title}</span>
         {counts && <LineCounts {...counts} />}

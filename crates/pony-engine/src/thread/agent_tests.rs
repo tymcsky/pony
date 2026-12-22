@@ -250,6 +250,36 @@ async fn stopping_the_turn_stops_the_agents_it_waits_for() {
 }
 
 #[tokio::test]
+async fn the_person_can_stop_one_agent_and_the_rest_goes_on() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![
+                agent("slow", "TASK-1", "explore"),
+                agent("quick", "TASK-2", "explore"),
+            ]),
+            Step::Say("Done."),
+        ],
+        vec![
+            ("TASK-1", vec![Step::Hang("hm")]),
+            ("TASK-2", vec![Step::Say("found it")]),
+        ],
+        None,
+    );
+    let mut client = start(&f);
+    client.say("go");
+    client
+        .until(|e| matches!(e, Event::AgentActivity { name, .. } if name == "slow"))
+        .await;
+    let name = "slow".into();
+    client.thread.send(Command::StopAgent { name });
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = main_requests(&f);
+    let answers = results(&requests[1][2]);
+    assert!(answers[0].1.contains("The person stopped this agent"));
+    assert_eq!(answers[1].1, "found it");
+}
+
+#[tokio::test]
 async fn the_cost_limit_covers_agents() {
     let f = fixture(
         vec![

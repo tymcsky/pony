@@ -247,7 +247,10 @@ async fn answer(
     let Some(report) = agent.take_report() else {
         return ToolOutput::error("The agent gave no answer.");
     };
-    let text = clip(&report.for_parent(), context.result_limit(MAX_ANSWER_BYTES));
+    let text = clip(
+        &agent.for_parent(&report),
+        context.result_limit(MAX_ANSWER_BYTES),
+    );
     match report.state {
         AgentState::Done => ToolOutput::ok(text),
         _ => ToolOutput::error(text),
