@@ -157,6 +157,7 @@ impl ModelSettings {
             top_k: self.top_k,
             min_p: self.min_p,
             max_thinking_tokens: self.max_thinking_tokens,
+            last_thought: None,
         }
     }
 }

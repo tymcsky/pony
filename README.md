@@ -193,7 +193,8 @@ folder at any time, and `checkpoints = false` in the settings turns them off.
 ## Long sessions
 
 When a conversation nearly fills what the model can take, Pony first drops old results of tools, such
-as files that the model read long ago. If that is not enough, it replaces the conversation with a
+as files that the model read long ago, and with `llama-server` also most of what the model thought in
+older steps. If that is not enough, it replaces the conversation with a
 summary that the model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
 files of an older turn, but not its messages.
 

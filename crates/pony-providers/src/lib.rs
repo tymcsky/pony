@@ -10,7 +10,7 @@ pub mod openai;
 use async_trait::async_trait;
 use pony_protocol::{
     Effort, Usage,
-    model::{Message, ToolSpec},
+    model::{Block, Message, ToolSpec},
 };
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
@@ -41,11 +41,58 @@ pub struct Tuning {
     pub min_p: Option<f64>,
     /// After how many tokens the model has to stop thinking and act.
     pub max_thinking_tokens: Option<u64>,
+    /// What the server then puts at the end of the thoughts, if the usual text does not fit.
+    pub last_thought: Option<&'static str>,
 }
 
-/// What ends the thoughts of a model that thought for too long. llama-server puts it there.
-const ENOUGH: &str = "\n\nI have thought about this for long enough. I will take the best option \
-                      that I have now and act on it.\n";
+/// What ends the thoughts of a model that thought for too long. llama-server puts it there. It names
+/// the next step, because a model that is only told to act likes to make some call that needs no
+/// thought, and then thinks about the same thing again.
+const ENOUGH: &str = "\n\nThat is enough thinking. My last idea is good enough to try. If a file has \
+                      to change for it, I change that file now, in this step, and test it after \
+                      that. I do not look again at what I have already seen.\n";
+
+/// Shortens what the model thought in a reply to about the last `keep` bytes, where the conclusion
+/// is, and returns how many bytes that saves. With `change` off it only counts. This is only for
+/// servers that do not sign thoughts, such as llama-server.
+pub fn shorten_reasoning(message: &mut Message, keep: usize, change: bool) -> usize {
+    let mut saved = 0;
+    let shorten = |text: &mut String| {
+        if text.len() <= keep * 2 {
+            return 0;
+        }
+        let mut start = text.len() - keep;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        if change {
+            *text = format!("… {}", &text[start..]);
+        }
+        start
+    };
+    for block in &mut message.content {
+        if let Block::Reasoning { text } = block {
+            saved += shorten(text);
+        }
+    }
+    // The same text is in the raw reply, which is what the server gets.
+    match message.raw.as_mut().map(|raw| &mut raw.content) {
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                if let Some(Value::String(text)) = block.get_mut("thinking") {
+                    shorten(text);
+                }
+            }
+        }
+        Some(Value::Object(reply)) => {
+            if let Some(Value::String(text)) = reply.get_mut("reasoning_content") {
+                shorten(text);
+            }
+        }
+        _ => {}
+    }
+    saved
+}
 
 impl Tuning {
     /// The fields that all servers share.
@@ -69,7 +116,10 @@ impl Tuning {
         }
         if let Some(max) = self.max_thinking_tokens {
             fields.insert("reasoning_budget_tokens".into(), max.into());
-            fields.insert("reasoning_budget_message".into(), ENOUGH.into());
+            fields.insert(
+                "reasoning_budget_message".into(),
+                self.last_thought.unwrap_or(ENOUGH).into(),
+            );
         }
         fields
     }
@@ -190,8 +240,10 @@ fn server_slots(url: &str, props: Option<&Value>) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use pony_protocol::model::{RawReply, Role};
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn a_local_server_takes_one_request_unless_it_says_more() {
@@ -201,5 +253,39 @@ mod tests {
         assert_eq!(server_slots(local, None), Some(1));
         assert_eq!(server_slots("http://localhost:1234/v1", None), Some(1));
         assert_eq!(server_slots("https://openrouter.ai/api/v1", None), None);
+    }
+
+    #[test]
+    fn old_thoughts_keep_their_end() {
+        let thought = format!("{}é so I do this", "hm ".repeat(100));
+        let raws = [
+            json!([{"type": "thinking", "thinking": thought}, {"type": "text", "text": "Hi"}]),
+            json!({"role": "assistant", "content": "Hi", "reasoning_content": thought}),
+        ];
+        for content in raws {
+            let reasoning = Block::Reasoning {
+                text: thought.clone(),
+            };
+            let mut message = Message {
+                role: Role::Assistant,
+                content: vec![reasoning],
+                raw: Some(RawReply {
+                    provider: "x".into(),
+                    content,
+                }),
+            };
+            let before = message.clone();
+            let saved = shorten_reasoning(&mut message, 14, false);
+            assert_eq!(message, before);
+            assert_eq!(shorten_reasoning(&mut message, 14, true), saved);
+            assert!(saved > 280);
+            let raw = message.raw.unwrap().content.to_string();
+            assert!(
+                raw.contains("…  so I do this") && !raw.contains("hm"),
+                "{raw}"
+            );
+            let text = "…  so I do this".to_owned();
+            assert_eq!(message.content, [Block::Reasoning { text }]);
+        }
     }
 }
