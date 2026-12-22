@@ -13,13 +13,16 @@ use pony_protocol::{
     model::{Block, Message, Role, ToolSpec},
     new_id,
 };
-use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd};
+use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd, model_info};
 use pony_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{Approvals, History, Input, Job, Shared, ThreadConfig, Totals};
+use super::{
+    Approvals, History, Input, Job, Shared, ThreadConfig, Totals,
+    steer::{Course, Steer},
+};
 use crate::{
     hooks::{HookEvent, Outcome},
     instructions,
@@ -45,6 +48,9 @@ const SHORT_RESULT_BYTES: usize = 1_000;
 const TRANSCRIPT_BYTES: usize = 60_000;
 const MIN_TRANSCRIPT_BYTES: usize = 6_000;
 const MAX_TRANSCRIPT_BYTES: usize = 300_000;
+/// Models with less room than this get less at once, in results and for their own replies.
+const SMALL_CONTEXT: u64 = 100_000;
+const MIN_RESULT_BYTES: usize = 4_000;
 
 pub struct Worker {
     pub session_id: String,
@@ -67,6 +73,7 @@ pub struct Worker {
     pub sized_for: String,
     /// What the user wrote last.
     pub last_input: String,
+    pub steer: Steer,
 }
 
 /// Why there is no reply.
@@ -177,6 +184,7 @@ impl Worker {
         let saved = self.shared.hub.rewind(messages);
         saved.map_err(|error| error.to_string())?;
         self.messages.truncate(messages);
+        self.steer = Steer::resume(&self.messages);
         self.used = 0;
         self.notes.clear();
         let told = match self.messages.is_empty() {
@@ -305,10 +313,12 @@ impl Worker {
             let last = clip(&self.last_input, 4_000);
             text.push_str(&format!("\nThe person's last message was:\n{last}\n"));
         }
+        text.push_str(&self.steer.state());
         let message = Message::user(vec![Block::Text { text }]);
         let saved = self.shared.hub.compact(&message);
         saved.map_err(|error| error.to_string())?;
         self.messages = vec![message];
+        self.steer.forget_results();
         self.opening = None;
         self.used = 0;
         *self.told.lock().unwrap() = Some(Mode::default());
@@ -361,6 +371,7 @@ impl Worker {
         let mut rescued = false;
         let mut hook_rounds = 0;
         let mut results = Vec::new();
+        self.steer.start_turn();
         if self.messages.is_empty() {
             let started = self.hooks(HookEvent::SessionStart, None, json!({}), cancel);
             let started = started.await;
@@ -431,7 +442,8 @@ impl Worker {
                     self.push(reply.message)?;
                     cut_off = 0;
                     let statuses;
-                    (results, statuses) = self.run_calls(calls, cancel).await;
+                    (results, statuses) = self.run_calls(&calls, cancel).await;
+                    let course = self.steer(&calls, &mut results, &statuses);
                     if cancel.is_cancelled() {
                         self.push(Message::user(results))?;
                         return Ok(TurnStatus::Interrupted);
@@ -456,6 +468,18 @@ impl Worker {
                                 .into(),
                         );
                     }
+                    match course {
+                        Course::Fine => {}
+                        Course::Note(note) => self.notes.push(note),
+                        Course::Stuck => {
+                            self.push(Message::user(results))?;
+                            return Err(
+                                "Stopped because the model kept repeating the same calls. \
+                                        Tell it how to go on, or start again with /clear."
+                                    .into(),
+                            );
+                        }
+                    }
                 }
                 Stop::MaxTokens if !calls.is_empty() => {
                     cut_off += 1;
@@ -468,16 +492,26 @@ impl Worker {
                     results = calls.iter().map(|call| result(call, text, true)).collect();
                 }
                 Stop::EndTurn | Stop::ToolUse | Stop::MaxTokens => {
-                    if reply.stop == Stop::MaxTokens {
-                        let message = "The answer was cut off by the output limit.";
-                        self.shared.hub.notice(NoticeLevel::Warning, message);
-                    }
+                    let cut_off = reply.stop == Stop::MaxTokens;
+                    let text = reply.message.text();
                     // Providers reject a message without content.
                     if !reply.message.content.is_empty() {
                         self.push(reply.message)?;
                     }
                     if !self.shared.inputs.lock().unwrap().is_empty() {
                         continue;
+                    }
+                    if let Some(note) = self.steer.nudge(&text, cut_off) {
+                        let text = format!("<note>\n{note}\n</note>");
+                        results = vec![Block::Text { text }];
+                        continue;
+                    }
+                    if cut_off {
+                        let message = "The answer was cut off by the output limit.";
+                        self.shared.hub.notice(NoticeLevel::Warning, message);
+                    } else if text.trim().is_empty() {
+                        let message = "The model stopped without an answer.";
+                        self.shared.hub.notice(NoticeLevel::Warning, message);
                     }
                     let ended = self
                         .hooks(HookEvent::TurnEnd, None, json!({}), cancel)
@@ -642,6 +676,7 @@ impl Worker {
                 system,
                 tools,
                 messages,
+                max_output: self.max_output(&model, purpose),
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
@@ -696,6 +731,13 @@ impl Worker {
         }
     }
 
+    /// Keeps a small local model from thinking until its whole context is full.
+    fn max_output(&self, model: &str, purpose: Purpose) -> Option<u64> {
+        let limit = (*self.shared.limit.lock().unwrap())?;
+        let is_small = model_info(model).is_none() && limit <= SMALL_CONTEXT;
+        (is_small && purpose == Purpose::Turn).then_some((limit / 4).max(1_024))
+    }
+
     fn record_usage(&self, reply: &ModelReply) {
         let cost = cost_usd(&reply.model, &reply.usage);
         self.shared.totals.lock().unwrap().add(reply.usage, cost);
@@ -709,19 +751,43 @@ impl Worker {
     /// Runs the calls of one reply. Neighbouring calls that only read run at the same time.
     async fn run_calls(
         &self,
-        calls: Vec<Call>,
+        calls: &[Call],
         cancel: &CancellationToken,
     ) -> (Vec<Block>, Vec<ToolStatus>) {
         let reads = |call: &Call| {
             let tool = self.tools.get(&call.name);
             tool.is_some_and(|tool| tool.is_read_only())
         };
+        // One result can take an eighth of a small model's room, and all of them together a third.
+        // Tools that return long text in parts then say how to get the next one.
+        let limit = *self.shared.limit.lock().unwrap();
+        let max = limit.map_or(usize::MAX, |limit| {
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let each = (limit / 8 * 3).min(limit / calls.len().max(1));
+            each.max(MIN_RESULT_BYTES)
+        });
+        self.config.context.limit_results(max);
         let mut results = Vec::with_capacity(calls.len());
         for group in calls.chunk_by(|a, b| reads(a) && reads(b)) {
             let running = group.iter().map(|call| self.run_call(call, cancel));
             results.extend(join_all(running).await);
         }
         results.into_iter().unzip()
+    }
+
+    /// Shortens results that the model already has, and says whether it is going in circles.
+    fn steer(&mut self, calls: &[Call], results: &mut [Block], statuses: &[ToolStatus]) -> Course {
+        let mut all_same = true;
+        for ((call, block), status) in calls.iter().zip(results).zip(statuses) {
+            let Block::ToolResult { text, image, .. } = block else {
+                continue;
+            };
+            let done = matches!(status, ToolStatus::Succeeded | ToolStatus::Failed);
+            let same =
+                done && image.is_none() && self.steer.check_result(&call.name, &call.input, text);
+            all_same &= same;
+        }
+        self.steer.after_calls(all_same)
     }
 
     async fn run_call(&self, call: &Call, cancel: &CancellationToken) -> (Block, ToolStatus) {
@@ -768,7 +834,13 @@ impl Worker {
             return cancelled();
         }
         let Some(tool) = self.tools.get(&call.name) else {
-            let text = format!("There is no tool named {}.", call.name);
+            let mut names: Vec<_> = self.tools.keys().map(String::as_str).collect();
+            names.sort_unstable();
+            let names = names.join(", ");
+            let text = format!(
+                "There is no tool named {}. The tools are: {names}.",
+                call.name
+            );
             return (ToolStatus::Failed, ToolOutput::error(text));
         };
         let prepared = match tool.prepare(call.input.clone(), &self.config.context) {

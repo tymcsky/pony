@@ -85,15 +85,21 @@ impl Shell {
                 let options = ["-NoLogo", "-NoProfile", "-NonInteractive"];
                 let mut args = options.map(OsString::from).to_vec();
                 args.extend(["-OutputFormat", "Text", "-Command"].map(OsString::from));
-                // Write UTF-8, and report whether the last command failed, as Bash does.
+                // Write UTF-8, and report whether the last command failed, as Bash does. `exit` would
+                // throw away a table that is not printed yet, so the code is only set. Windows
+                // PowerShell counts messages of a program as an error if they are redirected, even
+                // if the program succeeded.
                 args.push(
                     format!(
                         "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
                      $ProgressPreference = 'SilentlyContinue'\n\
                      {script}\n\
-                     if ($?) {{ exit 0 }}\n\
-                     if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
-                     exit 1"
+                     if ($?) {{ $PonyExit = 0 }}\n\
+                     elseif ($LASTEXITCODE) {{ $PonyExit = $LASTEXITCODE }}\n\
+                     elseif ($LASTEXITCODE -eq 0 -and $Error.Count -and \
+                     $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*') {{ $PonyExit = 0 }}\n\
+                     else {{ $PonyExit = 1 }}\n\
+                     $Host.SetShouldExit($PonyExit)"
                     )
                     .into(),
                 );
@@ -343,7 +349,7 @@ impl Action for Run {
         };
         let mut text = clip(
             &without_colors(&String::from_utf8_lossy(&kept)),
-            MAX_OUTPUT_BYTES,
+            context.result_limit(MAX_OUTPUT_BYTES),
         );
         if dropped > 0 {
             text.push_str(&format!("\n[{dropped} more bytes were dropped]"));
@@ -441,6 +447,43 @@ mod tests {
         let (result, ()) = tokio::join!(prepared.run(&project.context, running), stop);
         assert!(result.text.contains("stopped by the user"));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn both_powershells_print_tables_and_report_failures() {
+        let project = Project::new(&[("here.txt", "")]);
+        for program in ["powershell.exe", "pwsh.exe"] {
+            let Some(program) = find(program) else {
+                continue;
+            };
+            let tool = RunCommand::new(&Shell::new(program.clone()), None);
+            let context = ToolContext::new(
+                project.context.root.clone(),
+                Shell::new(program.clone()),
+                Vec::new(),
+            );
+            for (command, expected, is_error) in [
+                ("Get-ChildItem | Select-Object Name", "here.txt", false),
+                (
+                    "Get-ChildItem | Measure-Object | Select-Object Count",
+                    "1",
+                    false,
+                ),
+                ("cmd /c 'echo built 1>&2' 2>&1", "built", false),
+                ("cmd /c 'exit 7'", "[exit code 7]", true),
+                ("Get-Item nope", "[exit code 1]", true),
+                ("exit 3", "[exit code 3]", true),
+            ] {
+                let prepared = tool.prepare(json!({"command": command}), &context).unwrap();
+                let (output, _receiver) = tokio::sync::mpsc::unbounded_channel();
+                let cancel = CancellationToken::new();
+                let result = prepared.run(&context, Running { cancel, output }).await;
+                let shown = (program.display(), command, &result.text);
+                assert!(result.text.contains(expected), "{shown:?}");
+                assert_eq!(result.is_error, is_error, "{shown:?}");
+            }
+        }
     }
 
     #[cfg(unix)]

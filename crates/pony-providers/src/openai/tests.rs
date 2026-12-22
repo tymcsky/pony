@@ -41,6 +41,7 @@ fn body(messages: &[Message], model: &str, first_party: bool) -> Value {
         system: "Be kind.",
         tools: &tools,
         messages,
+        max_output: None,
     };
     request_body(&request, first_party)
 }

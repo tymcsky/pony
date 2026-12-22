@@ -79,6 +79,7 @@ async fn send(
         system: "Be useful.",
         tools: &tools,
         messages,
+        max_output: None,
     };
     let (sender, mut receiver) = unbounded_channel();
     let result = Anthropic::new(mock.client()).send(request, &sender).await;
@@ -226,9 +227,16 @@ fn optional_fields_are_only_sent_to_anthropic() {
         system: "",
         tools: &[],
         messages: &[],
+        max_output: None,
     };
     assert_eq!(request_body(&request, true)["fallbacks"], "default");
     assert!(request_body(&request, false).get("fallbacks").is_none());
+    assert_eq!(request_body(&request, false)["max_tokens"], 128_000);
+    let request = ModelRequest {
+        max_output: Some(12_000),
+        ..request
+    };
+    assert_eq!(request_body(&request, false)["max_tokens"], 12_000);
 }
 
 /// What llama-server sends: blocks start without the fields that are still empty.
