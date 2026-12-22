@@ -678,7 +678,10 @@ async fn listen(
                 // Every page without an icon has this one.
                 let address = entry["url"].as_str().unwrap_or_default();
                 let refused = text.contains("ERR_TUNNEL_CONNECTION_FAILED");
-                if !address.ends_with("/favicon.ico") && level != "verbose" && !refused {
+                // Taking a picture causes this one, not the page.
+                let is_ours = text.contains("GPU stall due to ReadPixels");
+                let is_noise = address.ends_with("/favicon.ico") || level == "verbose" || is_ours;
+                if !is_noise && !refused {
                     add(&format!("{level}: {text}{}", place(&entry["url"], entry)));
                 }
             }
