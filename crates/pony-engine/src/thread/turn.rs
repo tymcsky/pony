@@ -371,6 +371,11 @@ impl Worker {
             "{opening}\n<summary>\nThe conversation so far was replaced by this summary. Go on \
              from it without mentioning it.\n\n{summary}\n</summary>\n"
         );
+        // In the middle of a turn, the last message may be a remark, and not what the work is about.
+        if let Some(first) = self.steer.first_request() {
+            let first = clip(first, 4_000);
+            text.push_str(&format!("\nThe person asked for this:\n{first}\n"));
+        }
         if !self.last_input.is_empty() {
             let last = clip(&self.last_input, 4_000);
             text.push_str(&format!("\nThe person's last message was:\n{last}\n"));

@@ -93,12 +93,16 @@ impl Steer {
         if text.is_empty() {
             return;
         }
-        let mut short: String = text.chars().take(MAX_REQUEST_CHARS).collect();
-        if short.len() < text.len() {
-            short.push_str(" [...]");
-        }
         self.requests.truncate(1);
-        self.requests.push(short);
+        self.requests.push(text.into());
+    }
+
+    /// What the user asked for at the start of this turn, if they wrote something else since.
+    pub fn first_request(&self) -> Option<&str> {
+        match &self.requests[..] {
+            [first, _] => Some(first),
+            _ => None,
+        }
     }
 
     /// Earlier results are no longer in the conversation.
@@ -205,13 +209,18 @@ impl Steer {
             return Course::Fine;
         }
         if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.requests.is_empty() {
+            let short = |text: &String| match text.char_indices().nth(MAX_REQUEST_CHARS) {
+                Some((end, _)) => format!("{} [...]", &text[..end]),
+                None => text.clone(),
+            };
+            let requests: Vec<String> = self.requests.iter().map(short).collect();
             return Course::Note(format!(
                 "You have taken {} steps. The request was:\n{}\nLook at it as a whole. If it needs \
                  parts that do not exist yet, write a simple version of them next, before you \
                  improve, tune or examine anything else. If several parts are left, list them with \
                  update_tasks. If you know enough to answer, answer now.",
                 self.steps,
-                self.requests.join("\n")
+                requests.join("\n")
             ));
         }
         Course::Fine
@@ -387,7 +396,10 @@ mod tests {
         steer.start_turn();
         assert!(steer.requests.is_empty());
         steer.asked(&"x".repeat(MAX_REQUEST_CHARS + 1));
-        assert!(steer.requests[0].ends_with("x [...]"));
+        assert_eq!(steer.first_request(), None);
+        steer.update_tasks(&json!({"tasks": []}));
+        steer.steps = STEPS_BETWEEN_REMINDERS - 1;
+        assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("x [...]")));
     }
 
     #[test]
