@@ -15,13 +15,13 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-poney-protocol = { path = "crates/poney-protocol" }
-poney-store = { path = "crates/poney-store" }
-poney-providers = { path = "crates/poney-providers" }
-poney-sandbox = { path = "crates/poney-sandbox" }
-poney-mcp = { path = "crates/poney-mcp" }
-poney-tools = { path = "crates/poney-tools" }
-poney-engine = { path = "crates/poney-engine" }
+pony-protocol = { path = "crates/pony-protocol" }
+pony-store = { path = "crates/pony-store" }
+pony-providers = { path = "crates/pony-providers" }
+pony-sandbox = { path = "crates/pony-sandbox" }
+pony-mcp = { path = "crates/pony-mcp" }
+pony-tools = { path = "crates/pony-tools" }
+pony-engine = { path = "crates/pony-engine" }
 
 anthropic = "0.4"
 anyhow = "1"

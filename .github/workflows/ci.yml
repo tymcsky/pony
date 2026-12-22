@@ -16,7 +16,7 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
   # The sandbox tests fail, instead of being skipped, if there is no sandbox.
-  PONEY_REQUIRE_SANDBOX: 1
+  PONY_REQUIRE_SANDBOX: 1
 
 jobs:
   test:
@@ -49,7 +49,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
-          name: poney-${{ matrix.os }}
+          name: pony-${{ matrix.os }}
           path: |
-            target/release/poney
-            target/release/poney.exe
+            target/release/pony
+            target/release/pony.exe

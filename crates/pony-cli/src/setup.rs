@@ -1,0 +1,542 @@
+//! Everything that happens before a session starts.
+
+use std::{
+    env, fs,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
+    sync::Arc,
+};
+
+use anyhow::{Context, bail};
+use pony_engine::{
+    Approvals, Checkpoints, Gate, Memory, Remember, Settings, Skills, Thread, ThreadConfig,
+    UseSkill,
+    hooks::Hooks,
+    settings::{self, Api, SandboxSettings},
+};
+use pony_mcp::{Secrets, ServerConfig, Servers};
+use pony_protocol::{Command, Effort, now_ms};
+use pony_providers::{MODELS, Provider};
+use pony_sandbox::{Options as SandboxOptions, Sandbox};
+use pony_store::{SessionSummary, Store};
+use pony_tools::{Shell, ToolContext, builtin, paths};
+
+use crate::{Options, auth, export, secrets::CredentialStore, text};
+
+pub struct Folders {
+    /// Pony's own folder.
+    pub home: PathBuf,
+    /// The project folder.
+    pub root: PathBuf,
+}
+
+impl Folders {
+    pub fn find(cwd: Option<&Path>) -> anyhow::Result<Self> {
+        let home = match env::var_os("PONY_HOME").filter(|value| !value.is_empty()) {
+            Some(home) => home.into(),
+            None => default_home(&dirs::home_dir().context("cannot find your home folder")?),
+        };
+        fs::create_dir_all(&home)
+            .with_context(|| format!("cannot create the folder {}", home.display()))?;
+        let root = match cwd {
+            Some(folder) => folder.into(),
+            None => env::current_dir()?,
+        };
+        Ok(Folders {
+            home: folder(&home)?,
+            root: folder(&root)?,
+        })
+    }
+
+    pub fn store(&self) -> Store {
+        Store::new(self.home.join("sessions"))
+    }
+}
+
+/// Pony was called Poney at first. Its folder from then is taken over with everything in it.
+fn default_home(user: &Path) -> PathBuf {
+    let (home, old) = (user.join(".pony"), user.join(".poney"));
+    if home.exists() || !old.is_dir() || fs::rename(&old, &home).is_ok() {
+        return home;
+    }
+    // Windows does not move a folder while a program has files in it open. A later start will.
+    old
+}
+
+fn folder(path: &Path) -> anyhow::Result<PathBuf> {
+    let found = paths::canonical(path).ok().filter(|path| path.is_dir());
+    found.with_context(|| format!("there is no folder {}", path.display()))
+}
+
+/// Starts threads, all with the same options.
+pub struct Session {
+    pub folders: Folders,
+    pub settings: Settings,
+    options: Options,
+    provider: Arc<dyn Provider>,
+    resume: Option<String>,
+    /// `None` if commands run without limits.
+    pub sandbox: Option<Arc<Sandbox>>,
+    pub skills: Arc<Skills>,
+    pub mcp: Servers,
+}
+
+impl Session {
+    pub async fn prepare(mut folders: Folders, options: Options) -> anyhow::Result<Self> {
+        let store = folders.store();
+        let mut resume = if options.continue_latest {
+            let latest = store.latest_in(&folders.root)?;
+            Some(latest.context("there is no session to continue in this folder")?)
+        } else {
+            match options.resume.as_deref() {
+                None => None,
+                Some("") => Some(pick(&folders)?),
+                Some(query) => Some(store.resolve(query)?),
+            }
+        };
+        if let Some(id) = &resume {
+            // The conversation is about the files in its own folder.
+            let cwd = store.read(id)?.meta.cwd;
+            let own = folder(&cwd).context("the folder of the session is gone")?;
+            if options.cwd.is_some() && own != folders.root {
+                bail!("the session belongs to {}", own.display());
+            }
+            folders.root = own;
+        }
+        if options.branch {
+            let id = resume.context("--branch needs --continue or --resume")?;
+            resume = Some(store.branch(&id, None)?);
+        }
+        let mut settings = Settings::load(&folders.home, &folders.root)?;
+        settings.rules.allow.extend(options.allow.iter().cloned());
+        settings.rules.deny.extend(options.deny.iter().cloned());
+        settings.max_cost_usd = options.max_cost.or(settings.max_cost_usd);
+        let provider = auth::provider(&settings)?;
+        let user = dirs::home_dir();
+        let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
+        settings.warnings.append(&mut skills.warnings);
+        let sandbox = match settings.sandbox.enabled && !options.no_sandbox {
+            false => None,
+            true => match open_sandbox(&folders, &settings, &skills) {
+                Ok(sandbox) => Some(Arc::new(sandbox)),
+                Err(reason) => {
+                    settings.warnings.push(format!(
+                        "Commands run without a sandbox, so check them well before you allow \
+                         them. Reason: {reason}."
+                    ));
+                    None
+                }
+            },
+        };
+        let mcp = connect(&folders, &settings).await;
+        for server in mcp.status() {
+            if let Err(error) = &server.tools {
+                let name = &server.name;
+                let warning = format!("The MCP server {name} cannot be used: {error}.");
+                settings.warnings.push(warning);
+            }
+        }
+        Ok(Session {
+            sandbox,
+            provider,
+            skills: Arc::new(skills),
+            mcp,
+            folders,
+            settings,
+            options,
+            resume,
+        })
+    }
+
+    fn config(&self, approvals: Approvals, model: String, effort: Effort) -> ThreadConfig {
+        let shell = shell(&self.settings);
+        let sandbox = self.sandbox.as_deref();
+        let Folders { home, root } = &self.folders;
+        let rules = self.settings.rules.clone();
+        let gate = Gate::new(root.clone(), home.clone(), shell.kind, rules);
+        let skills = self.skills.all.iter();
+        let gate = gate.with_readable(skills.map(|skill| skill.folder.clone()).collect());
+        let mut tools = builtin(&shell, sandbox);
+        if !self.skills.all.is_empty() {
+            tools.push(Arc::new(UseSkill(self.skills.clone())));
+        }
+        let memory = self.memory().map(Arc::new);
+        if let Some(memory) = &memory {
+            tools.push(Arc::new(Remember(memory.clone())));
+        }
+        tools.extend(self.mcp.tools());
+        gate.set_mode(self.options.mode.unwrap_or_default());
+        let checkpoints = self
+            .settings
+            .checkpoints
+            .then(|| Checkpoints::new(home, root));
+        let checkpoints = checkpoints.flatten();
+        let hidden = hidden_variables(&self.settings);
+        ThreadConfig {
+            provider: self.provider.clone(),
+            store: self.folders.store(),
+            home: home.clone(),
+            model,
+            effort,
+            tools,
+            hooks: Hooks(self.settings.hooks.clone().into()),
+            skills: self.skills.clone(),
+            memory,
+            gate: Arc::new(gate),
+            checkpoints,
+            context: ToolContext::new(root.clone(), shell, hidden)
+                .with_sandbox(self.sandbox.clone()),
+            approvals,
+            context_tokens: self.settings.context_tokens,
+            max_requests: self.options.max_turns,
+            max_cost_usd: self.settings.max_cost_usd,
+        }
+    }
+
+    /// `None` if the model keeps no notes.
+    pub fn memory(&self) -> Option<Memory> {
+        let Folders { home, root } = &self.folders;
+        self.settings.memory.then(|| Memory::new(home, root))
+    }
+
+    /// Goes on with a saved session.
+    pub fn resume(&self, approvals: Approvals, id: &str) -> anyhow::Result<Thread> {
+        // The session has its own model.
+        let config = self.config(approvals, String::new(), Effort::default());
+        Ok(Thread::resume(config, id)?)
+    }
+
+    /// Starts the session that the options ask for.
+    pub fn start(&self, approvals: Approvals) -> anyhow::Result<Thread> {
+        let Options { model, effort, .. } = &self.options;
+        let Some(id) = &self.resume else {
+            let model = model.clone().or_else(|| self.settings.model.clone());
+            let model = match (model, self.settings.provider) {
+                (Some(model), _) => model,
+                (None, Api::Anthropic) => MODELS[0].id.into(),
+                (None, Api::OpenAi) => bail!(
+                    "with provider = \"openai\" you have to choose a model: set model in the \
+                     settings, or use --model"
+                ),
+            };
+            let effort = effort.or(self.settings.effort).unwrap_or_default();
+            return self.start_new(approvals, model, effort);
+        };
+        // A session goes on with the model it last used, unless the user names another one.
+        let thread = self.resume(approvals, id)?;
+        if model.is_some() || effort.is_some() {
+            thread.send(Command::Configure {
+                model: model.clone(),
+                effort: *effort,
+            });
+        }
+        Ok(thread)
+    }
+
+    pub fn start_new(
+        &self,
+        approvals: Approvals,
+        model: String,
+        effort: Effort,
+    ) -> anyhow::Result<Thread> {
+        Ok(Thread::start(self.config(approvals, model, effort))?)
+    }
+}
+
+/// Variables with credentials, which neither commands nor MCP servers get to see.
+fn hidden_variables(settings: &Settings) -> Vec<String> {
+    let mut hidden = auth::SECRET_VARIABLES.map(String::from).to_vec();
+    hidden.extend(settings.api_key_env.clone());
+    let servers = settings.mcp.values();
+    hidden.extend(servers.flat_map(|server| server.variables()));
+    // These are no secrets, and nothing works without them.
+    hidden.retain(|name| !["PATH", "HOME", "USERPROFILE"].contains(&name.as_str()));
+    hidden
+}
+
+pub async fn connect(folders: &Folders, settings: &Settings) -> Servers {
+    let count = settings.mcp.values().filter(|s| s.enabled != Some(false));
+    if count.count() > 0 && io::stderr().is_terminal() {
+        eprintln!("Connecting to the MCP servers ...");
+    }
+    let hidden = hidden_variables(settings);
+    let secrets: Arc<dyn Secrets> = Arc::new(CredentialStore::new(folders.home.clone()));
+    Servers::connect(&settings.mcp, folders.root.clone(), &hidden, &secrets).await
+}
+
+fn mcp_server(folders: &Folders, name: &str) -> anyhow::Result<ServerConfig> {
+    let mut settings = Settings::load(&folders.home, &folders.root)?;
+    for warning in &settings.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let server = settings.mcp.remove(name);
+    server.with_context(|| format!("the settings have no MCP server named {name}"))
+}
+
+/// `pony mcp login`
+pub async fn mcp_login(folders: &Folders, name: &str) -> anyhow::Result<()> {
+    let server = mcp_server(folders, name)?;
+    let secrets = Arc::new(CredentialStore::new(folders.home.clone()));
+    let open = |url: &str| {
+        println!("Sign in on this page:\n\n{url}\n\nWaiting for the browser ...");
+        open_page(url);
+    };
+    let done = pony_mcp::login(&server, secrets, open).await;
+    done.map_err(|error| anyhow::anyhow!("{}", text::printable(&error)))?;
+    println!("Signed in to {name}.");
+    if server
+        .headers
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("authorization"))
+    {
+        println!("Note: the settings name a token for it, which is used instead.");
+    }
+    Ok(())
+}
+
+/// `pony mcp logout`
+pub fn mcp_logout(folders: &Folders, name: &str) -> anyhow::Result<()> {
+    let server = mcp_server(folders, name)?;
+    let secrets = CredentialStore::new(folders.home.clone());
+    match pony_mcp::logout(&server, &secrets).map_err(anyhow::Error::msg)? {
+        true => println!("Forgot the sign-in to {name}."),
+        false => println!("There was no sign-in to {name}."),
+    }
+    Ok(())
+}
+
+/// Shows a page in the user's browser. If that does not work, they still have its address.
+fn open_page(url: &str) {
+    let (program, args): (_, &[&str]) = if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(args).arg(url);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let _ = command.stderr(Stdio::null()).spawn();
+}
+
+/// `pony mcp`: says which servers work and what they offer.
+pub async fn mcp(folders: &Folders) -> anyhow::Result<ExitCode> {
+    let settings = Settings::load(&folders.home, &folders.root)?;
+    for warning in &settings.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let servers = connect(folders, &settings).await;
+    println!("{}", describe_servers(&servers));
+    let failed = servers.status().iter().any(|server| server.tools.is_err());
+    servers.close().await;
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+pub fn describe_servers(servers: &Servers) -> String {
+    if servers.status().is_empty() {
+        return "No MCP servers are set up. They go under [mcp.<name>] in the settings.".into();
+    }
+    let describe = |server: &pony_mcp::Status| match &server.tools {
+        Ok(tools) => format!("{}: {}", server.name, text::printable(&tools.join(", "))),
+        Err(error) => format!("{}: does not work, {}", server.name, text::printable(error)),
+    };
+    let servers: Vec<_> = servers.status().iter().map(describe).collect();
+    servers.join("\n")
+}
+
+pub fn shell(settings: &Settings) -> Shell {
+    match &settings.shell {
+        Some(program) => Shell::new(program.clone()),
+        None => Shell::detect(),
+    }
+}
+
+pub fn open_sandbox(
+    folders: &Folders,
+    settings: &Settings,
+    skills: &Skills,
+) -> Result<Sandbox, String> {
+    let find = |path: &PathBuf| {
+        let path = match (path.strip_prefix("~"), dirs::home_dir()) {
+            (Ok(rest), Some(home)) => home.join(rest),
+            _ => folders.root.join(path),
+        };
+        folder(&path).map_err(|error| format!("{error:#}, which the sandbox settings name"))
+    };
+    let SandboxSettings {
+        write,
+        read,
+        network,
+        ..
+    } = &settings.sandbox;
+    // The user trusts what this folder's settings say, so commands must not be able to add some.
+    if settings::is_trusted(&folders.home, &folders.root).unwrap_or(true) {
+        let _ = fs::create_dir(folders.root.join(".pony"));
+    }
+    let mut read = read.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+    // Skills can bring scripts of their own.
+    let own = skills.all.iter().map(|skill| skill.folder.clone());
+    read.extend(own.filter(|folder| !folder.starts_with(&folders.root)));
+    Sandbox::new(SandboxOptions {
+        root: folders.root.clone(),
+        home: folders.home.clone(),
+        write: write.iter().map(find).collect::<Result<_, _>>()?,
+        read,
+        network: *network,
+    })
+}
+
+/// `pony sandbox`: says what the sandbox does here, or runs a command in it.
+pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
+    let settings = Settings::load(&folders.home, &folders.root)?;
+    let skills = Skills::load(&folders.home, dirs::home_dir().as_deref(), &folders.root);
+    let sandbox = open_sandbox(folders, &settings, &skills).map_err(anyhow::Error::msg);
+    let sandbox = sandbox.context("the sandbox does not work here")?;
+    if command.is_empty() {
+        println!("The sandbox works here. Commands can write only to:");
+        println!("  {}", folders.root.display());
+        for folder in &settings.sandbox.write {
+            println!("  {}", folder.display());
+        }
+        println!("  a temporary folder of their own");
+        if sandbox.limits_reading() {
+            println!("In your own folder, they can read only the project and development tools.");
+        }
+        match sandbox.blocks_network() {
+            true => println!("They have no network."),
+            false => println!("They can use the network."),
+        }
+        if !settings.sandbox.enabled {
+            println!("Your settings turn it off.");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let _guard = sandbox.prepare()?;
+    let mut command = shell(&settings)
+        .command(command, &folders.root, Some(&sandbox))
+        .into_std();
+    for name in auth::SECRET_VARIABLES {
+        command.env_remove(name);
+    }
+    let status = command.stdin(Stdio::null()).status()?;
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    Ok(ExitCode::from(code.unwrap_or(1)))
+}
+
+/// Lets the user choose one of the folder's sessions.
+fn pick(folders: &Folders) -> anyhow::Result<String> {
+    let mut sessions = folders.store().list()?;
+    sessions.retain(|session| session.cwd == folders.root);
+    if sessions.is_empty() {
+        bail!("there is no session to resume in this folder");
+    }
+    if !io::stdin().is_terminal() {
+        bail!("name the session to resume. `pony sessions` lists them");
+    }
+    sessions.truncate(20);
+    for (index, session) in sessions.iter().enumerate() {
+        println!("{:>3}  {}", index + 1, describe(session));
+    }
+    print!("Resume which session? [1] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    let number = match answer.trim() {
+        "" => 1,
+        text => text.parse::<usize>().context("that is not a number")?,
+    };
+    let chosen = number.checked_sub(1).and_then(|index| sessions.get(index));
+    Ok(chosen.context("there is no such session")?.id.clone())
+}
+
+fn describe(session: &SessionSummary) -> String {
+    let title = session.name.as_ref().unwrap_or(&session.preview);
+    let title = text::shorten(&text::printable(title), 60);
+    format!("{:>8}  {title}", age(session.updated_ms))
+}
+
+fn age(at_ms: u64) -> String {
+    let minutes = now_ms().saturating_sub(at_ms) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{} h", minutes / 60),
+        _ => format!("{} d", minutes / 1440),
+    }
+}
+
+pub fn print_sessions(folders: &Folders, all: bool) -> anyhow::Result<()> {
+    let mut sessions = folders.store().list()?;
+    sessions.retain(|session| all || session.cwd == folders.root);
+    if sessions.is_empty() {
+        println!("No sessions.");
+    }
+    for session in sessions {
+        print!("{}  {}", session.id, describe(&session));
+        match all {
+            true => println!("  ({})", session.cwd.display()),
+            false => println!(),
+        }
+    }
+    Ok(())
+}
+
+/// `pony export`
+pub fn export(
+    folders: &Folders,
+    session: Option<&str>,
+    output: Option<&Path>,
+) -> anyhow::Result<()> {
+    let store = folders.store();
+    let id = match session {
+        Some(query) => store.resolve(query)?,
+        None => {
+            let latest = store.latest_in(&folders.root)?;
+            latest.context("there is no session in this folder")?
+        }
+    };
+    let session = store.read(&id)?;
+    match output {
+        Some(path) => export::write(&session, path),
+        None => Ok(io::stdout().write_all(export::markdown(&session).as_bytes())?),
+    }
+}
+
+pub fn trust(folders: &Folders, trust: bool) -> anyhow::Result<()> {
+    settings::set_trusted(&folders.home, &folders.root, trust)?;
+    let root = folders.root.display();
+    match trust {
+        true => println!(
+            "Trusted {root}. Its .pony/config.toml can now allow tool calls, choose the \
+             model, shell and cost limit, and start hooks and MCP servers."
+        ),
+        false => println!("No longer trusting {root}."),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_with_the_old_name_is_taken_over() {
+        let user = tempfile::tempdir().unwrap();
+        let (home, old) = (user.path().join(".pony"), user.path().join(".poney"));
+        assert_eq!(default_home(user.path()), home);
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("config.toml"), "old").unwrap();
+        assert_eq!(default_home(user.path()), home);
+        assert!(!old.exists());
+        // A folder with the new name is never replaced.
+        fs::create_dir(&old).unwrap();
+        assert_eq!(default_home(user.path()), home);
+        assert_eq!(fs::read_to_string(home.join("config.toml")).unwrap(), "old");
+    }
+}
