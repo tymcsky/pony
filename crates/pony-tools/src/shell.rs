@@ -447,6 +447,7 @@ impl Action for Run {
             };
         }
         let _guard = guard;
+        let known = context.unchanged_files();
         let started = Instant::now();
         let mut kept = Vec::new();
         let mut dropped = 0;
@@ -472,12 +473,13 @@ impl Action for Run {
         if dropped > 0 {
             text.push_str(&format!("\n[{dropped} more bytes were dropped]"));
         }
+        let changes = context.report_changes(&known).unwrap_or_default();
         let note = match end {
             End::Exited(status) if status.success() => {
                 if text.trim().is_empty() {
                     text = "The command succeeded without output.".into();
                 }
-                return ToolOutput::ok(text);
+                return ToolOutput::ok(text + &changes);
             }
             End::Exited(status) => match status.code() {
                 Some(code) => format!("[exit code {code}]"),
@@ -499,7 +501,7 @@ impl Action for Run {
             }
             false => "",
         };
-        ToolOutput::error(text + &note + hint)
+        ToolOutput::error(text + &note + hint + &changes)
     }
 }
 
@@ -526,6 +528,27 @@ mod tests {
         let failed = run("exit 3").await;
         assert!(failed.is_error);
         assert!(failed.text.ends_with("[exit code 3]"));
+    }
+
+    #[tokio::test]
+    async fn changes_to_known_files_are_shown() {
+        let project = Project::new(&[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")]);
+        let tool = RunCommand::new(&project.context.shell, None);
+        let read = &crate::read::ReadFile;
+        for name in ["a.txt", "b.txt"] {
+            project.call(read, json!({"path": name})).await;
+        }
+        let run = json!({"command": "echo three >> a.txt; rm b.txt; echo new > c.txt"});
+        let output = project.call(&tool, run).await;
+        assert!(output.text.contains("The command changed a.txt."));
+        assert!(output.text.contains("two") && output.text.contains("three"));
+        assert!(!output.text.contains("b.txt") && !output.text.contains("c.txt"));
+        // The model has seen the change, so it can go on from there.
+        let write = json!({"path": "a.txt", "content": "all new\n"});
+        let output = project.call(&crate::edit::WriteFile, write).await;
+        assert!(!output.is_error, "{}", output.text);
+        let run = json!({"command": "echo hello"});
+        assert_eq!(project.call(&tool, run).await.text.trim_end(), "hello");
     }
 
     #[test]
