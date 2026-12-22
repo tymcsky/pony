@@ -91,9 +91,16 @@ async function close() {
 }
 
 const errors = [];
+let current = "start";
+const failed = (text) => {
+  // On Windows, Tauri's own script also runs in the frame of the preview, where it finds nothing.
+  const known = current.includes("preview") && text.endsWith("Cannot read properties of undefined (reading 'plugins')");
+  if (!known) errors.push(`${current}: ${text}`);
+};
 const shot = async (name) => page.screenshot({ path: join(shots, `${name}.png`) });
 const step = async (name, work) => {
   const start = Date.now();
+  current = name;
   await work();
   console.log(`ok  ${name} (${Date.now() - start} ms)`);
 };
@@ -101,8 +108,8 @@ const step = async (name, work) => {
 try {
   await open();
   page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
-  page.on("pageerror", (error) => errors.push(String(error)));
-  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  page.on("pageerror", (error) => failed(String(error)));
+  page.on("console", (message) => message.type() === "error" && failed(message.text()));
 
   await step("the app starts and shows the page for a new session", async () => {
     // The dialog for folders belongs to the system, so the folder is set as if it was chosen before.
