@@ -51,6 +51,12 @@ commands that still run.
 Be concrete and brief. Leave out what no longer matters.
 </note>";
 
+/// The system prompt for a summary of a transcript.
+pub const SUMMARIZER: &str = "\
+You write summaries of the work of a coding agent, which goes on with only your summary. The \
+transcript shows its conversation with a person, where \"You\" is the agent. Long parts are \
+shortened. Think briefly, and answer with nothing but the summary.";
+
 /// What the model is told when the mode changes.
 pub fn mode(mode: Mode) -> &'static str {
     match mode {

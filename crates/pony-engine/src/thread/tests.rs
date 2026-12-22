@@ -665,8 +665,69 @@ async fn a_conversation_that_is_already_too_long_is_rescued() {
     assert_eq!(client.turn().await.0, TurnStatus::Completed);
     let requests = f.requests();
     assert!(results(&requests[1][2])[0].1.len() > 10_000);
-    assert!(results(&requests[2][2])[0].1.len() < 2_000);
+    assert_eq!(requests[2].len(), 1);
+    let transcript = requests[2][0].text();
+    assert!(transcript.contains("Person: go") && transcript.contains("You called read_file"));
+    assert!(transcript.contains("some line") && transcript.len() < 4_000);
     assert_eq!(requests[3].len(), 1);
+}
+
+/// Reads two files, and is full before the second one.
+fn full_conversation(replies: Vec<Step>) -> (Fixture, Client) {
+    let mut steps = vec![Step::Say("One."), Step::Call(vec![read("a.txt")])];
+    steps.extend(replies);
+    let f = Fixture::new(steps);
+    let mut config = f.config();
+    config.context_tokens = Some(1_100_000);
+    let client = Client::new(Thread::start(config).unwrap());
+    (f, client)
+}
+
+fn thinks_only() -> Step {
+    let text = "Hmm, let me see.".into();
+    Step::Stop(Stop::MaxTokens, vec![Block::Reasoning { text }])
+}
+
+#[tokio::test]
+async fn a_model_that_writes_no_summary_gets_a_transcript() {
+    for failure in [thinks_only(), Step::Call(vec![read("b.txt")])] {
+        let (f, mut client) =
+            full_conversation(vec![failure, Step::Say("They read a."), Step::Say("Done.")]);
+        client.say("first");
+        client.turn().await;
+        client.say("review it");
+        assert_eq!(client.turn().await.0, TurnStatus::Completed);
+        let requests = f.requests();
+        assert!(requests[3][0].text().contains("Person: review it"));
+        assert!(requests[4][0].text().contains("They read a."));
+    }
+}
+
+#[tokio::test]
+async fn work_goes_on_without_any_summary() {
+    let (f, mut client) = full_conversation(vec![
+        thinks_only(),
+        Step::Stop(Stop::ContextFull, vec![]),
+        thinks_only(),
+        Step::Call(vec![read("b.txt")]),
+        // One rescue does not rule out the next one.
+        Step::Stop(Stop::ContextFull, vec![]),
+        Step::Say("They read b."),
+        Step::Say("Done."),
+    ]);
+    client.say("first");
+    client.turn().await;
+    client.say("review it");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let compacted = |e: &&Event| matches!(e, Event::Compacted { .. });
+    assert_eq!(events.iter().filter(compacted).count(), 2);
+    let kept = f.requests()[5][0].text();
+    assert!(
+        kept.contains("Person: first") && kept.contains("You: One."),
+        "{kept}"
+    );
+    assert!(kept.contains("a.txt") && kept.contains("<environment>"));
 }
 
 #[tokio::test]
