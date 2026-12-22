@@ -120,6 +120,7 @@ export function Composer({ view }: { view?: SessionView }) {
         setDraft(key, emptyDraft);
         return known.run(command[2] ?? "");
       }
+      return toast(`Pony has no command /${command[1]}. Type / to see all commands.`, true);
     }
     setSending(true);
     setDraft(key, emptyDraft);
