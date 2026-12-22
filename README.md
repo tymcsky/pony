@@ -221,7 +221,7 @@ A table for each model sets how it works. The table has the model's name, or any
 effort = "low"
 context_tokens = 49152
 max_output_tokens = 12288
-max_thinking_tokens = 4096   # with llama-server, which then ends the thoughts of the model
+max_thinking_tokens = 2048   # with llama-server, which then ends the thoughts of the model
 temperature = 0.6
 top_p = 0.95
 top_k = 40
@@ -229,7 +229,7 @@ min_p = 0.05                 # llama-server only
 ```
 
 What is not set is left to the server. A model with up to 100K tokens on llama-server may think for a
-twelfth of its room, unless you set something else. Then it has to act.
+24th of its room, unless you set something else. Then it has to act.
 
 ## Permissions
 

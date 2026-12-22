@@ -935,7 +935,7 @@ impl Worker {
             && limit <= SMALL_CONTEXT
             && server.provider.limits_thinking()
         {
-            let max = (limit / 12).max(512);
+            let max = (limit / 24).max(512);
             let max = *tuning.max_thinking_tokens.get_or_insert(max);
             if purpose != Purpose::Turn {
                 tuning.max_thinking_tokens = Some((max / 4).max(256));
