@@ -15,6 +15,7 @@ use pony_protocol::{
 };
 use pony_providers::{
     ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, cost_usd, model_info,
+    shorten_reasoning,
 };
 use pony_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
@@ -60,6 +61,8 @@ const MIN_RESULT_BYTES: usize = 4_000;
 const KEPT_STEPS: usize = 4;
 /// An old result that is shorter than this stays.
 const SHORT_OLD_BYTES: usize = 400;
+/// How much of the end of an old thought stays.
+const KEPT_THOUGHT_BYTES: usize = 500;
 const DROPPED: &str = "[This old result was dropped to make room. Make the call again only if you \
                        need it again.]";
 
@@ -256,26 +259,38 @@ impl Worker {
         self.expected(results) > limit - room
     }
 
-    /// Makes room without a summary, which would cost time and details: what the model said and
-    /// thought about old results stays, and only the results go. Returns whether that is enough.
-    /// The session file keeps everything.
-    fn drop_old_results(&mut self, results: &[Block]) -> bool {
+    /// Makes room without a summary, which would cost time and details. First the results of old
+    /// calls go, and what the model said and thought about them stays. If that is not enough, only
+    /// the ends of its old thoughts stay too. Returns whether there is room now. The session file
+    /// keeps everything.
+    fn drop_old_parts(&mut self, results: &[Block]) -> bool {
+        self.drop_old(results, false) || (self.may_shorten() && self.drop_old(results, true))
+    }
+
+    /// Whether the server takes back thoughts that are not as the model wrote them.
+    fn may_shorten(&self) -> bool {
+        let model = self.shared.model.lock().unwrap().0.clone();
+        let server = self.config.server(&model);
+        server.is_ok_and(|(server, _)| server.provider.limits_thinking())
+    }
+
+    fn drop_old(&mut self, results: &[Block], thoughts: bool) -> bool {
         let Some(limit) = *self.shared.limit.lock().unwrap() else {
             return false;
         };
-        // The text of a result has at least one token for four bytes, more or less.
-        let tokens = old_results(&mut self.messages, false) as u64 / 4;
+        // The text has at least one token for four bytes, more or less.
+        let tokens = old_parts(&mut self.messages, thoughts, false) as u64 / 4;
         // Dropping a little would only bring this back a step later, and the server has to read
         // the conversation again each time.
         let before = self.used;
         self.used = before.saturating_sub(tokens).max(1);
-        if tokens < limit / 5 || self.is_nearly_full(results) {
+        if tokens < limit / 6 || self.is_nearly_full(results) {
             self.used = before;
             return false;
         }
-        old_results(&mut self.messages, true);
+        old_parts(&mut self.messages, thoughts, true);
         self.steer.forget_results();
-        let message = "Dropped old results to make room".to_owned();
+        let message = "Dropped old parts of the conversation to make room".to_owned();
         self.shared.hub.emit(Event::Activity { message });
         true
     }
@@ -294,7 +309,7 @@ impl Worker {
         let mut requests = Vec::new();
         if !is_too_long {
             let ask = Block::Text {
-                text: prompt::SUMMARIZE.into(),
+                text: self.ask_for_summary(),
             };
             let mut messages = self.messages.clone();
             match messages.last_mut().filter(|m| m.role == Role::User) {
@@ -313,7 +328,7 @@ impl Worker {
             let transcript = transcript(&self.messages, SHORT_RESULT_BYTES, size);
             let text = format!(
                 "<transcript>\n{transcript}\n</transcript>\n\n{}",
-                prompt::SUMMARIZE
+                self.ask_for_summary()
             );
             let messages = vec![Message::user(vec![Block::Text { text }])];
             requests.push((messages, Purpose::SummaryOfTranscript));
@@ -452,7 +467,7 @@ impl Worker {
             if self.shared.model.lock().unwrap().0 != self.sized_for {
                 self.find_limit().await;
             }
-            if self.is_nearly_full(&results) && !self.drop_old_results(&results) {
+            if self.is_nearly_full(&results) && !self.drop_old_parts(&results) {
                 // The model may have read so much at once that not even a summary has room. The same
                 // happens after a change to a smaller model.
                 let limit = *self.shared.limit.lock().unwrap();
@@ -811,7 +826,7 @@ impl Worker {
                 tools,
                 messages,
                 max_output: self.max_output(&model, purpose),
-                tuning: self.tuning(&model, server),
+                tuning: self.tuning(&model, server, purpose),
             };
             let is_main = self.config.parent.is_none();
             let on_wait = || {
@@ -888,12 +903,26 @@ impl Worker {
         }
         let limit = (*self.shared.limit.lock().unwrap())?;
         let is_small = model_info(model).is_none() && limit <= SMALL_CONTEXT;
-        (is_small && purpose == Purpose::Turn).then_some((limit / 4).max(1_024))
+        let share = match purpose {
+            Purpose::Turn => 4,
+            // More would soon bring the next summary.
+            _ => 8,
+        };
+        is_small.then_some((limit / share).max(1_024))
+    }
+
+    /// A model with little room also hears how long the summary can be.
+    fn ask_for_summary(&self) -> String {
+        let limit = *self.shared.limit.lock().unwrap();
+        match limit.filter(|limit| *limit <= SMALL_CONTEXT) {
+            Some(limit) => prompt::short_summary((limit / 48).max(250)),
+            None => prompt::SUMMARIZE.into(),
+        }
     }
 
     /// The user's settings for the model. If the server can do it, a small model also has to stop
     /// thinking at some point, and then it acts.
-    fn tuning(&self, model: &str, server: &Server) -> Tuning {
+    fn tuning(&self, model: &str, server: &Server, purpose: Purpose) -> Tuning {
         let own = ModelSettings::find(&self.config.models, model);
         let mut tuning = own.map(ModelSettings::tuning).unwrap_or_default();
         if let Some(limit) = *self.shared.limit.lock().unwrap()
@@ -901,7 +930,11 @@ impl Worker {
             && server.provider.limits_thinking()
         {
             let max = (limit / 12).max(512);
-            tuning.max_thinking_tokens.get_or_insert(max);
+            let max = *tuning.max_thinking_tokens.get_or_insert(max);
+            if purpose != Purpose::Turn {
+                tuning.max_thinking_tokens = Some((max / 4).max(256));
+                tuning.last_thought = Some(prompt::WRITE_SUMMARY);
+            }
         }
         tuning
     }
@@ -1307,17 +1340,22 @@ impl Streamed {
     }
 }
 
-/// How many bytes the results before the last few steps have, apart from short ones. With `drop`,
-/// they are also replaced with a note.
-fn old_results(messages: &mut [Message], drop: bool) -> usize {
+/// How many bytes the results before the last few steps have, apart from short ones, and with
+/// `thoughts` also most of what the model thought there. With `drop`, they go.
+fn old_parts(messages: &mut [Message], thoughts: bool, drop: bool) -> usize {
     let has_results = |message: &Message| {
         let mut blocks = message.content.iter();
         blocks.any(|block| matches!(block, Block::ToolResult { .. }))
     };
     let steps = messages.iter().filter(|message| has_results(message));
     let old = steps.count().saturating_sub(KEPT_STEPS);
+    let end = messages.iter().enumerate().filter(|(_, m)| has_results(m));
+    let end = end.take(old).last().map_or(0, |(index, _)| index + 1);
     let mut bytes = 0;
-    for message in messages.iter_mut().filter(|m| has_results(m)).take(old) {
+    for message in &mut messages[..end] {
+        if thoughts {
+            bytes += shorten_reasoning(message, KEPT_THOUGHT_BYTES, drop);
+        }
         for block in &mut message.content {
             if let Block::ToolResult { text, image, .. } = block
                 && text.len() > SHORT_OLD_BYTES

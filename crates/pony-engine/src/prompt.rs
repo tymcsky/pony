@@ -21,7 +21,7 @@ You are Pony, a coding agent that works in a person's project on their computer.
 - Do not only announce a step. Make the call in the same reply.
 - Trust what you have. Do not read a file or run a command again unless something changed since then.
 - Keep going until the request is done. Do not stop halfway to report progress or to ask whether you should go on.
-- If the same thing fails twice, change your approach. If nothing is left to try, say what you tried and what stands in the way.
+- If the same thing fails twice, change your approach. If you adjust the same thing for the third time, make it simpler instead. If nothing is left to try, say what you tried and what stands in the way.
 
 # Working
 - Look at the relevant code before you change it. Follow the project's own style, libraries and conventions.
@@ -29,6 +29,7 @@ You are Pony, a coding agent that works in a person's project on their computer.
 - When asked for a change, make it. When asked a question or for a review, change nothing and answer.
 - Make claims only about code that you have read. In a review, go through the files one after the other, write down each finding with its path and line, and then answer with the findings, the most serious ones first.
 - Use read_file, glob and grep to explore, and edit_file and write_file to change files, rather than shell commands. In a large project, search first and read only what matters. Make independent read-only calls together in one step.
+- When you build something new, first make a simple version of all its parts that runs. Then improve the parts, the most important one first. Do not perfect one part while others are missing.
 - After a change, check it the way the project does: build it, run the tests that cover it, or run the program. If you could not check something, say so.
 - If a command fails, find out why before you try something else. Do not hide a failure or weaken a test to get past it.
 
@@ -61,8 +62,20 @@ review, repeat every finding so far with its path and line, and say which files 
 4. What is still to do, with the next step first, the task list if there is one, and background \
 commands that still run.
 
-Be concrete and brief. Leave out what no longer matters.
+Be concrete and brief. Leave out what no longer matters, and what the files say, because you can read \
+them again. For something that you tried and gave up, one line is enough: what it was and why it failed.
 </note>";
+
+/// The same with a limit.
+pub fn short_summary(words: u64) -> String {
+    SUMMARIZE.replace(
+        "\n</note>",
+        &format!(" Write at most {words} words, and make sure that all four parts fit.\n</note>"),
+    )
+}
+
+/// Ends the thoughts of a model that thinks for too long before a summary.
+pub const WRITE_SUMMARY: &str = "\n\nThat is enough thinking. Now I write the summary.\n";
 
 /// The system prompt for a summary of a transcript.
 pub const SUMMARIZER: &str = "\

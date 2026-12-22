@@ -34,6 +34,8 @@ pub struct Script {
     pub roles: Mutex<Vec<(&'static str, VecDeque<Step>)>>,
     /// What the server says about how much it does at once.
     pub slots: Option<usize>,
+    /// Whether it can end the thoughts of a model, as llama-server does.
+    pub limits_thinking: std::sync::atomic::AtomicBool,
     pub requests: Mutex<Vec<Vec<Message>>>,
 }
 
@@ -54,6 +56,11 @@ impl Provider for Script {
 
     async fn parallel_requests(&self) -> Option<usize> {
         self.slots
+    }
+
+    fn limits_thinking(&self) -> bool {
+        self.limits_thinking
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     async fn send(
@@ -108,7 +115,15 @@ impl Provider for Script {
                 });
             }
         };
-        let len = |message: &Message| texts(message).iter().map(|text| text.len()).sum::<usize>();
+        let len = |message: &Message| {
+            let blocks = message.content.iter().map(|block| match block {
+                Block::Text { text }
+                | Block::Reasoning { text }
+                | Block::ToolResult { text, .. } => text.len(),
+                _ => 0,
+            });
+            blocks.sum::<usize>()
+        };
         let input = match request.model.starts_with("true-") {
             true => request.messages.iter().map(len).sum::<usize>() as u64 / 4,
             false => 1_000_000,
@@ -1101,6 +1116,48 @@ async fn a_question_gets_an_answer() {
     client.turn().await;
     let told = texts(f.requests()[1].last().unwrap()).concat();
     assert!(told.contains("Nobody is there to answer"));
+}
+
+#[tokio::test]
+async fn old_thoughts_go_before_the_conversation_does() {
+    for limits_thinking in [true, false] {
+        let step = |n: usize| {
+            let text = format!("{}So step {n} is next.", "Hm, let me see. ".repeat(400));
+            let call = Block::ToolUse {
+                id: format!("call-{n}"),
+                name: "glob".into(),
+                input: json!({"pattern": format!("{n}*")}),
+            };
+            Step::Stop(Stop::ToolUse, vec![Block::Reasoning { text }, call])
+        };
+        let mut steps: Vec<_> = (0..8).map(step).collect();
+        if !limits_thinking {
+            steps.push(Step::Say("A summary."));
+        }
+        steps.push(Step::Say("Done."));
+        let f = Fixture::new(steps);
+        let flag = &f.script.limits_thinking;
+        flag.store(limits_thinking, std::sync::atomic::Ordering::Relaxed);
+        // Each thought has about 1,600 tokens.
+        let config = ThreadConfig {
+            model: "true-size-14000".into(),
+            ..f.config()
+        };
+        let mut client = Client::new(Thread::start(config).unwrap());
+        client.say("Think about it.");
+        let (status, events) = client.turn().await;
+        assert_eq!(status, TurnStatus::Completed);
+        let compacted = events.iter().any(|e| matches!(e, Event::Compacted { .. }));
+        // Other servers may sign thoughts, so there they stay as they are.
+        assert_eq!(compacted, !limits_thinking);
+        if limits_thinking {
+            let last = f.requests().pop().unwrap();
+            let Block::Reasoning { text } = &last[1].content[0] else {
+                panic!("the thought is gone");
+            };
+            assert!(text.len() < 600 && text.ends_with("So step 0 is next."));
+        }
+    }
 }
 
 #[tokio::test]
