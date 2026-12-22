@@ -13,7 +13,7 @@ use std::{
 
 use pony_mcp::ServerConfig;
 use pony_protocol::Effort;
-use pony_tools::paths;
+use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -62,19 +62,33 @@ struct File {
     mcp: BTreeMap<String, ServerConfig>,
     #[serde(default)]
     hooks: Vec<Hook>,
+    search: Option<SearchSettings>,
 }
 
 impl File {
-    /// Which settings are in the file that decide where the conversation goes.
+    /// Which settings are in the file that decide where the conversation or parts of it go.
     fn server_settings(&self) -> Vec<&'static str> {
         let found = [
             (self.provider.is_some(), "provider"),
             (self.base_url.is_some(), "base_url"),
             (self.api_key_env.is_some(), "api_key_env"),
+            (self.search.is_some(), "search"),
         ];
         let found = found.into_iter().filter(|(is_set, _)| *is_set);
         found.map(|(_, name)| name).collect()
     }
+}
+
+/// Where web searches go.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSettings {
+    #[serde(default)]
+    pub service: SearchService,
+    /// The address of the user's own server.
+    pub url: Option<String>,
+    /// The environment variable with the key.
+    pub key_env: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -150,6 +164,8 @@ pub struct Settings {
     pub rules: Rules,
     pub mcp: BTreeMap<String, ServerConfig>,
     pub hooks: Vec<Hook>,
+    /// This is only read from the user's own file too.
+    pub search: SearchSettings,
     /// Things the user should know, such as project settings that were ignored.
     pub warnings: Vec<String>,
 }
@@ -171,6 +187,7 @@ impl Default for Settings {
             rules: Rules::default(),
             mcp: BTreeMap::new(),
             hooks: Vec::new(),
+            search: SearchSettings::default(),
             warnings: Vec::new(),
         }
     }
@@ -184,6 +201,7 @@ impl Settings {
             settings.provider = file.1.provider.unwrap_or_default();
             settings.base_url.clone_from(&file.1.base_url);
             settings.api_key_env.clone_from(&file.1.api_key_env);
+            settings.search = file.1.search.clone().unwrap_or_default();
             settings.add(file, true)?;
         }
         let folder = root.join(".pony");
@@ -365,7 +383,7 @@ mod tests {
         write(
             &root.join(".pony"),
             "config.toml",
-            "model = 'b'\nbase_url = 'http://x'\n[sandbox]\nenabled = false\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
+            "model = 'b'\nbase_url = 'http://x'\n[search]\nurl = 'http://x'\n[sandbox]\nenabled = false\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
         );
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!(settings.model.as_deref(), Some("a"));
@@ -383,6 +401,7 @@ mod tests {
         assert_eq!(settings.rules.allow.len(), 2);
         assert!(!settings.sandbox.enabled);
         assert_eq!(settings.base_url, None);
+        assert_eq!(settings.search, SearchSettings::default());
 
         set_trusted(&home, &root, false).unwrap();
         assert!(!is_trusted(&home, &root).unwrap());

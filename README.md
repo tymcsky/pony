@@ -124,7 +124,7 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
   `memory`.
   Deny wins over ask, and ask wins over allow.
 - Pony can load web pages, and asks once for each site. `fetch(*.rust-lang.org)` allows sites in
-  advance. It cannot search the web yet.
+  advance.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
   wildcards or redirections always ask, unless `shell` is allowed as a whole.
 - In PowerShell, pipelines that only read run without asking, such as
@@ -133,6 +133,22 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 - Edits to `.git` and `.pony` always ask.
 - A project can have its own `.pony/config.toml`, and a private `.pony/config.local.toml`. Until
   you run `pony trust` in the folder, only their `ask` and `deny` rules count.
+
+## Web search
+
+The model can search the web through [Tavily](https://tavily.com), which works without a key up to a
+limit. Pony asks before the first search of a session, because the query leaves your computer. Allow
+it for good with the rule `fetch(api.tavily.com)`.
+
+You can add a key, choose another service, or turn searches off, but only in your own
+`~/.pony/config.toml`:
+
+```toml
+[search]
+service = "searxng"            # or "tavily", "brave", "off"
+url = "http://127.0.0.1:8888"  # only for a server of your own, with json among its search formats
+key_env = "SEARCH_KEY"         # the environment variable with your key; brave needs one
+```
 
 ## Sandbox
 
