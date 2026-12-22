@@ -69,10 +69,17 @@ something could not be done, so check the result itself.
 | Mode | Changes to project files | Commands |
 |---|---|---|
 | `ask` | asks | asks, except for commands that only read |
-| `accept-edits` | allowed | asks, except for commands that only read |
+| `accept-edits` | allowed | allowed if the sandbox keeps them in the project, otherwise as in `ask` |
 | `plan` | blocked until you approve a plan | only commands that only read |
 
 Switch with Shift+Tab or `/mode`, or start with `--mode plan`.
+
+The sandbox keeps commands in the project on Windows after `pony sandbox --setup`, as long as the
+settings open no `hosts`, `network` or `write` folders. Then `accept-edits` runs builds, tests and
+scripts without asking. It still asks before a command that leaves the sandbox, uses Git for more
+than looking, or names `.git`, `.pony` or a file that usually holds secrets. `/undo` takes back what
+commands change in the project, except for files that Git ignores. To be asked about every command,
+add the rule `ask = ["shell"]`.
 
 ## Agents
 

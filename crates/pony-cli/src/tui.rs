@@ -72,7 +72,8 @@ const REVIEW: &str = include_str!("../prompts/review.md");
 
 const MODES: &str = "\
 ask           asks about each change and each command
-accept-edits  changes files in the project without asking, and asks about commands
+accept-edits  changes files in the project without asking, and asks about commands that the
+              sandbox does not keep in the project
 plan          changes nothing, and asks you to approve a plan first";
 
 /// An answer only counts after this long without a key press. Otherwise a question that appears

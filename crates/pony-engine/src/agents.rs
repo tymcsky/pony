@@ -506,7 +506,8 @@ impl Agents {
             Some(copy) => (&copy.files.root, &copy.sandbox),
             None => (&base.root, &base.sandbox),
         };
-        let gate = base.gate.for_agent(read_only);
+        let contained = sandbox.as_ref().is_some_and(|s| s.keeps_in_project());
+        let gate = base.gate.for_agent(read_only).with_contained(contained);
         let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
             server: base.server.clone(),

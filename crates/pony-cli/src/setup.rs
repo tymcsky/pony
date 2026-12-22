@@ -221,7 +221,9 @@ impl Session {
         let sandbox = self.sandbox.as_deref();
         let Folders { home, root } = &self.folders;
         let rules = self.settings.rules.clone();
+        let contained = sandbox.is_some_and(Sandbox::keeps_in_project);
         let gate = Gate::new(root.clone(), home.clone(), shell.kind, rules);
+        let gate = gate.with_contained(contained);
         let skills = self.skills.all.iter();
         let gate = gate.with_readable(skills.map(|skill| skill.folder.clone()).collect());
         let mut tools = builtin(&shell, sandbox);

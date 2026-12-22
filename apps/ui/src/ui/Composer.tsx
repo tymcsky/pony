@@ -22,7 +22,7 @@ import { folderName, IconButton, Menu, type MenuItem, Meter, shortNumber } from 
 
 export const MODES: Record<Mode, [string, string]> = {
   ask: ["Ask", "Asks about each change and each command"],
-  accept_edits: ["Accept edits", "Changes project files, and asks about commands"],
+  accept_edits: ["Accept edits", "Changes project files, and asks about commands that could do more"],
   plan: ["Plan", "Changes nothing until you approve a plan"],
 };
 export const EFFORTS: Record<Effort, string> = {

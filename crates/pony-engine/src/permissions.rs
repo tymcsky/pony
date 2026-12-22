@@ -2,7 +2,8 @@
 //!
 //! Deny rules win over ask rules, which win over allow rules, which win over the defaults: reading
 //! inside the project is allowed, and everything else asks. The mode changes these defaults: with
-//! accepted edits, changes inside the project are allowed too, and in plan mode nothing may change.
+//! accepted edits, changes inside the project are allowed too, with commands that the sandbox keeps
+//! inside it, and in plan mode nothing may change.
 
 use std::{
     fs,
@@ -210,6 +211,8 @@ pub struct Gate {
     read_only: bool,
     /// The project folder is a copy, so changes to it do not have to ask.
     free: bool,
+    /// The sandbox keeps commands in the project and off the network.
+    contained: bool,
 }
 
 impl Gate {
@@ -225,7 +228,15 @@ impl Gate {
             mode: Arc::default(),
             read_only: false,
             free: false,
+            contained: false,
         }
+    }
+
+    /// Says whether commands can do no more than change the project. Those that cannot are allowed
+    /// where edits are.
+    pub fn with_contained(mut self, contained: bool) -> Self {
+        self.contained = contained;
+        self
     }
 
     /// The gate for a sub-agent. It never allows more than this one, and follows its mode.
@@ -240,6 +251,7 @@ impl Gate {
             mode: self.mode.clone(),
             read_only: self.read_only || read_only,
             free: false,
+            contained: self.contained,
         }
     }
 
@@ -520,7 +532,14 @@ impl Gate {
         {
             return Verdict::Allow;
         }
-        let Some(commands) = plain else {
+        if self.contained
+            && !planning
+            && self.mode() == Mode::AcceptEdits
+            && !self.needs_a_look(script, &programs)
+        {
+            return Verdict::Allow;
+        }
+        let Some(mut commands) = plain else {
             if let Some(reason) = frozen {
                 return deny(reason);
             }
@@ -529,6 +548,15 @@ impl Gate {
                 Some(grant),
             );
         };
+        // Commands start in the project folder, so going there changes nothing.
+        let is_root = |path: &str| paths::resolve(&self.root, path).is_ok_and(|p| p == self.root);
+        if commands.len() > 1
+            && let [program, path] = &commands[0][..]
+            && program == "cd"
+            && is_root(path)
+        {
+            commands.remove(0);
+        }
         // What a command reads is only known if it stays in the project folder. In PowerShell a pipe
         // can also pass on the names of files to read.
         let moves = |words: &Vec<String>| {
@@ -559,6 +587,28 @@ impl Gate {
             Some(_) if planning => deny(frozen.unwrap_or(PLAN_MODE)),
             Some(words) => ask(format!("No rule allows `{}`", words[0]), Some(grant)),
         }
+    }
+
+    /// Whether a command that can only change the project could still do something there that the
+    /// user should see first: change Git's history or Pony's files, which `/undo` does not bring
+    /// back, or print a secret. This finds what a command names, not what it hides on purpose.
+    fn needs_a_look(&self, script: &str, programs: &[Vec<String>]) -> bool {
+        let uses_git = programs.iter().any(|words| {
+            let name = words[0].to_lowercase();
+            matches!(&*name, "git" | "git.exe") && command::read_only_args(words).is_none()
+        });
+        let ends = |c: char| c.is_whitespace() || "'\"`,;:=|&<>(){}".contains(c);
+        uses_git
+            || script.split(ends).any(|word| {
+                let word = word.to_lowercase().replace('\\', "/");
+                let guarded = word
+                    .split('/')
+                    .any(|part| matches!(part, ".git" | ".pony" | ".git*" | ".pony*"));
+                guarded || {
+                    let path = self.root.join(&word);
+                    paths::is_sensitive(&path) && path.exists()
+                }
+            })
     }
 
     fn allows_everything_in_shell(&self) -> bool {
@@ -906,6 +956,54 @@ mod tests {
         assert_eq!(f.check("write", ".git/config"), "ask");
         assert_eq!(f.check("write", "/elsewhere/a"), "ask");
         assert_eq!(f.check("shell", "make"), "ask");
+    }
+
+    #[test]
+    fn accepting_edits_covers_commands_that_the_sandbox_contains() {
+        let mut f = fixture(&[], &["shell(npm publish *)"], &["shell(rm -rf *)"]);
+        f.gate.contained = true;
+        fs::write(f.gate.root.join(".env"), "").unwrap();
+        assert_eq!(f.check("shell", "node sim.mjs"), "ask");
+        f.gate.set_mode(Mode::AcceptEdits);
+        for command in [
+            "node sim.mjs",
+            "node -e \"const a = `x`; f(e.key)\" > out.txt",
+            "cat .gitignore; mkdir -p src/$NAME",
+            "git status && make",
+        ] {
+            assert_eq!(f.check("shell", command), "allow", "{command}");
+        }
+        for command in [
+            "git commit -m x",
+            "make; /usr/bin/git reset --hard",
+            "rm -r .git",
+            "rm -r sub/.GIT/hooks",
+            "echo x > .pony/config.toml",
+            "node show.mjs '.env'",
+            "npm publish",
+        ] {
+            assert_eq!(f.check("shell", command), "ask", "{command}");
+        }
+        assert_eq!(f.check("shell", "rm -rf src"), "deny");
+        assert_eq!(f.check("outside", "node sim.mjs"), "ask");
+        assert!(f.gate.for_agent(false).contained);
+        let reader = f.gate.for_agent(true);
+        let make = Access::Shell("make".into());
+        assert!(matches!(reader.check(&make), Verdict::Deny { .. }));
+        f.gate.set_mode(Mode::Plan);
+        assert_eq!(f.check("shell", "make"), "deny");
+    }
+
+    #[test]
+    fn going_to_the_project_folder_changes_nothing() {
+        let f = fixture(&["shell(node *)"], &[], &[]);
+        let root = f.gate.root.display().to_string();
+        if !cfg!(windows) {
+            assert_eq!(f.check("shell", &format!("cd {root}; node a.js")), "allow");
+        }
+        assert_eq!(f.check("shell", "cd . && node a.js"), "allow");
+        assert_eq!(f.check("shell", "cd .. && node a.js"), "ask");
+        assert_eq!(f.check("shell", "cd . && cd .. && cat a"), "ask");
     }
 
     #[test]

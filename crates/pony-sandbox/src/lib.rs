@@ -111,6 +111,15 @@ impl Sandbox {
         cfg!(windows)
     }
 
+    /// Whether commands can do no more than change the project: they reach no other computer, and
+    /// see little of the user's own files.
+    pub fn keeps_in_project(&self) -> bool {
+        self.blocks_network()
+            && self.hosts().is_empty()
+            && self.limits_reading()
+            && self.options.write.is_empty()
+    }
+
     /// Gets the project ready. It has to be called before each command, and can take a while the
     /// first time in a large project on Windows.
     pub fn prepare(&self) -> io::Result<Guard> {
