@@ -1,0 +1,101 @@
+import { expect, test } from "vitest";
+import type { Event, EventEnvelope, Item } from "./api";
+import { applyEvents, emptyView, groupRows, localAddresses, summarize, type ToolEntry } from "./session";
+
+let seq = 0;
+const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
+const run = (...events: Event[]) => {
+  seq = 0;
+  return applyEvents(emptyView, events.map((event) => envelope(event)));
+};
+const done = (item: Item): Event => ({ type: "item_completed", item });
+const user = (text: string): Event => done({ id: `u${text}`, kind: "user_message", text, images: 0 });
+const tool = (id: string, name: string, path = ""): Item => ({
+  id,
+  kind: "tool_call",
+  tool: name,
+  title: `${name} ${path}`,
+  input: { path },
+  status: "running",
+  output: "",
+});
+const checkpoint: Event = { type: "checkpoint_saved", checkpoint: { files: "a", messages: 0 } };
+
+test("streamed text is replaced by its final form", () => {
+  const item: Item = { id: "a", kind: "agent_message", text: "" };
+  const events: Event[] = [
+    { type: "turn_started", turn_id: "1" },
+    { type: "item_started", item },
+    { type: "item_delta", item_id: "a", text: "Hel" },
+    { type: "item_delta", item_id: "a", text: "lo" },
+  ];
+  const view = run(...events);
+  expect(view.entries).toMatchObject([{ kind: "text", text: "Hello", streaming: true }]);
+  const after = applyEvents(view, [envelope(done({ ...item, text: "Hello." }))]);
+  expect(after.entries).toMatchObject([{ text: "Hello.", streaming: false }]);
+  expect(view.entries).toMatchObject([{ text: "Hello" }]);
+});
+
+test("events that were seen already are skipped", () => {
+  const view = run(user("a"));
+  const again = applyEvents(view, [{ thread_id: "t", seq: 1, at_ms: 0, event: user("a") }]);
+  expect(again.entries).toHaveLength(1);
+});
+
+test("an undo takes the turn out of the chat", () => {
+  const restored: Event = {
+    type: "files_restored",
+    files: ["x"],
+    before: "b",
+    conversation: true,
+    redo: false,
+  };
+  const view = run(checkpoint, user("one"), checkpoint, user("two"), restored);
+  expect(view.entries.map((entry) => entry.kind)).toEqual(["user", "restored"]);
+  expect(view.turns).toEqual([0]);
+  expect(view.canRedo).toBe(true);
+});
+
+test("a session that was cut off is not working any more", () => {
+  const started: Event = {
+    type: "thread_started",
+    cwd: "/",
+    model: "m",
+    effort: "high",
+    resumed: true,
+  };
+  const view = run(
+    { type: "turn_started", turn_id: "1" },
+    { type: "item_started", item: tool("a", "shell") },
+    started,
+  );
+  expect(view.workingSince).toBeNull();
+  expect(view.entries).toMatchObject([{ status: "cancelled" }]);
+});
+
+test("a queued message leaves the queue once the model has it", () => {
+  const view = { ...run(), queued: ["one", "two"] };
+  expect(applyEvents(view, [envelope(user("one"))]).queued).toEqual(["two"]);
+});
+
+test("tool calls between two answers are one row with a summary", () => {
+  const view = run(
+    user("go"),
+    done(tool("a", "read_file", "x")),
+    done(tool("b", "read_file", "x")),
+    done(tool("c", "grep")),
+    done(tool("d", "shell")),
+    done(tool("e", "remember")),
+    done({ id: "f", kind: "agent_message", text: "Done." }),
+  );
+  const rows = groupRows(view.entries);
+  expect(rows.map((row) => row.kind)).toEqual(["user", "work", "text"]);
+  const steps = (rows[1] as { steps: ToolEntry[] }).steps;
+  expect(summarize(steps)).toBe("Read a file, searched, ran a command, remember ");
+});
+
+test("addresses of local servers are found in colored output", () => {
+  const output = "  Local: \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\nhttps://example.com:80/";
+  expect(localAddresses(output)).toEqual(["http://localhost:5173"]);
+  expect(localAddresses("on http://0.0.0.0:8000/docs.")).toEqual(["http://localhost:8000/docs"]);
+});

@@ -1,0 +1,409 @@
+import {
+  Ellipsis,
+  FileDiff,
+  FolderTree,
+  Globe,
+  Keyboard,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelRight,
+  Pencil,
+  SquareTerminal,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { emptyView } from "../session";
+import {
+  attempt,
+  call,
+  type Detail,
+  dismissToast,
+  loadProject,
+  openSession,
+  type Pane,
+  refreshChanges,
+  send,
+  sendComments,
+  sessionTitle,
+  togglePane,
+  useFolder,
+  useStore,
+} from "../store";
+import { ApprovalCard } from "./Approval";
+import { Chat, Shoe } from "./Chat";
+import { Composer } from "./Composer";
+import { LineCounts } from "./Diff";
+import { SidePanel } from "./Panes";
+import { Divider, folderName, IconButton, Menu } from "./parts";
+import { Rail } from "./Rail";
+import { sessionMenu, Sidebar } from "./Sidebar";
+
+const DETAILS: Record<Detail, [string, string]> = {
+  normal: ["Normal", "Tool calls in one line each time"],
+  thinking: ["Thinking", "Also what the model thinks"],
+  verbose: ["Everything", "Every call with its output"],
+};
+
+const KEYS: [string, string][] = [
+  ["Ctrl+N", "New session"],
+  ["Ctrl+Tab", "Next session"],
+  ["Ctrl+Shift+Tab", "Previous session"],
+  ["Esc", "Stop the current work"],
+  ["Shift+Tab", "Next permission mode"],
+  ["Ctrl+Enter", "Allow once, or send the review comments"],
+  ["Ctrl+B", "Sessions"],
+  ["Ctrl+Shift+D", "Changes"],
+  ["Ctrl+`", "Terminal"],
+  ["Ctrl+Shift+B", "Browser"],
+  ["Ctrl+Shift+F", "Files"],
+  ["Ctrl+\\", "Close the panel"],
+  ["Ctrl+O", "How much of the work to show"],
+  ["Ctrl+Shift+M", "Permission mode"],
+  ["Ctrl+Shift+I", "Model and effort"],
+  ["Ctrl+/", "This list"],
+];
+
+const PANES: [Pane, string, string, typeof Globe][] = [
+  ["changes", "Changes", "Ctrl+Shift+D", FileDiff],
+  ["terminal", "Terminal", "Ctrl+`", SquareTerminal],
+  ["browser", "Browser", "Ctrl+Shift+B", Globe],
+  ["files", "Files", "Ctrl+Shift+F", FolderTree],
+];
+
+const isNarrow = () => window.innerWidth < 760;
+
+function toggleSidebar() {
+  if (isNarrow()) useStore.setState((state) => ({ drawer: !state.drawer }));
+  else useStore.setState((state) => ({ sidebar: !state.sidebar }));
+}
+
+function step(by: number) {
+  const { sessions, active } = useStore.getState();
+  const ids = Object.values(sessions)
+    .filter((session) => !session.archived)
+    .sort((a, b) => b.updated_ms - a.updated_ms)
+    .map((session) => session.session_id);
+  if (ids.length === 0) return;
+  const at = active ? ids.indexOf(active) : by > 0 ? -1 : 0;
+  openSession(ids[(at + by + ids.length) % ids.length]!);
+}
+
+function useKeys(showKeys: () => void) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const { active, views, pane, detail } = useStore.getState();
+      const ctrl = event.ctrlKey || event.metaKey;
+      const { code, shiftKey: shift } = event;
+      const done = (action: () => void) => {
+        event.preventDefault();
+        action();
+      };
+      if (event.key === "Escape") {
+        // In a terminal and in dialogs it has its own meaning.
+        const inside = (event.target as HTMLElement).closest?.(".terminal, dialog, .editor");
+        if (active && views[active]?.workingSince && !inside) done(() => void send(active, { type: "interrupt" }));
+        return;
+      }
+      if (!ctrl || event.altKey) return;
+      if (code === "Tab") return done(() => step(shift ? -1 : 1));
+      if (shift) {
+        const panes: Record<string, Pane> = { KeyD: "changes", KeyB: "browser", KeyF: "files" };
+        const menus: Record<string, string> = { KeyM: "mode-menu", KeyI: "model-menu" };
+        if (panes[code]) done(() => togglePane(panes[code]!));
+        else if (menus[code]) done(() => document.getElementById(menus[code]!)?.click());
+        return;
+      }
+      if (code === "KeyN") done(() => openSession(null));
+      else if (code === "KeyB") done(toggleSidebar);
+      else if (code === "Backquote") done(() => togglePane("terminal"));
+      else if (code === "Backslash") done(() => useStore.setState({ pane: null }));
+      else if (code === "Slash") done(showKeys);
+      else if (code === "KeyO") {
+        const all = Object.keys(DETAILS) as Detail[];
+        done(() => useStore.setState({ detail: all[(all.indexOf(detail) + 1) % all.length] }));
+      } else if (code === "Enter" && pane === "changes" && !(active && views[active]?.approvals.length)) {
+        const state = useStore.getState();
+        const cwd = active ? state.sessions[active]?.cwd : state.folder;
+        if (cwd) done(() => void sendComments(cwd));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+}
+
+function useTheme() {
+  const theme = useStore((state) => state.theme);
+  useEffect(() => {
+    const dark = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme = theme === "system" ? (dark.matches ? "dark" : "light") : theme;
+    };
+    apply();
+    dark.addEventListener("change", apply);
+    return () => dark.removeEventListener("change", apply);
+  }, [theme]);
+}
+
+export function App() {
+  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection } = useStore();
+  const session = useStore((state) => (active ? state.sessions[active] : undefined));
+  const view = useStore((state) => (active ? (state.views[active] ?? emptyView) : undefined));
+  const cwd = useFolder();
+  const keys = useRef<HTMLDialogElement>(null);
+  const showKeys = () => keys.current?.showModal();
+  useKeys(showKeys);
+  useTheme();
+  // The user may have changed files elsewhere.
+  useEffect(() => {
+    if (!cwd || connection !== "ready") return;
+    void refreshChanges(cwd);
+    void loadProject(cwd);
+    const back = () => void refreshChanges(cwd);
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [cwd, connection]);
+  const title = session ? (view?.name ?? sessionTitle(session)) : "New session";
+  useEffect(() => {
+    document.title = session ? `${title} – Pony` : "Pony";
+  }, [title, session]);
+  const question = view?.approvals[0];
+  return (
+    <div className={`app ${drawer ? "drawer" : ""} ${sidebar ? "" : "no-sidebar"}`}>
+      <div className="sidebar-place" style={{ width: sidebarWidth }}>
+        <Sidebar />
+      </div>
+      {drawer && <button type="button" className="shade" aria-label="Close the list" onClick={toggleSidebar} />}
+      {sidebar && (
+        <Divider
+          label="Width of the session list"
+          side="left"
+          min={200}
+          max={420}
+          value={sidebarWidth}
+          onChange={(width) => useStore.setState({ sidebarWidth: width })}
+        />
+      )}
+      <div className="stage">
+        <TitleBar title={title} showKeys={showKeys} />
+        {connection === "lost" && <Lost />}
+        <div className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
+          <main>
+            {session && view ? (
+              <>
+                <Chat id={session.session_id} view={view} key={session.session_id} />
+                <div className="bottom">
+                  {question && (
+                    <ApprovalCard
+                      key={question.id}
+                      session={session.session_id}
+                      approval={question}
+                      more={view.approvals.length - 1}
+                    />
+                  )}
+                  <Composer view={view} />
+                </div>
+              </>
+            ) : (
+              <NewSession />
+            )}
+          </main>
+          {pane ? (
+            <>
+              {!paneWide && (
+                <Divider
+                  label="Width of the panel"
+                  side="right"
+                  min={320}
+                  max={1400}
+                  value={panelWidth}
+                  onChange={(width) => useStore.setState({ panelWidth: width })}
+                />
+              )}
+              <aside className="panel" style={paneWide ? undefined : { width: panelWidth }} aria-label={PANES.find(([id]) => id === pane)?.[1]}>
+                <SidePanel pane={pane} />
+              </aside>
+            </>
+          ) : (
+            rail && session && view && <Rail session={session} view={view} />
+          )}
+        </div>
+      </div>
+      <KeyList dialog={keys} />
+      <Toasts />
+    </div>
+  );
+}
+
+function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) {
+  const { active, pane, paneWide, rail, detail } = useStore();
+  const session = useStore((state) => (active ? state.sessions[active] : undefined));
+  const changes = useStore((state) => (session ? state.changes[session.cwd] : undefined));
+  const [naming, setNaming] = useState(false);
+  const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
+  const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
+  const rename = (name: string) => {
+    setNaming(false);
+    if (active && name.trim() && name.trim() !== title) void send(active, { type: "rename", name: name.trim() });
+  };
+  return (
+    <header className="title-bar">
+      <IconButton label="Sessions" keys="Ctrl+B" onClick={toggleSidebar}>
+        <PanelLeft size={17} />
+      </IconButton>
+      {naming && session ? (
+        <input
+          className="rename"
+          aria-label="Name of the session"
+          autoFocus
+          defaultValue={title}
+          onFocus={(event) => event.target.select()}
+          onBlur={(event) => rename(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") rename(event.currentTarget.value);
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setNaming(false);
+            }
+          }}
+        />
+      ) : (
+        <h1 title={title} onDoubleClick={() => setNaming(true)}>
+          {title}
+        </h1>
+      )}
+      {session && <span className="title-folder">{folderName(session.cwd)}</span>}
+      <Menu
+        label="More"
+        className="icon"
+        button={<Ellipsis size={17} />}
+        items={[
+          ...(session
+            ? [{ label: "Rename", icon: <Pencil size={15} />, onPick: () => setNaming(true) }, ...sessionMenu(session), "line" as const]
+            : []),
+          { heading: "Show" },
+          ...(Object.keys(DETAILS) as Detail[]).map((value) => ({
+            label: DETAILS[value][0],
+            hint: DETAILS[value][1],
+            checked: detail === value,
+            onPick: () => useStore.setState({ detail: value }),
+          })),
+          "line",
+          { label: "Keyboard shortcuts", icon: <Keyboard size={15} />, onPick: showKeys },
+        ]}
+      />
+      <span className="space" />
+      {PANES.map(([id, label, keys, Icon]) => (
+        <IconButton key={id} label={label} keys={keys} active={pane === id} onClick={() => togglePane(id)}>
+          <Icon size={17} />
+          {id === "changes" && added + removed > 0 && pane !== id && <LineCounts added={added} removed={removed} />}
+        </IconButton>
+      ))}
+      {pane ? (
+        <IconButton
+          className="wide-only"
+          label={paneWide ? "Show the chat too" : "Use the whole window"}
+          onClick={() => useStore.setState({ paneWide: !paneWide })}
+        >
+          {paneWide ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+        </IconButton>
+      ) : (
+        session && (
+          <IconButton className="wide-only" label="Session details" active={rail} onClick={() => useStore.setState({ rail: !rail })}>
+            <PanelRight size={17} />
+          </IconButton>
+        )
+      )}
+    </header>
+  );
+}
+
+function NewSession() {
+  const { connection, folder } = useStore();
+  const project = useStore((state) => (folder ? state.projects[folder] : undefined));
+  return (
+    <div className="new-session">
+      <div>
+        <h2>
+          {connection === "connecting" ? (
+            <>
+              <Shoe size={26} /> Starting Pony
+            </>
+          ) : folder ? (
+            `What's next in ${folderName(folder)}?`
+          ) : (
+            "Which project first?"
+          )}
+        </h2>
+        <Composer />
+        {project && !project.sandboxed && (
+          <p className="hint">Commands run without a sandbox here, so check them well before you allow them.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Lost() {
+  const { connectionError, otherVersion } = useStore();
+  return (
+    <div className="lost" role="alert">
+      <span>{connectionError ?? "Pony's background process does not answer."}</span>
+      {otherVersion ? (
+        <button type="button" onClick={() => void attempt(() => call("daemon/restart", {}))}>
+          Stop it and start this version
+        </button>
+      ) : (
+        <button type="button" onClick={() => void attempt(() => call("daemon/retry", {}))}>
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+function KeyList({ dialog }: { dialog: React.RefObject<HTMLDialogElement | null> }) {
+  return (
+    <dialog
+      ref={dialog}
+      className="keys"
+      aria-label="Keyboard shortcuts"
+      onClick={(event) => event.target === dialog.current && dialog.current?.close()}
+    >
+      <header>
+        <h2>Keyboard shortcuts</h2>
+        <IconButton label="Close" onClick={() => dialog.current?.close()}>
+          <X size={16} />
+        </IconButton>
+      </header>
+      <dl>
+        {KEYS.map(([key, what]) => (
+          <div key={key}>
+            <dt>{what}</dt>
+            <dd>
+              <kbd>{key}</kbd>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </dialog>
+  );
+}
+
+function Toasts() {
+  const toasts = useStore((state) => state.toasts);
+  return (
+    <div className="toasts" role="status">
+      {toasts.map(({ id, text, error }) => (
+        <div key={id} className={error ? "error" : ""}>
+          {text}
+          <IconButton label="Dismiss" onClick={() => dismissToast(id)}>
+            <X size={14} />
+          </IconButton>
+        </div>
+      ))}
+    </div>
+  );
+}
