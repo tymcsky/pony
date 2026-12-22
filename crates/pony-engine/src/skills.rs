@@ -129,7 +129,7 @@ impl Skills {
 }
 
 /// Splits a file into its header and its text.
-fn split(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start_matches('\u{feff}').strip_prefix("---")?;
     let rest = rest.strip_prefix('\r').unwrap_or(rest).strip_prefix('\n')?;
     let mut at = 0;
@@ -143,14 +143,15 @@ fn split(text: &str) -> Option<(&str, &str)> {
 }
 
 fn read_file(folder: &Path) -> Result<String, String> {
-    let file = folder.join("SKILL.md");
-    let size = fs::metadata(&file)
-        .map_err(|error| error.to_string())?
-        .len();
+    read_text(&folder.join("SKILL.md"))
+}
+
+pub(crate) fn read_text(file: &Path) -> Result<String, String> {
+    let size = fs::metadata(file).map_err(|error| error.to_string())?.len();
     if size > MAX_SKILL_BYTES {
         return Err("it is too long".into());
     }
-    fs::read_to_string(&file).map_err(|error| error.to_string())
+    fs::read_to_string(file).map_err(|error| error.to_string())
 }
 
 fn read(path: &Path) -> Result<Skill, String> {

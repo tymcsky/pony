@@ -27,30 +27,25 @@ struct StartAgent(Arc<Agents>);
 struct StartInput {
     name: String,
     task: String,
-    #[serde(default)]
-    kind: KindInput,
+    kind: Option<String>,
     #[serde(default)]
     background: bool,
-}
-
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum KindInput {
-    #[default]
-    Explore,
-    Work,
 }
 
 struct Start {
     agents: Arc<Agents>,
     name: String,
     task: String,
-    kind: Kind,
+    kind: String,
     background: bool,
 }
 
 impl Tool for StartAgent {
     fn spec(&self) -> ToolSpec {
+        let more = match self.0.roles.list() {
+            list if list.is_empty() => list,
+            list => format!(" The person has added these kinds:{list}"),
+        };
         ToolSpec {
             name: "agent".into(),
             description: "Gives a task to another agent, which works on it alone and returns only \
@@ -72,12 +67,12 @@ impl Tool for StartAgent {
                                         conversation: the goal, the paths, and what to answer.",
                     },
                     "kind": {
-                        "enum": ["explore", "work"],
-                        "description": "explore only reads, and is the default. work can also \
+                        "enum": self.0.kinds(),
+                        "description": format!("explore only reads, and is the default. work can also \
                                         change files. If possible, it does so in a copy of the \
                                         project, and its changes are merged into the project when \
                                         it is done. Give agents that work at the same time \
-                                        different files.",
+                                        different files.{more}"),
                     },
                     "background": {
                         "type": "boolean",
@@ -106,6 +101,11 @@ impl Tool for StartAgent {
         if input.task.trim().is_empty() {
             return Err("The task is empty.".into());
         }
+        let kind = input.kind.unwrap_or_else(|| Kind::Explore.as_str().into());
+        if self.0.kind(&kind).is_none() {
+            let kinds = self.0.kinds().join(", ");
+            return Err(format!("There is no kind {kind}. The kinds are: {kinds}."));
+        }
         let first = input.task.trim().lines().next().unwrap_or_default();
         let title = format!("Agent {name}: {first}");
         Ok(Prepared::new(
@@ -115,10 +115,7 @@ impl Tool for StartAgent {
                 agents: self.0.clone(),
                 name,
                 task: input.task,
-                kind: match input.kind {
-                    KindInput::Explore => Kind::Explore,
-                    KindInput::Work => Kind::Work,
-                },
+                kind,
                 background: input.background,
             },
         ))
@@ -128,7 +125,7 @@ impl Tool for StartAgent {
 #[async_trait]
 impl Action for Start {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
-        match self.agents.start(&self.name, self.kind, &self.task) {
+        match self.agents.start(&self.name, &self.kind, &self.task) {
             Err(message) => ToolOutput::error(message),
             Ok(agent) => {
                 let wait = !self.background;

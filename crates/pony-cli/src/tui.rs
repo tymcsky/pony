@@ -917,11 +917,16 @@ impl App {
                 }
             }
             ("agents", "") => {
-                let lines: Vec<_> = thread.agents().iter().map(view::agent_summary).collect();
-                match lines.is_empty() {
-                    true => self.info("No agents were started in this session."),
-                    false => self.info(&lines.join("\n")),
+                let mut lines: Vec<_> = thread.agents().iter().map(view::agent_summary).collect();
+                if lines.is_empty() {
+                    lines.push("No agents were started in this session.".into());
                 }
+                let roles = self.session.roles.all.iter();
+                let roles: Vec<_> = roles.map(|role| role.name.as_str()).collect();
+                if !roles.is_empty() {
+                    lines.push(format!("Your own kinds of agents: {}", roles.join(", ")));
+                }
+                self.info(&lines.join("\n"));
             }
             ("agents", action) => {
                 let mut words = action.splitn(3, char::is_whitespace).map(str::trim);
