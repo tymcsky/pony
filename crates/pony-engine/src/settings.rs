@@ -12,7 +12,7 @@ use std::{
 };
 
 use pony_mcp::ServerConfig;
-use pony_protocol::Effort;
+use pony_protocol::{Effort, Usage};
 use pony_providers::{MODELS, Tuning};
 use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,9 @@ pub struct ModelSettings {
     pub api_key_env: Option<String>,
     /// How many requests its server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
+    /// Dollars per million tokens, for the cost limits.
+    pub input_price: Option<f64>,
+    pub output_price: Option<f64>,
     pub effort: Option<Effort>,
     /// How long a conversation can be.
     pub context_tokens: Option<u64>,
@@ -134,6 +137,17 @@ impl ModelSettings {
 
     pub fn has_own_server(&self) -> bool {
         self.provider.is_some() || self.base_url.is_some()
+    }
+
+    /// What a request costs by the user's prices, or `None` if there are none. What the server had
+    /// in its cache counts in full, because the discount is not known.
+    pub fn cost_usd(&self, usage: &Usage) -> Option<f64> {
+        if self.input_price.is_none() && self.output_price.is_none() {
+            return None;
+        }
+        let input = usage.context() as f64 * self.input_price.unwrap_or(0.0);
+        let output = usage.output as f64 * self.output_price.unwrap_or(0.0);
+        Some((input + output) / 1e6)
     }
 
     pub fn tuning(&self) -> Tuning {
@@ -543,6 +557,21 @@ mod tests {
         assert_eq!(cloud.base_url.as_deref(), Some("http://mine"));
         assert!(!settings.models["other"].has_own_server());
         assert_eq!(settings.warnings.len(), 1, "{:?}", settings.warnings);
+    }
+
+    #[test]
+    fn prices_of_the_user_count() {
+        let usage = Usage {
+            input: 1_000_000,
+            output: 500_000,
+            cache_read: 1_000_000,
+            cache_write: 0,
+        };
+        let mut own = ModelSettings::default();
+        assert_eq!(own.cost_usd(&usage), None);
+        own.input_price = Some(0.5);
+        own.output_price = Some(2.0);
+        assert_eq!(own.cost_usd(&usage), Some(2.0));
     }
 
     #[test]
