@@ -94,7 +94,9 @@ impl Worker {
             said(person)
         );
         if parent.is_some() {
-            let task = clip(&self.last_input, MESSAGE_BYTES);
+            // It may have been told something else since then.
+            let task = self.steer.first_request().unwrap_or(&self.last_input);
+            let task = clip(task, MESSAGE_BYTES);
             text.push_str(&format!(
                 "\nThe agent works on a part of this. Another agent gave it this task, which is not \
                  from the person:\n<task>\n{task}\n</task>\n"
