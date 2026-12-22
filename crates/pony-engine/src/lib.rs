@@ -29,3 +29,4 @@ pub use settings::{Settings, SettingsFile};
 pub use skills::{Skill, Skills, UseSkill};
 pub use spending::CostLimits;
 pub use thread::{Approvals, EngineError, Parent, Thread, ThreadConfig, Totals};
+pub use worktree::ProjectCopy;

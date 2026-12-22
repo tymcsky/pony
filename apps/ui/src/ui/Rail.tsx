@@ -1,8 +1,8 @@
-import { GitBranch, GitCommitHorizontal } from "lucide-react";
+import { FolderInput, GitBranch, GitCommitHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
 import { running, type SessionView } from "../session";
-import { call, openFile, send, slashCommands, useStore } from "../store";
+import { bringBack, call, openFile, placeOf, send, slashCommands, useStore } from "../store";
 import { AgentList, agentsOf, CommandList, TaskList } from "./Activity";
 import { LineCounts } from "./Diff";
 import { folderName, Meter, shortNumber } from "./parts";
@@ -10,17 +10,18 @@ import { folderName, Meter, shortNumber } from "./parts";
 /** Cards beside the chat: where the session runs, what it changed and what it is doing. */
 export function Rail({ session, view }: { session: SessionInfo; view: SessionView }) {
   const id = session.session_id;
-  const changes = useStore((state) => state.changes[session.cwd]);
+  const place = placeOf(session);
+  const changes = useStore((state) => state.changes[place]);
   const project = useStore((state) => state.projects[session.cwd]);
   const agents = agentsOf(session, view);
   const { commands } = running(agents, session.background);
   const [instructions, setInstructions] = useState<string | null>();
   useEffect(() => {
-    call("workspace/list", { cwd: session.cwd, path: "" }).then(
+    call("workspace/list", { cwd: place, path: "" }).then(
       (entries) => setInstructions(["AGENTS.md", "CLAUDE.md"].find((name) => entries.some((entry) => entry.name === name)) ?? null),
       () => {},
     );
-  }, [session.cwd, changes]);
+  }, [place, changes]);
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
   const count = (changes?.files.length ?? 0) + (changes?.omitted ?? 0);
@@ -33,7 +34,10 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
         <h2>Environment</h2>
         <dl>
           <dt>Folder</dt>
-          <dd title={session.cwd}>{folderName(session.cwd)}</dd>
+          <dd title={place}>
+            {folderName(session.cwd)}
+            {session.copy && ", a copy"}
+          </dd>
           {changes?.branch && (
             <>
               <dt>Branch</dt>
@@ -99,6 +103,17 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
               <GitCommitHorizontal size={14} /> Commit
             </button>
           </>
+        )}
+        {session.copy && (
+          <button
+            type="button"
+            className="rail-action"
+            title="Until then, nothing that this session does changes the project (/merge)"
+            disabled={view.workingSince !== null}
+            onClick={() => bringBack(id)}
+          >
+            <FolderInput size={14} /> Bring into the project
+          </button>
         )}
       </section>
       <section>

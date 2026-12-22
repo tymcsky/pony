@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { Event, EventEnvelope, Item } from "./api";
+import type { Aside, Event, EventEnvelope, Item } from "./api";
 import { applyEvents, doer, emptyView, groupRows, localAddresses, namedFile, splitQuestion, summarize, type ToolEntry } from "./session";
 
 let seq = 0;
@@ -136,4 +136,16 @@ test("an agent that the user stopped has not failed", () => {
   expect(run(done(item)).entries).toMatchObject([{ status: "cancelled" }]);
   const together = { ...item, output: "[It was stopped together with your turn.] Hm" } as Item;
   expect(run(done(together)).entries).toMatchObject([{ status: "cancelled" }]);
+});
+
+test("the side chat keeps to itself", () => {
+  const aside = (state: Aside["state"], answer = "") => ({ type: "aside_changed", aside: { id: "a", question: "Why?", answer, state } }) as Event;
+  const usage = { input: 5, output: 1, cache_read: 0, cache_write: 0 };
+  const events: Event[] = [aside("working"), { type: "aside_delta", id: "a", text: "Be" }, { type: "aside_delta", id: "a", text: "cause" }];
+  const view = run(...events, { type: "usage_updated", model: "m", usage, cost_usd: 1, aside: true }, aside("stopped"));
+  expect(view.asides).toMatchObject([{ answer: "Because", state: "stopped" }]);
+  expect(view.entries).toEqual([]);
+  expect([view.contextUsed, view.costUsd]).toEqual([0, 1]);
+  // It was forgotten in the meantime.
+  expect(run(aside("stopped")).asides).toEqual([]);
 });

@@ -60,6 +60,10 @@ pub struct Options {
     #[arg(long)]
     branch: bool,
 
+    /// Work in a new copy of the project, so that nothing changes there until you use /merge
+    #[arg(long, conflicts_with_all = ["continue_latest", "resume"])]
+    copy: bool,
+
     /// The model to use
     #[arg(short, long)]
     model: Option<String>,
@@ -68,7 +72,7 @@ pub struct Options {
     #[arg(short, long)]
     effort: Option<Effort>,
 
-    /// What is allowed without asking: ask, accept-edits or plan
+    /// What is allowed without asking: ask, accept-edits, plan or auto
     #[arg(long)]
     mode: Option<Mode>,
 

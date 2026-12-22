@@ -18,6 +18,7 @@ import type { FileChange, FileContent, FileEntry, Launch, Scope } from "../api";
 import { countLines } from "../diff";
 import {
   attempt,
+  bringBack,
   call,
   closeTerminal,
   describeError,
@@ -34,12 +35,14 @@ import { Diff, LineCounts } from "./Diff";
 import { highlightLines, languageOf } from "./highlight";
 import { openUrl } from "./Markdown";
 import { Empty, IconButton, Menu, PaneHeader } from "./parts";
+import { SideChat } from "./SideChat";
 import { TerminalView } from "./TerminalView";
 
 const close = () => useStore.setState({ pane: null });
 
 export function SidePanel({ pane }: { pane: Pane }) {
   const cwd = useFolder();
+  const active = useStore((state) => state.active);
   if (pane === "tasks")
     return (
       <>
@@ -57,6 +60,17 @@ export function SidePanel({ pane }: { pane: Pane }) {
           <span className="space" />
         </PaneHeader>
         <Empty title="No project yet">Choose a folder below the message first.</Empty>
+      </>
+    );
+  if (pane === "aside")
+    return active ? (
+      <SideChat session={active} onClose={close} key={active} />
+    ) : (
+      <>
+        <PaneHeader onClose={close}>
+          <strong>Side chat</strong>
+        </PaneHeader>
+        <Empty title="No session yet">Once Pony works on something, you can ask about it here.</Empty>
       </>
     );
   switch (pane) {
@@ -77,6 +91,7 @@ function ChangesPane({ cwd }: { cwd: string }) {
   const changes = useStore((state) => state.changes[cwd]);
   const comments = useStore((state) => state.comments[cwd]) ?? NONE;
   const scope = useStore((state) => state.scope);
+  const session = useStore((state) => (state.active ? state.sessions[state.active] : undefined));
   const wanted = useStore((state) => state.openChange);
   const entries = useStore((state) => (state.active ? state.views[state.active]?.entries : undefined));
   const [closed, setClosed] = useState<Record<string, boolean>>({});
@@ -124,6 +139,16 @@ function ChangesPane({ cwd }: { cwd: string }) {
         )}
         {files.length > 0 && <LineCounts {...total} />}
         <span className="space" />
+        {session?.copy && (
+          <button
+            type="button"
+            title="Bring the changes from this copy into the project (/merge)"
+            disabled={session.state !== "idle"}
+            onClick={() => bringBack(session.session_id)}
+          >
+            Bring into the project
+          </button>
+        )}
         <IconButton label="Look again" onClick={() => void refreshChanges(cwd)}>
           <RefreshCw size={15} />
         </IconButton>

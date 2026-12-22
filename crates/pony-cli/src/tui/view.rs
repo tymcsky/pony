@@ -39,6 +39,18 @@ pub fn agent(source: &str, width: usize) -> Vec<Line> {
     markdown::render(source, width)
 }
 
+/// Marks lines that are not part of the conversation.
+pub fn beside(lines: Vec<Line>) -> Vec<Line> {
+    let mark = |mut line: Line| {
+        let mut marked = Line::new("│ ", color(Color::Magenta));
+        marked.0.append(&mut line.0);
+        marked
+    };
+    let mut lines: Vec<_> = lines.into_iter().map(mark).collect();
+    lines.push(Line::default());
+    lines
+}
+
 pub fn notice(level: NoticeLevel, message: &str, width: usize) -> Vec<Line> {
     let (mark, style) = match level {
         NoticeLevel::Info => ("", dim()),

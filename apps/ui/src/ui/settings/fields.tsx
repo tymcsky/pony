@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
 import type { Effort } from "../../api";
 import { useSetting, useValues } from "../../settingsStore";
-import { useFolder, useStore } from "../../store";
+import { useProject, useStore } from "../../store";
 import { EFFORTS } from "../Composer";
 
 export function Section({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
@@ -173,7 +173,7 @@ const MORE = "\0more";
 /** The models that Pony knows, or any other name. An empty value stands for the default. */
 export function ModelSelect({ id, value, normal, onChange }: { id?: string; value: string; normal: string; onChange: (value: string) => unknown }) {
   const values = useValues();
-  const folder = useFolder();
+  const folder = useProject();
   const project = useStore((state) => (folder ? state.projects[folder] : undefined));
   const [writing, setWriting] = useState(false);
   const own = Object.keys(values.models ?? {});

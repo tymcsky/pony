@@ -1,7 +1,7 @@
 //! The agent loop.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -15,8 +15,7 @@ use pony_protocol::{
     new_id,
 };
 use pony_providers::{
-    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, cost_usd, model_info,
-    shorten_reasoning,
+    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info, shorten_reasoning,
 };
 use pony_tools::{APP_TOOLS, Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
@@ -25,6 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Approvals, History, Input, Job, Shared, ThreadConfig, Totals,
+    asker::Asker,
+    auto::Checked,
     steer::{Course, Steer},
 };
 use crate::{
@@ -35,7 +36,6 @@ use crate::{
     prompt,
     server::Server,
     settings::ModelSettings,
-    spending,
 };
 
 /// How often a reply that broke off is requested again.
@@ -92,6 +92,9 @@ pub struct Worker {
     /// What the user wrote last.
     pub last_input: String,
     pub steer: Steer,
+    pub asker: Arc<Asker>,
+    /// The calls that the check of auto mode has allowed since the user wrote something.
+    pub checked: Mutex<HashSet<String>>,
 }
 
 /// Why there is no reply.
@@ -138,7 +141,7 @@ impl Worker {
         self.emit(Event::CheckpointSaved { checkpoint });
     }
 
-    fn emit(&mut self, event: Event) {
+    pub fn emit(&mut self, event: Event) {
         self.history.follow(&event);
         self.shared.hub.emit(event);
     }
@@ -149,7 +152,7 @@ impl Worker {
                 let last = self.history.checkpoints.last().cloned();
                 let last = last.ok_or("There is nothing to undo.")?;
                 if last.files.is_none() && !conversation {
-                    return Err("The files were not saved before the last turn.".into());
+                    return Err("The files from before the last turn are not kept.".into());
                 }
                 let reachable = self.history.checkpoints.len() > self.history.summarized;
                 if conversation && !reachable {
@@ -161,6 +164,7 @@ impl Worker {
                 (last.files, conversation.then_some(last.messages), false)
             }
             Job::Compact => return Ok(()),
+            Job::BringBack => return self.bring_back().await,
             Job::Redo => {
                 let tree = self.history.undone.clone();
                 (Some(tree.ok_or("There is nothing to redo.")?), None, true)
@@ -202,6 +206,7 @@ impl Worker {
         let saved = self.shared.hub.rewind(messages);
         saved.map_err(|error| error.to_string())?;
         self.messages.truncate(messages);
+        self.publish();
         self.steer = Steer::resume(&self.messages);
         self.used = 0;
         self.notes.clear();
@@ -300,6 +305,7 @@ impl Worker {
             return false;
         }
         old_parts(&mut self.messages, thoughts, true);
+        self.publish();
         self.steer.forget_results();
         let message = "Dropped old parts of the conversation to make room".to_owned();
         self.shared.hub.emit(Event::Activity { message });
@@ -402,6 +408,7 @@ impl Worker {
         let saved = self.shared.hub.compact(&message);
         saved.map_err(|error| error.to_string())?;
         self.messages = vec![message];
+        self.publish();
         self.steer.forget_results();
         self.opening = None;
         self.used = 0;
@@ -763,9 +770,15 @@ impl Worker {
         }
     }
 
+    /// Shows the conversation to the side chat.
+    fn publish(&self) {
+        *self.shared.seen.lock().unwrap() = Arc::new(self.messages.clone());
+    }
+
     fn push(&mut self, message: Message) -> Result<(), String> {
         let saved = self.shared.hub.save(&message);
         self.messages.push(message);
+        self.publish();
         saved.map_err(|error| error.to_string())
     }
 
@@ -842,6 +855,7 @@ impl Worker {
     ) -> Result<(), String> {
         if let Some(input) = inputs.last() {
             self.last_input.clone_from(&input.text);
+            self.checked.lock().unwrap().clear();
             self.steer.asked(&input.text);
         }
         if !blocks.is_empty() || !inputs.is_empty() {
@@ -930,7 +944,7 @@ impl Worker {
                     if reply.stop == Stop::ToolUse {
                         permit.keep();
                     }
-                    self.record_usage(&model, &reply);
+                    self.asker.record_usage(&self.shared, &model, &reply, false);
                     return Ok(Some(reply));
                 }
                 Some(Err(error)) => error,
@@ -1003,25 +1017,6 @@ impl Worker {
             }
         }
         tuning
-    }
-
-    fn record_usage(&self, model: &str, reply: &ModelReply) {
-        let own = ModelSettings::find(&self.config.models, model);
-        let own = own.and_then(|own| own.cost_usd(&reply.usage));
-        let cost = own.or_else(|| cost_usd(&reply.model, &reply.usage));
-        self.shared.add_usage(reply.usage, cost);
-        if let Some(cost) = cost.filter(|cost| *cost > 0.0) {
-            spending::record(&self.config.home, cost);
-        }
-        let parent = self.config.parent.as_ref();
-        if let Some(parent) = parent.and_then(|parent| parent.shared.upgrade()) {
-            parent.add_usage(reply.usage, cost);
-        }
-        self.shared.hub.emit(Event::UsageUpdated {
-            model: reply.model.clone(),
-            usage: reply.usage,
-            cost_usd: cost,
-        });
     }
 
     /// Runs the calls of one reply. Neighbouring calls that only read run at the same time.
@@ -1201,14 +1196,27 @@ impl Worker {
         cancel: &CancellationToken,
     ) -> Option<Decision> {
         let gate = &self.shared.gate;
-        let (reason, session) = match gate.check(&prepared.access) {
+        let (reason, session, person) = match gate.check(&prepared.access) {
             Verdict::Allow => return Some(Decision::Allow),
             Verdict::Deny { reason } => {
                 return Some(Decision::Deny {
                     reason: Some(reason),
                 });
             }
-            Verdict::Ask { reason, session } => (reason, session),
+            Verdict::Ask {
+                reason,
+                session,
+                person,
+            } => (reason, session, person),
+        };
+        let reason = match gate.mode() == Mode::Auto && !person {
+            false => reason,
+            true => match self.check_call(prepared, &item.input, cancel).await {
+                Checked::Fine => return Some(Decision::Allow),
+                Checked::Stopped => return None,
+                Checked::Unsure(why) => why,
+                Checked::Unknown => reason,
+            },
         };
         let plan = matches!(prepared.access, Access::Plan(_));
         if self.config.approvals == Approvals::Decline && plan {
@@ -1242,27 +1250,7 @@ impl Worker {
             .lock()
             .unwrap()
             .insert(approval_id.clone(), sender);
-        let detail = match (&prepared.access, &prepared.diff) {
-            (Access::Shell(text) | Access::Unsandboxed(text) | Access::Plan(text), _) => {
-                text.clone()
-            }
-            (Access::Question { question, choices }, _) => {
-                let mut text = question.clone();
-                for (index, (label, explanation)) in choices.iter().enumerate() {
-                    text.push_str(&format!("\n{}. {label}", index + 1));
-                    if !explanation.is_empty() {
-                        text.push_str(&format!(": {explanation}"));
-                    }
-                }
-                text
-            }
-            (Access::Mcp { .. }, _) => {
-                let input = serde_json::to_string_pretty(&item.input).unwrap_or_default();
-                format!("{}\n{input}", prepared.title)
-            }
-            (_, Some(diff)) => diff.clone(),
-            (_, None) => prepared.title.clone(),
-        };
+        let detail = detail(prepared, &item.input);
         let choices = match &prepared.access {
             Access::Question { choices, .. } => choices.iter().map(|c| c.0.clone()).collect(),
             _ => Vec::new(),
@@ -1319,6 +1307,29 @@ impl Worker {
             },
             decision => decision,
         })
+    }
+}
+
+/// What a call does in full, for whoever decides about it.
+pub fn detail(prepared: &Prepared, input: &Value) -> String {
+    match (&prepared.access, &prepared.diff) {
+        (Access::Shell(text) | Access::Unsandboxed(text) | Access::Plan(text), _) => text.clone(),
+        (Access::Question { question, choices }, _) => {
+            let mut text = question.clone();
+            for (index, (label, explanation)) in choices.iter().enumerate() {
+                text.push_str(&format!("\n{}. {label}", index + 1));
+                if !explanation.is_empty() {
+                    text.push_str(&format!(": {explanation}"));
+                }
+            }
+            text
+        }
+        (Access::Mcp { .. }, _) => {
+            let input = serde_json::to_string_pretty(input).unwrap_or_default();
+            format!("{}\n{input}", prepared.title)
+        }
+        (_, Some(diff)) => diff.clone(),
+        (_, None) => prepared.title.clone(),
     }
 }
 

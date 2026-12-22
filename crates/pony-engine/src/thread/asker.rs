@@ -1,0 +1,137 @@
+//! Requests to the model that are not a step of the work: answers in the side chat, and the check of
+//! a call in auto mode.
+
+use std::{collections::BTreeMap, path::PathBuf, sync::Weak};
+
+use pony_protocol::{
+    Effort, Event,
+    model::{Message, ToolSpec},
+};
+use pony_providers::{ModelReply, ModelRequest, StreamPart, cost_usd};
+use tokio::sync::mpsc::unbounded_channel;
+use tokio_util::sync::CancellationToken;
+
+use super::{Shared, ThreadConfig};
+use crate::{
+    server::{OtherServers, Server, find_server},
+    settings::ModelSettings,
+    spending,
+};
+
+/// The longest reply, for a model that says how long its conversations can be.
+const MAX_OUTPUT: u64 = 4_096;
+
+/// Knows the servers of a thread, and counts what the requests cost.
+pub struct Asker {
+    server: Server,
+    other_servers: OtherServers,
+    models: BTreeMap<String, ModelSettings>,
+    home: PathBuf,
+    parent: Option<Weak<Shared>>,
+}
+
+pub struct Question<'a> {
+    /// Requests with the same name take turns.
+    pub name: &'a str,
+    pub model: &'a str,
+    pub effort: Effort,
+    pub system: &'a str,
+    pub tools: &'a [ToolSpec],
+    pub messages: &'a [Message],
+    pub max_thinking: u64,
+    /// Ends the thoughts of a model that thinks for longer.
+    pub last_thought: &'static str,
+}
+
+impl Asker {
+    pub fn new(config: &ThreadConfig) -> Self {
+        Asker {
+            server: config.server.clone(),
+            other_servers: config.other_servers.clone(),
+            models: config.models.clone(),
+            home: config.home.clone(),
+            parent: config.parent.as_ref().map(|parent| parent.shared.clone()),
+        }
+    }
+
+    /// Asks once. `None` means that it was stopped.
+    pub async fn ask(
+        &self,
+        shared: &Shared,
+        question: Question<'_>,
+        mut on_part: impl FnMut(StreamPart),
+        on_wait: impl FnOnce(),
+        cancel: &CancellationToken,
+    ) -> Result<Option<ModelReply>, String> {
+        let Question {
+            name,
+            model,
+            effort,
+            system,
+            tools,
+            messages,
+            max_thinking,
+            last_thought,
+        } = question;
+        let (server, model_name) =
+            find_server(&self.server, &self.other_servers, &self.models, model)?;
+        let own = ModelSettings::find(&self.models, model);
+        let mut tuning = own.map(ModelSettings::tuning).unwrap_or_default();
+        if server.provider.limits_thinking() {
+            let max = tuning.max_thinking_tokens.unwrap_or(max_thinking);
+            tuning.max_thinking_tokens = Some(max.min(max_thinking));
+            tuning.last_thought = Some(last_thought);
+        }
+        let request = ModelRequest {
+            model: model_name,
+            effort,
+            system,
+            tools,
+            messages,
+            max_output: Some(MAX_OUTPUT),
+            tuning,
+        };
+        let _permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(None),
+            permit = server.lane.enter(name, true, on_wait) => permit,
+        };
+        let (sender, mut parts) = unbounded_channel();
+        let send = server.provider.send(request, &sender);
+        tokio::pin!(send);
+        let reply = loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(None),
+                Some(part) = parts.recv() => on_part(part),
+                reply = &mut send => break reply,
+            }
+        };
+        while let Ok(part) = parts.try_recv() {
+            on_part(part);
+        }
+        let reply = reply.map_err(|error| error.to_string())?;
+        self.record_usage(shared, model, &reply, true);
+        Ok(Some(reply))
+    }
+
+    /// Counts what a request used, also for the thread that this one works for.
+    pub fn record_usage(&self, shared: &Shared, model: &str, reply: &ModelReply, aside: bool) {
+        let own = ModelSettings::find(&self.models, model);
+        let own = own.and_then(|own| own.cost_usd(&reply.usage));
+        let cost = own.or_else(|| cost_usd(&reply.model, &reply.usage));
+        shared.add_usage(reply.usage, cost);
+        if let Some(cost) = cost.filter(|cost| *cost > 0.0) {
+            spending::record(&self.home, cost);
+        }
+        if let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade) {
+            parent.add_usage(reply.usage, cost);
+        }
+        shared.hub.emit(Event::UsageUpdated {
+            model: reply.model.clone(),
+            usage: reply.usage,
+            cost_usd: cost,
+            aside,
+        });
+    }
+}

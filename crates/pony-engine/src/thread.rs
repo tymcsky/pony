@@ -1,5 +1,9 @@
 //! A thread: one conversation, and the task that works on it.
 
+mod aside;
+mod asker;
+mod auto;
+mod bring;
 mod hub;
 mod steer;
 mod turn;
@@ -16,7 +20,7 @@ use pony_protocol::{
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
-use pony_store::{Session, SessionMeta, Store, StoreError};
+use pony_store::{CopyMeta, Session, SessionMeta, Store, StoreError};
 use pony_tools::{Background, Tool, ToolContext};
 use tokio::{
     sync::{Notify, mpsc::UnboundedReceiver, oneshot},
@@ -25,14 +29,16 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agents, Checkpoints, CostLimits, Gate, Memory, Skills,
+    Agents, Checkpoints, CostLimits, Gate, Memory, ProjectCopy, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
     server::{OtherServers, Server, find_server},
-    settings::ModelSettings,
+    settings::{AutoSettings, ModelSettings},
     spending::Raised,
 };
+use aside::SideChat;
+use asker::Asker;
 use hub::Hub;
 use steer::Steer;
 use turn::Worker;
@@ -83,10 +89,14 @@ pub struct ThreadConfig {
     pub models: BTreeMap<String, ModelSettings>,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
+    /// How calls are checked in auto mode.
+    pub auto: AutoSettings,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
     pub agents: Option<Arc<Agents>>,
+    /// The copy of the project that this session works in. The folder of `context` is then in it.
+    pub copy: Option<Arc<ProjectCopy>>,
     /// Set for a sub-agent.
     pub parent: Option<Parent>,
 }
@@ -108,7 +118,8 @@ impl ThreadConfig {
         let ToolContext { root, shell, .. } = &self.context;
         let notes = self.memory.as_ref().map(|memory| memory.notes());
         let notes = notes.unwrap_or_default();
-        prompt::opening(root, shell, instructions, &self.skills, &notes)
+        let project = self.copy.as_ref().map(|copy| &*copy.project);
+        prompt::opening(root, project, shell, instructions, &self.skills, &notes)
     }
 }
 
@@ -144,11 +155,14 @@ enum Job {
     Undo { conversation: bool },
     Redo,
     Compact,
+    BringBack,
 }
 
 /// What the client side and the working task share.
 pub(crate) struct Shared {
     hub: Hub,
+    /// The conversation as the model knows it, for the side chat.
+    seen: Mutex<Arc<Vec<Message>>>,
     inputs: Mutex<VecDeque<Input>>,
     jobs: Mutex<VecDeque<Job>>,
     gate: Arc<Gate>,
@@ -200,6 +214,7 @@ pub struct Thread {
     shared: Arc<Shared>,
     background: Arc<Background>,
     agents: Option<Arc<Agents>>,
+    aside: Arc<SideChat>,
     closing: CancellationToken,
     task: Option<JoinHandle<()>>,
 }
@@ -212,10 +227,16 @@ impl Thread {
 
     pub(crate) fn start_as(mut config: ThreadConfig, id: String) -> Result<Self, EngineError> {
         config.add_agent_tools();
+        let copy = config.copy.as_ref();
+        let root = &config.context.root;
         let meta = SessionMeta {
             id,
             created_ms: now_ms(),
-            cwd: config.context.root.clone(),
+            cwd: copy.map_or(root, |copy| &copy.project).clone(),
+            copy: copy.map(|copy| CopyMeta {
+                id: copy.id.clone(),
+                folder: root.clone(),
+            }),
             model: config.model.clone(),
             effort: config.effort,
             system: prompt::system(config.agents.is_some()),
@@ -268,10 +289,15 @@ impl Thread {
         let mut agents: Vec<AgentInfo> = Vec::new();
         hub.for_each(|event| match event {
             Event::UsageUpdated {
-                usage, cost_usd, ..
+                usage,
+                cost_usd,
+                aside,
+                ..
             } => {
                 totals.add(*usage, *cost_usd);
-                used = usage.context() + usage.output;
+                if !aside {
+                    used = usage.context() + usage.output;
+                }
             }
             Event::ModeChanged { mode } => told = *mode,
             Event::AgentChanged { agent } => match agents.iter_mut().find(|a| a.id == agent.id) {
@@ -291,6 +317,7 @@ impl Thread {
         }
         let shared = Arc::new(Shared {
             hub,
+            seen: Mutex::new(Arc::new(messages.clone())),
             inputs: Mutex::default(),
             jobs: Mutex::default(),
             gate: config.gate.clone(),
@@ -324,6 +351,13 @@ impl Thread {
             shared.hub.emit(Event::ModeChanged { mode });
         }
         let closing = CancellationToken::new();
+        let asker = Arc::new(Asker::new(&config));
+        let aside = Arc::new(SideChat::new(
+            asker.clone(),
+            meta.id.clone(),
+            meta.system.clone(),
+            meta.tools.clone(),
+        ));
         let worker = Worker {
             session_id: meta.id.clone(),
             tools: offered_tools(&config.tools, &meta.tools),
@@ -340,6 +374,8 @@ impl Thread {
             sees: None,
             sized_for: String::new(),
             last_input: String::new(),
+            asker,
+            checked: Mutex::default(),
             shared: shared.clone(),
         };
         let task = tokio::spawn(work(worker, closing.clone()));
@@ -348,6 +384,7 @@ impl Thread {
             shared,
             background,
             agents: own_agents,
+            aside,
             closing,
             task: Some(task),
         }
@@ -426,6 +463,9 @@ impl Thread {
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
             Command::Redo => self.between_turns(Job::Redo),
             Command::Compact => self.between_turns(Job::Compact),
+            Command::AskAside { text } => self.aside.ask(shared, text),
+            Command::EndAside => self.aside.end(),
+            Command::BringBack => self.between_turns(Job::BringBack),
             Command::StopBackground { id } => {
                 if let Err(message) = self.background.stop(id) {
                     shared.hub.notice(NoticeLevel::Error, message);
@@ -527,6 +567,7 @@ impl Thread {
     /// Stops the running turn and waits until everything is saved.
     pub async fn close(mut self) {
         self.closing.cancel();
+        self.aside.end();
         self.background.stop_all();
         if let Some(agents) = &self.agents {
             agents.close().await;
@@ -540,6 +581,7 @@ impl Thread {
 impl Drop for Thread {
     fn drop(&mut self) {
         self.closing.cancel();
+        self.aside.end();
         self.background.stop_all();
         if let Some(agents) = &self.agents {
             agents.cancel();
@@ -575,6 +617,14 @@ impl History {
                 self.undone = None;
             }
             Event::Compacted { .. } => self.summarized = self.checkpoints.len(),
+            // An undo would also take back what came from the project, and the next time that would
+            // be taken for a change of this chat.
+            Event::CopyMerged { .. } => {
+                for checkpoint in &mut self.checkpoints {
+                    checkpoint.files = None;
+                }
+                self.undone = None;
+            }
             Event::FilesRestored { redo: true, .. } => self.undone = None,
             Event::FilesRestored { before, .. } => {
                 self.checkpoints.pop();
@@ -664,5 +714,9 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod auto_tests;
+#[cfg(test)]
+mod copy_tests;
 #[cfg(test)]
 mod tests;
