@@ -5,6 +5,7 @@
 //! accepted edits, changes inside the project are allowed too, and in plan mode nothing may change.
 
 use std::{
+    fs,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Mutex,
@@ -14,7 +15,10 @@ use globset::{GlobBuilder, GlobMatcher};
 use pony_protocol::Mode;
 use pony_tools::{Access, ShellKind, paths};
 
-use crate::command;
+use crate::{
+    command,
+    powershell::{self, Files, Read},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
@@ -440,6 +444,13 @@ impl Gate {
         if !planning && (self.has_grant(&grant) || self.allows_everything_in_shell()) {
             return Verdict::Allow;
         }
+        let powershell = self.shell == ShellKind::PowerShell;
+        if powershell
+            && let Some(reads) = powershell::reads(script)
+            && self.allows_reads(&reads)
+        {
+            return Verdict::Allow;
+        }
         let Some(commands) = plain else {
             if planning {
                 return deny(PLAN_MODE);
@@ -465,7 +476,6 @@ impl Gate {
             ]
             .contains(&program.as_str())
         };
-        let powershell = self.shell == ShellKind::PowerShell;
         let clear = !commands.iter().any(moves) && !(powershell && script.contains('|'));
         let allowed = |words: &Vec<String>| {
             let rule = self
@@ -485,6 +495,72 @@ impl Gate {
     fn allows_everything_in_shell(&self) -> bool {
         let bare = |rule: &Rule| rule.scope == Scope::Shell && rule.pattern.is_none();
         self.rules.allow.iter().any(bare)
+    }
+
+    /// Whether the agent may read all this anyway.
+    fn allows_reads(&self, reads: &[Read]) -> bool {
+        let mut budget = MAX_LISTED;
+        let may_read = |path: &Path| self.check_read(path) == Verdict::Allow;
+        reads.iter().all(|read| match read {
+            Read::Path(path) => paths::resolve(&self.root, path).is_ok_and(|path| may_read(&path)),
+            Read::GoTo(path) => paths::resolve(&self.root, path).is_ok_and(|p| p == self.root),
+            Read::Git(words) => self.only_reads(words),
+            Read::Contents(files) => {
+                let base = paths::resolve(&self.root, &files.base);
+                base.is_ok_and(|base| {
+                    may_read(&base) && self.allows_contents(&base, files, &mut budget)
+                })
+            }
+        })
+    }
+
+    /// Looks for files that the agent may not read. A folder with too many files counts as one.
+    fn allows_contents(&self, folder: &Path, files: &Files, budget: &mut usize) -> bool {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            // The command will not find it either, or it is a file.
+            Err(_) => return !folder.is_dir(),
+        };
+        for entry in entries {
+            let Some(rest) = budget.checked_sub(1) else {
+                return false;
+            };
+            *budget = rest;
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                if files.deep && !self.allows_contents(&path, files, budget) {
+                    return false;
+                }
+                continue;
+            }
+            // A link can lead to a folder with anything in it.
+            let is_link = kind.is_symlink();
+            if is_link && path.is_dir() {
+                if files.deep {
+                    return false;
+                }
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let counts = files.names.as_ref();
+            if !counts.is_none_or(|names| names.iter().any(|pattern| wildcard(pattern, &name))) {
+                continue;
+            }
+            let target = match is_link {
+                true => paths::canonical(&path).unwrap_or(path),
+                false => path,
+            };
+            if self.check_read(&target) != Verdict::Allow {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether a command only prints things that the agent may read anyway.
@@ -510,6 +586,9 @@ impl Gate {
             })
     }
 }
+
+/// How many files are looked at before a command that reads them all.
+const MAX_LISTED: usize = 20_000;
 
 const PLAN_MODE: &str = "Plan mode is on, so nothing may be changed yet, and only commands that \
                          just read are allowed, such as git status. Finish the plan with other \
@@ -661,7 +740,42 @@ mod tests {
         assert_eq!(f.check("shell", "Get-Content src/a.rs"), "allow");
         assert_eq!(f.check("shell", "git show HEAD:src/a.rs"), "allow");
         assert_eq!(f.check("shell", "cat env:SECRET"), "ask");
+        fs::write(f.gate.root.join(".env"), "").unwrap();
         assert_eq!(f.check("shell", "ls -Force | cat"), "ask");
+    }
+
+    #[test]
+    fn powershell_pipelines_that_only_read_are_allowed() {
+        let mut f = fixture(&[], &[], &["shell(Get-FileHash *)"]);
+        f.gate.shell = ShellKind::PowerShell;
+        let root = f.gate.root.clone();
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::write(root.join("src/deep/a.rs"), "").unwrap();
+        fs::write(root.join("src/deep/.env"), "").unwrap();
+        let go = format!("cd '{}'; ls src", root.display());
+        for script in [
+            r"Get-ChildItem -Recurse -File src | Where-Object { $_.FullName -notmatch '\\target\\' } | Select-Object -ExpandProperty FullName",
+            "Get-ChildItem src -Recurse -Filter *.rs | Get-Content",
+            "Select-String -Path src/*/*.rs -Pattern x",
+            "ls src | gc",
+            &go,
+        ] {
+            assert_eq!(f.check("shell", script), "allow", "{script}");
+            f.gate.set_mode(Mode::Plan);
+            assert_eq!(f.check("shell", script), "allow", "{script}");
+            f.gate.set_mode(Mode::Ask);
+        }
+        for script in [
+            "Get-ChildItem src -Recurse | Get-Content",
+            "Select-String -Path src/*/* -Pattern x",
+            "Get-ChildItem .. -Recurse",
+            "cd src; ls .",
+            "ls | gc .env",
+            "ls src | Remove-Item",
+        ] {
+            assert_eq!(f.check("shell", script), "ask", "{script}");
+        }
+        assert_eq!(f.check("shell", "ls src | Get-FileHash a"), "deny");
     }
 
     #[test]
