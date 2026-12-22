@@ -20,7 +20,7 @@ use futures_util::StreamExt;
 use pony_engine::{Approvals, Skill, Thread, settings};
 use pony_protocol::{
     AgentInfo, AgentState, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData,
-    Item, ItemKind, Mode, NoticeLevel, TurnStatus,
+    Item, ItemKind, Mode, NoticeLevel, TurnStatus, Usage,
 };
 use pony_providers::{MODELS, model_info};
 use pony_tools::{JobSummary, load_image};
@@ -854,11 +854,12 @@ impl App {
                 });
                 let own = settings::ModelSettings::find(&self.session.settings.models, model);
                 let name = own.and_then(|own| own.model.as_deref()).unwrap_or(model);
-                match model_info(name) {
-                    Some(_) => self.info(&format!("Using {model} from the next request on.")),
-                    None => self.info(&format!(
-                        "Using {model} from the next request on. Pony does not know this model, \
-                         so its cost is not counted."
+                let has_price = own.is_some_and(|own| own.cost_usd(&Usage::default()).is_some());
+                match model_info(name).is_some() || has_price {
+                    true => self.info(&format!("Using {model} from the next request on.")),
+                    false => self.info(&format!(
+                        "Using {model} from the next request on. Pony does not know its price, so \
+                         its cost is not counted."
                     )),
                 }
             }

@@ -373,7 +373,9 @@ model = "qwen/qwen3-coder"
 
 Without `base_url`, Pony uses OpenAI itself, with the key from `pony auth login --openai` or
 `OPENAI_API_KEY`. These settings only work in `~/.pony/config.toml`, because the server sees
-everything. Pony only knows the prices of Claude models.
+everything. Pony only knows the prices of Claude models. For another one, add `input_price` and
+`output_price` to its table in `[models]`, in dollars per million tokens. The cost limits then count
+it too.
 
 ## Instructions
 
