@@ -81,12 +81,24 @@ into three things at the same time. Such an agent has a conversation of its own 
 answer, so the main conversation stays small. Ask for it ("use agents to review each crate"), or let
 the model decide.
 
-- An agent either only reads, or can also change files. Several can read at the same time. Those that
-  change files take turns, because they share the project folder.
+- An agent either only reads, or can also change files. Each one that changes files works in its own
+  copy of the project, so several can do so at the same time.
 - An agent never may do more than the main one. If it needs your approval, the question names it.
 - `/agents` lists them, `/agents stop <name>` ends the work of one, and `/agents tell <name> <message>`
   tells it something. If you write a message while Pony waits for its agents, it answers you first.
+- `/coordinate <goal>` lets Pony split a larger goal into parts, give each one to an agent, and check
+  the results.
 - What agents use counts towards `max_cost_usd`.
+
+A copy has the project's files as they are now, but not what `.gitignore` names, so a first build
+there starts from nothing. When the agent is done, Pony merges its changes into the project. In
+`ask` mode it shows you all of them at once and asks. If others changed the same lines in the
+meantime, the agent puts both together first. If you decline, or the agent fails, its changes stay
+in the copy, and it can go on with them.
+
+The copies are in `~/.pony-worktrees`. In a Git repository, each one is a worktree with the same
+history, but without a branch. Pony removes a copy at the end of the session if the project has all
+its changes, or else after 30 days. If no copy can be made, agents that change files take turns.
 
 A local server usually works on one request at a time. Pony asks `llama-server` how many it takes,
 and lets its agents wait for each other. The main conversation goes first. While one agent runs a
@@ -98,7 +110,23 @@ parallel_requests = 2    # if your server takes more at once, and Pony cannot fi
 [agents]
 enabled = true
 max_running = 4          # how many work at the same time
+copies = true            # false lets those that change files take turns in the project itself
 ```
+
+You can describe agents of your own in `.pony/agents/<name>.md`, in the project or in your user
+folder. Files in `.claude/agents` work too. The model then finds them as further kinds of agents:
+
+```markdown
+---
+name: reviewer
+description: Reviews a change before it is committed
+tools: read_file, grep, glob
+---
+Look for mistakes in the logic and for missing tests. Name the file and line of each one.
+```
+
+Without `tools` it has all of them. It gets no copy of the project if none of its tools can change
+anything. `model` in such a file has no effect yet.
 
 ## Desktop app
 
@@ -184,13 +212,17 @@ Rules change that. They go into `~/.pony/config.toml`:
 ```toml
 model = "claude-opus-5-6"
 effort = "medium"
-max_cost_usd = 5.0
+max_cost_usd = 5.0           # for a session
+max_cost_per_day_usd = 20.0  # for all sessions of a day
 
 [permissions]
 allow = ["shell(cargo test *)", "edit(src/**)"]
 ask = ["shell(git push *)"]
 deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 ```
+
+At a cost limit Pony pauses and asks whether it may go on. In scripts it stops there. Models whose
+price Pony does not know, such as local ones, do not count.
 
 - A rule names `read`, `edit`, `shell`, `unsandboxed`, `fetch` or `mcp`, with an optional pattern, or
   `memory`.

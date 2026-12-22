@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use pony_engine::{
-    Agents, Approvals, Checkpoints, Gate, Lane, Memory, Remember, Settings, Skills, Thread,
+    Agents, Approvals, Checkpoints, Gate, Lane, Memory, Remember, Roles, Settings, Skills, Thread,
     ThreadConfig, UseSkill,
     hooks::Hooks,
     settings::{self, Api, ModelSettings, SandboxSettings, SearchSettings},
@@ -81,6 +81,7 @@ pub struct Session {
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
     pub skills: Arc<Skills>,
+    pub roles: Roles,
     pub mcp: Servers,
     /// `None` if the model cannot search the web.
     search: Option<WebSearch>,
@@ -115,11 +116,14 @@ impl Session {
         let mut settings = Settings::load(&folders.home, &folders.root)?;
         settings.rules.allow.extend(options.allow.iter().cloned());
         settings.rules.deny.extend(options.deny.iter().cloned());
-        settings.max_cost_usd = options.max_cost.or(settings.max_cost_usd);
+        let limits = &mut settings.cost_limits;
+        limits.session = options.max_cost.or(limits.session);
         let provider = auth::provider(&settings)?;
         let user = dirs::home_dir();
         let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
         settings.warnings.append(&mut skills.warnings);
+        let mut roles = Roles::load(&folders.home, user.as_deref(), &folders.root);
+        settings.warnings.append(&mut roles.warnings);
         if !cfg!(windows) && !settings.sandbox.hosts.is_empty() {
             let text =
                 "The sandbox setting `hosts` only works on Windows. Commands have no network.";
@@ -156,6 +160,7 @@ impl Session {
             provider,
             lane: Arc::new(Lane::new(settings.parallel_requests)),
             skills: Arc::new(skills),
+            roles,
             mcp,
             search,
             folders,
@@ -212,10 +217,10 @@ impl Session {
             context_tokens: self.settings.context_tokens,
             models: self.settings.models.clone(),
             max_requests: self.options.max_turns,
-            max_cost_usd: self.settings.max_cost_usd,
+            cost_limits: self.settings.cost_limits,
             agents: agents
                 .enabled
-                .then(|| Arc::new(Agents::new(agents.max_running))),
+                .then(|| Arc::new(Agents::new(agents, self.roles.clone()))),
             parent: None,
         }
     }

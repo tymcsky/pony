@@ -45,9 +45,10 @@ pub enum Request {
     /// Loads a saved session, if it is not loaded yet. The answer is its [`SessionInfo`].
     #[serde(rename = "sessions/open")]
     Open { session_id: String },
-    /// The answer is a [`Missed`]. All later events come as notifications.
+    /// Follows a session. The answer is a [`Missed`]. All later events come as notifications.
     #[serde(rename = "sessions/subscribe")]
     Subscribe {
+        /// This can also be the identifier of a sub-agent of a session that is loaded.
         session_id: String,
         /// The number of the last event that the client has seen.
         #[serde(default)]
@@ -55,6 +56,8 @@ pub enum Request {
     },
     #[serde(rename = "sessions/unsubscribe")]
     Unsubscribe { session_id: String },
+    /// Sends a command to a session, or to a sub-agent of a session that is loaded. A sub-agent
+    /// takes messages, interruptions and answers to approvals.
     #[serde(rename = "sessions/send")]
     Send {
         session_id: String,
