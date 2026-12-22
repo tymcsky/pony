@@ -82,6 +82,14 @@ pub fn shorten(text: &str, max: usize) -> String {
     short + "…"
 }
 
+/// A time as a person would say it.
+pub fn duration(time: std::time::Duration) -> String {
+    match time.as_secs() {
+        seconds @ 0..60 => format!("{seconds} s"),
+        seconds => format!("{} min {} s", seconds / 60, seconds % 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
