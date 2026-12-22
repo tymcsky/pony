@@ -89,7 +89,7 @@ impl Session {
         settings.rules.deny.extend(options.deny.iter().cloned());
         settings.max_cost_usd = options.max_cost.or(settings.max_cost_usd);
         Ok(Session {
-            provider: Arc::new(Anthropic::new(auth::client()?)),
+            provider: Arc::new(Anthropic::new(auth::client(settings.base_url.as_deref())?)),
             folders,
             settings,
             options,

@@ -53,8 +53,13 @@ fn sdk_has_credentials() -> bool {
     federation || ConfigDir::from_env().is_ok_and(|folder| folder.path().is_dir())
 }
 
-pub fn client() -> anyhow::Result<Client> {
+/// A server from the settings gets no key. A gateway that needs one is set up with
+/// ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY.
+pub fn client(base_url: Option<&str>) -> anyhow::Result<Client> {
     let mut builder = ClientBuilder::from_env();
+    if let Some(url) = base_url {
+        return Ok(builder.base_url(url).without_auth().build()?);
+    }
     if variable().is_none() {
         // Systems without a credential store are common, for example containers.
         match saved_key() {
@@ -116,7 +121,7 @@ fn status() -> anyhow::Result<()> {
         Ok(None) => {}
         Err(error) => println!("The system's credential store cannot be used: {error}"),
     }
-    client()?;
+    client(None)?;
     println!("Using the credentials that the Anthropic SDK found.");
     Ok(())
 }

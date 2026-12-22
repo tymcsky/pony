@@ -230,3 +230,26 @@ fn optional_fields_are_only_sent_to_anthropic() {
     assert_eq!(request_body(&request, true)["fallbacks"], "default");
     assert!(request_body(&request, false).get("fallbacks").is_none());
 }
+
+/// What llama-server sends: blocks start without the fields that are still empty.
+#[tokio::test]
+async fn empty_fields_may_be_missing() {
+    let without = |(mut block, deltas): (Value, Vec<Value>), names: &[&str]| {
+        for name in names {
+            block.as_object_mut().unwrap().remove(*name);
+        }
+        (block, deltas)
+    };
+    let mock = MockHttpClient::new();
+    let blocks = [
+        without(thinking(), &["thinking", "signature"]),
+        without(text("Running it."), &["text"]),
+        without(tool_call(r#"{"command": "ls"}"#), &["input"]),
+    ];
+    mock.push_events(events(&blocks, "tool_use"));
+    let (reply, _) = send(&mock, &[Message::user(vec![])]).await;
+    let message = reply.unwrap().message;
+    assert_eq!(message.text(), "Running it.");
+    let calls: Vec<_> = message.tool_uses().collect();
+    assert_eq!(calls[0].input, &json!({"command": "ls"}));
+}

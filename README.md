@@ -77,6 +77,22 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 **These rules are not a sandbox.** A command that you allow can do whatever you can do, including
 reading files that a `read` rule denies.
 
+## Local models
+
+Poney works with servers that speak the Anthropic API, such as llama.cpp's `llama-server`. Start it
+with a model that can call tools:
+
+```
+llama-server -m model.gguf --jinja -c 32768
+```
+
+Then set it in `~/.poney/config.toml`. Your API key is not sent to it.
+
+```toml
+base_url = "http://127.0.0.1:8080"
+model = "local"
+```
+
 ## Instructions
 
 Poney follows `AGENTS.md` and `CLAUDE.md` in the project, in the folders above it up to the top of the
@@ -84,7 +100,8 @@ repository, and in `~/.poney`.
 
 ## What leaves your computer
 
-Your messages, and the files and command output that the agent looks at, go to the Anthropic API.
+Your messages, and the files and command output that the agent looks at, go to the Anthropic API,
+or to the server in `base_url`.
 Sessions are stored unencrypted in `~/.poney/sessions`. There is no telemetry.
 
 If a safety check of the model declines a request, the API may answer it with another Claude model.

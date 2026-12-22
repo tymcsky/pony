@@ -42,12 +42,14 @@ impl Server {
 fn answer(stream: TcpStream, content: &Value) -> Value {
     let mut reader = BufReader::new(stream);
     let mut length = 0;
+    let mut had_key = false;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         if line.trim().is_empty() {
             break;
         }
+        had_key |= line.contains("test-key");
         if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-length")
         {
@@ -56,7 +58,8 @@ fn answer(stream: TcpStream, content: &Value) -> Value {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    let request: Value = serde_json::from_slice(&body).unwrap();
+    let mut request: Value = serde_json::from_slice(&body).unwrap();
+    request["had_key"] = had_key.into();
 
     let mut stream = reader.into_inner();
     let events = stream_of(content, &request["model"]);
@@ -232,6 +235,26 @@ fn a_session_goes_on_where_it_stopped() {
 
     let sessions = stdout(&project.poney(&server, &["sessions"], ""));
     assert!(sessions.contains("first"), "{sessions}");
+}
+
+#[test]
+fn a_local_server_gets_no_key() {
+    let server = Server::start(vec![say("Hi.")]);
+    let project = Project::new();
+    let home = project.dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let config = format!("base_url = '{}'\nmodel = 'local'", server.url);
+    fs::write(home.join("config.toml"), config).unwrap();
+    // This address would refuse the connection.
+    let elsewhere = Server {
+        url: "http://127.0.0.1:1".into(),
+        requests: Arc::default(),
+    };
+    let output = project.poney(&elsewhere, &["-p", "hello"], "");
+    assert_eq!(stdout(&output), "Hi.\n");
+    let request = &server.requests()[0];
+    assert_eq!(request["model"], "local");
+    assert_eq!(request["had_key"], false);
 }
 
 #[test]

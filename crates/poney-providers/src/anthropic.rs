@@ -1,9 +1,9 @@
 //! The Anthropic Messages API, through the official SDK.
 
 use anthropic::{
-    ApiErrorKind, CallError, Client, StreamError,
-    error::RequestError,
-    streaming::EventStream,
+    ApiErrorKind, CallError, Client, StreamError, Unvalidated,
+    error::{ParseJsonError, RequestError},
+    streaming::{BetaMessageAccumulator, EventStream},
     types::beta::messages::{
         BetaContentBlock as ContentBlock, BetaContentBlockDelta as Delta,
         BetaContentBlockStartEventContentBlock as StartBlock, BetaMessage,
@@ -62,16 +62,56 @@ impl Provider for Anthropic {
         if body.get("fallbacks").is_some() {
             call = call.header("anthropic-beta", FALLBACK_BETA);
         }
-        let mut stream = call.accumulate().await.map_err(call_error)?;
+        let mut stream = call.unvalidated().await.map_err(call_error)?;
+        let mut message = BetaMessageAccumulator::new();
         while let Some(event) = stream.try_next().await.map_err(stream_error)? {
+            let event = read_event(&event).map_err(|error| ProviderError {
+                kind: ErrorKind::Other,
+                message: error.to_string(),
+                retryable: false,
+            })?;
+            message.push(&event);
             if let Some(part) = stream_part(&event) {
                 // The receiver only goes away when the turn was cancelled.
                 let _ = parts.send(part);
             }
         }
-        let message = stream.final_message().await.map_err(stream_error)?;
+        let message = message.finish().map_err(|error| ProviderError {
+            kind: ErrorKind::Connection,
+            message: error.to_string(),
+            retryable: true,
+        })?;
         Ok(reply(&message))
     }
+}
+
+/// Reads one event. Compatible servers such as llama-server leave out the fields that are still
+/// empty when a block starts, and the SDK would reject the whole reply for that.
+fn read_event(event: &Unvalidated<StreamEvent>) -> Result<StreamEvent, ParseJsonError> {
+    let error = match StreamEvent::try_from(event) {
+        Ok(event) => return Ok(event),
+        Err(error) => error,
+    };
+    let Ok(mut json) = serde_json::from_str::<Value>(event.as_json_str()) else {
+        return Err(error);
+    };
+    let Some(block) = json["content_block"].as_object_mut() else {
+        return Err(error);
+    };
+    let empty = match block.get("type").and_then(Value::as_str) {
+        Some("text") => vec![("text", json!(""))],
+        Some("thinking") => vec![("thinking", json!("")), ("signature", json!(""))],
+        Some("tool_use") => vec![("input", json!({}))],
+        _ => return Err(error),
+    };
+    for (name, value) in empty {
+        block.entry(name).or_insert(value);
+    }
+    let completed = json.to_string().parse::<Unvalidated<StreamEvent>>();
+    completed
+        .ok()
+        .and_then(|event| StreamEvent::try_from(event).ok())
+        .ok_or(error)
 }
 
 fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
