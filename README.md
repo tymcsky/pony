@@ -200,13 +200,17 @@ Rules change that. They go into `~/.pony/config.toml`:
 ```toml
 model = "claude-opus-5-6"
 effort = "medium"
-max_cost_usd = 5.0
+max_cost_usd = 5.0           # for a session
+max_cost_per_day_usd = 20.0  # for all sessions of a day
 
 [permissions]
 allow = ["shell(cargo test *)", "edit(src/**)"]
 ask = ["shell(git push *)"]
 deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 ```
+
+At a cost limit Pony pauses and asks whether it may go on. In scripts it stops there. Models whose
+price Pony does not know, such as local ones, do not count.
 
 - A rule names `read`, `edit`, `shell`, `unsandboxed`, `fetch` or `mcp`, with an optional pattern, or
   `memory`.

@@ -26,11 +26,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agents, Checkpoints, Gate, Lane, Memory, Skills,
+    Agents, Checkpoints, CostLimits, Gate, Lane, Memory, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
     settings::ModelSettings,
+    spending::Raised,
 };
 use hub::Hub;
 use steer::Steer;
@@ -83,7 +84,7 @@ pub struct ThreadConfig {
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
     /// The most the whole session may cost, with its sub-agents.
-    pub max_cost_usd: Option<f64>,
+    pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
     pub agents: Option<Arc<Agents>>,
     /// Set for a sub-agent.
@@ -154,6 +155,8 @@ pub(crate) struct Shared {
     totals: Mutex<Totals>,
     /// How many tokens the model can take, once that is known.
     limit: Mutex<Option<u64>>,
+    /// Held while the user is asked, so that sub-agents which reach a limit too wait for the answer.
+    raised: tokio::sync::Mutex<Raised>,
 }
 
 impl Shared {
@@ -292,6 +295,7 @@ impl Thread {
             model: Mutex::new((meta.model.clone(), meta.effort)),
             totals: Mutex::new(totals),
             limit: Mutex::default(),
+            raised: tokio::sync::Mutex::default(),
         });
         shared.hub.emit(Event::ThreadStarted {
             cwd: config.context.root.display().to_string(),

@@ -25,7 +25,7 @@ use tokio::sync::{OnceCell, Semaphore, mpsc::UnboundedReceiver, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, Gate, Lane, Role, Roles, Skills, Thread, ThreadConfig,
+    Approvals, CostLimits, Gate, Lane, Role, Roles, Skills, Thread, ThreadConfig,
     hooks::Hooks,
     prompt,
     settings::{AgentSettings, ModelSettings},
@@ -81,7 +81,7 @@ struct Base {
     context_tokens: Option<u64>,
     models: BTreeMap<String, ModelSettings>,
     max_requests: Option<u32>,
-    max_cost_usd: Option<f64>,
+    cost_limits: CostLimits,
     parent_id: String,
     parent: Weak<Shared>,
 }
@@ -183,7 +183,7 @@ impl Agents {
             context_tokens: config.context_tokens,
             models: config.models.clone(),
             max_requests: config.max_requests,
-            max_cost_usd: config.max_cost_usd,
+            cost_limits: config.cost_limits,
             parent_id: id.into(),
             parent: Arc::downgrade(parent),
         };
@@ -448,7 +448,7 @@ impl Agents {
             context_tokens: base.context_tokens,
             models: base.models.clone(),
             max_requests: base.max_requests,
-            max_cost_usd: base.max_cost_usd,
+            cost_limits: base.cost_limits,
             agents: None,
             parent: Some(crate::thread::Parent {
                 id: base.parent_id.clone(),

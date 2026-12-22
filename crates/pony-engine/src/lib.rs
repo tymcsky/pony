@@ -13,6 +13,7 @@ mod prompt;
 mod roles;
 pub mod settings;
 mod skills;
+mod spending;
 mod thread;
 mod worktree;
 
@@ -24,4 +25,5 @@ pub use permissions::{Gate, Rule, Rules};
 pub use roles::{Role, Roles};
 pub use settings::Settings;
 pub use skills::{Skill, Skills, UseSkill};
+pub use spending::CostLimits;
 pub use thread::{Approvals, EngineError, Parent, Thread, ThreadConfig, Totals};

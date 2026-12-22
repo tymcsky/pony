@@ -264,7 +264,8 @@ async fn the_cost_limit_covers_agents() {
     );
     let mut config = with_agents(&f);
     // Each request costs $4.
-    config.max_cost_usd = Some(11.0);
+    config.cost_limits.session = Some(11.0);
+    config.approvals = Approvals::Decline;
     let mut client = Client::new(Thread::start(config).unwrap());
     client.say("go");
     let (status, _) = client.turn().await;
