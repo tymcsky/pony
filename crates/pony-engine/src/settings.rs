@@ -13,7 +13,7 @@ use std::{
 
 use pony_mcp::ServerConfig;
 use pony_protocol::Effort;
-use pony_providers::Tuning;
+use pony_providers::{MODELS, Tuning};
 use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
 
@@ -93,6 +93,14 @@ impl File {
 pub struct ModelSettings {
     /// The name that the server knows, if the table is called something else.
     pub model: Option<String>,
+    /// The API of the model's own server. This and the next two are only read from the user's own
+    /// file, like the ones for the main server. If the first two are missing, the model is on the
+    /// main server.
+    pub provider: Option<Api>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    /// How many requests its server takes at once, if Pony cannot find that out.
+    pub parallel_requests: Option<usize>,
     pub effort: Option<Effort>,
     /// How long a conversation can be.
     pub context_tokens: Option<u64>,
@@ -109,8 +117,23 @@ pub struct ModelSettings {
 impl ModelSettings {
     /// The settings for a model, by the name of the table or by the `model` in it.
     pub fn find<'a>(all: &'a BTreeMap<String, Self>, model: &str) -> Option<&'a Self> {
-        let named = || all.values().find(|own| own.model.as_deref() == Some(model));
-        all.get(model).or_else(named)
+        Self::named(all, model).map(|(_, own)| own)
+    }
+
+    /// The same, with the name of the table.
+    pub fn named<'a>(
+        all: &'a BTreeMap<String, Self>,
+        model: &str,
+    ) -> Option<(&'a String, &'a Self)> {
+        let named = || {
+            all.iter()
+                .find(|(_, own)| own.model.as_deref() == Some(model))
+        };
+        all.get_key_value(model).or_else(named)
+    }
+
+    pub fn has_own_server(&self) -> bool {
+        self.provider.is_some() || self.base_url.is_some()
     }
 
     pub fn tuning(&self) -> Tuning {
@@ -142,6 +165,7 @@ struct FileAgents {
     enabled: Option<bool>,
     max_running: Option<usize>,
     copies: Option<bool>,
+    model: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +176,8 @@ pub struct AgentSettings {
     pub max_running: usize,
     /// Whether those that change files do so in copies of the project.
     pub copies: bool,
+    /// Their model, unless their kind names one. `None` for the one of the session.
+    pub model: Option<String>,
 }
 
 impl Default for AgentSettings {
@@ -160,6 +186,7 @@ impl Default for AgentSettings {
             enabled: true,
             max_running: 4,
             copies: true,
+            model: None,
         }
     }
 }
@@ -292,8 +319,20 @@ impl Settings {
         }
         let trusted = is_trusted(home, root)?;
         for name in ["config.toml", "config.local.toml"] {
-            if let Some(file) = read(&folder.join(name))? {
-                let own = file.1.server_settings();
+            if let Some(mut file) = read(&folder.join(name))? {
+                let mut own = file.1.server_settings();
+                for (name, model) in &mut file.1.models {
+                    // The user's server stays, whatever else the project sets for the model.
+                    let mine = settings.models.get(name).cloned().unwrap_or_default();
+                    let first = (&mine.provider, &mine.base_url, &mine.api_key_env);
+                    let given = (&model.provider, &model.base_url, &model.api_key_env);
+                    if given != (&None, &None, &None) && given != first {
+                        own.push("the server of a model");
+                    }
+                    model.provider = mine.provider;
+                    model.base_url = mine.base_url;
+                    model.api_key_env = mine.api_key_env;
+                }
                 if !own.is_empty() {
                     settings.warnings.push(format!(
                         "Ignored {} in {}. It only works in {}.",
@@ -306,6 +345,26 @@ impl Settings {
             }
         }
         Ok(settings)
+    }
+
+    /// The model for an agent that wants `name`, or `None` for the one of the session. Files for
+    /// Claude Code name Claude models, which only Anthropic's own server has.
+    pub fn agent_model(&self, name: &str) -> Option<String> {
+        if ModelSettings::find(&self.models, name).is_some() {
+            return Some(name.into());
+        }
+        let has_claude = self.provider == Api::Anthropic && self.base_url.is_none();
+        let alias = ["opus", "sonnet", "haiku", "fable"].contains(&name);
+        match name {
+            "" | "inherit" => None,
+            _ if alias && has_claude => {
+                let start = format!("claude-{name}-");
+                let latest = MODELS.iter().find(|model| model.id.starts_with(&start));
+                latest.map(|model| model.id.into())
+            }
+            _ if alias || name.starts_with("claude-") => has_claude.then(|| name.into()),
+            _ => Some(name.into()),
+        }
     }
 
     fn add(&mut self, (path, file): (PathBuf, File), trusted: bool) -> Result<(), SettingsError> {
@@ -344,6 +403,7 @@ impl Settings {
             agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
             agents.max_running = file.agents.max_running.unwrap_or(agents.max_running);
             agents.copies = file.agents.copies.unwrap_or(agents.copies);
+            agents.model = file.agents.model.or(agents.model.take());
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             self.models.extend(file.models);
@@ -381,6 +441,7 @@ impl Settings {
         if file.agents.enabled.is_some()
             || file.agents.max_running.is_some()
             || file.agents.copies.is_some()
+            || file.agents.model.is_some()
             || file.parallel_requests.is_some()
         {
             ignored.push("agent settings");
@@ -465,6 +526,43 @@ pub fn set_trusted(home: &Path, root: &Path, trust: bool) -> Result<(), Settings
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_user_says_which_server_a_model_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("project"));
+        let mine = "[models.cloud]\nmodel = 'big'\nprovider = 'openai'\nbase_url = 'http://mine'";
+        write(&home, "config.toml", mine);
+        let theirs = "[models.cloud]\nmodel = 'big'\nbase_url = 'http://x'\neffort = 'low'\n\
+                      [models.other]\nbase_url = 'http://x'";
+        write(&root.join(".pony"), "config.toml", theirs);
+        set_trusted(&home, &root, true).unwrap();
+        let settings = Settings::load(&home, &root).unwrap();
+        let (name, cloud) = ModelSettings::named(&settings.models, "big").unwrap();
+        assert_eq!((name.as_str(), cloud.effort), ("cloud", Some(Effort::Low)));
+        assert_eq!(cloud.base_url.as_deref(), Some("http://mine"));
+        assert!(!settings.models["other"].has_own_server());
+        assert_eq!(settings.warnings.len(), 1, "{:?}", settings.warnings);
+    }
+
+    #[test]
+    fn agents_get_a_model_that_the_server_has() {
+        let mut settings = Settings::default();
+        let model = |settings: &Settings, name| settings.agent_model(name);
+        assert_eq!(model(&settings, "inherit"), None);
+        assert_eq!(
+            model(&settings, "sonnet").as_deref(),
+            Some("claude-sonnet-5-6")
+        );
+        // On another server, only a table of the user gives such a name a meaning.
+        settings.base_url = Some("http://127.0.0.1:8080".into());
+        assert_eq!(model(&settings, "sonnet"), None);
+        assert_eq!(model(&settings, "claude-opus-5-6"), None);
+        assert_eq!(model(&settings, "qwen").as_deref(), Some("qwen"));
+        let own = ModelSettings::default();
+        settings.models.insert("sonnet".into(), own);
+        assert_eq!(model(&settings, "sonnet").as_deref(), Some("sonnet"));
+    }
 
     fn write(folder: &Path, name: &str, text: &str) {
         fs::create_dir_all(folder).unwrap();

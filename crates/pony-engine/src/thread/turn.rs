@@ -30,6 +30,7 @@ use crate::{
     instructions,
     permissions::Verdict,
     prompt,
+    server::Server,
     settings::ModelSettings,
     spending,
 };
@@ -215,10 +216,16 @@ impl Worker {
     /// Finds out how long a conversation with the current model can be.
     pub async fn find_limit(&mut self) {
         let model = self.shared.model.lock().unwrap().0.clone();
-        let provider = &self.config.provider;
-        let (known, parallel) =
-            tokio::join!(provider.context_size(&model), provider.parallel_requests());
-        self.config.lane.set_limit(parallel);
+        let known = match self.config.server(&model) {
+            Ok((Server { provider, lane }, name)) => {
+                let (known, parallel) =
+                    tokio::join!(provider.context_size(name), provider.parallel_requests());
+                lane.set_limit(parallel);
+                known
+            }
+            // The request says why.
+            Err(_) => None,
+        };
         // The setting is only for models of unknown size, so it does not follow a change of model.
         let own = ModelSettings::find(&self.config.models, &model);
         let own = own.and_then(|settings| settings.context_tokens);
@@ -793,14 +800,18 @@ impl Worker {
         let mut retries = 0;
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
+            let (server, name) = self.config.server(&model).map_err(|message| Failure {
+                message,
+                too_long: false,
+            })?;
             let request = ModelRequest {
-                model: &model,
+                model: name,
                 effort,
                 system,
                 tools,
                 messages,
                 max_output: self.max_output(&model, purpose),
-                tuning: self.tuning(&model),
+                tuning: self.tuning(&model, server),
             };
             let is_main = self.config.parent.is_none();
             let on_wait = || {
@@ -810,11 +821,11 @@ impl Worker {
             let permit = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Ok(None),
-                permit = self.config.lane.enter(&self.session_id, is_main, on_wait) => permit,
+                permit = server.lane.enter(&self.session_id, is_main, on_wait) => permit,
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
-            let send = self.config.provider.send(request, &sender);
+            let send = server.provider.send(request, &sender);
             tokio::pin!(send);
             let outcome = loop {
                 tokio::select! {
@@ -882,12 +893,12 @@ impl Worker {
 
     /// The user's settings for the model. If the server can do it, a small model also has to stop
     /// thinking at some point, and then it acts.
-    fn tuning(&self, model: &str) -> Tuning {
+    fn tuning(&self, model: &str, server: &Server) -> Tuning {
         let own = ModelSettings::find(&self.config.models, model);
         let mut tuning = own.map(ModelSettings::tuning).unwrap_or_default();
         if let Some(limit) = *self.shared.limit.lock().unwrap()
             && limit <= SMALL_CONTEXT
-            && self.config.provider.limits_thinking()
+            && server.provider.limits_thinking()
         {
             let max = (limit / 12).max(512);
             tuning.max_thinking_tokens.get_or_insert(max);

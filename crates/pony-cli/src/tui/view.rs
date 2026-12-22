@@ -96,8 +96,10 @@ pub fn working_agent(
 /// One entry of the list of agents.
 pub fn agent_summary(agent: &AgentInfo) -> String {
     let more = if agent.cost_incomplete { "+" } else { "" };
+    let model = agent.model.as_ref();
+    let model = model.map_or(String::new(), |model| format!(" on {model}"));
     format!(
-        "{} ({}, {})  ${:.2}{more}, {} tokens out\n    {}",
+        "{} ({}{model}, {})  ${:.2}{more}, {} tokens out\n    {}",
         agent.name,
         agent.kind,
         agent.state.as_str(),

@@ -18,7 +18,6 @@ use pony_protocol::{
     AgentInfo, AgentState, Command, Decision, Event, EventEnvelope, ItemKind, Mode, TurnStatus,
     Usage,
 };
-use pony_providers::Provider;
 use pony_store::Store;
 use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
 use tokio::sync::{
@@ -29,7 +28,7 @@ use tokio::sync::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, CostLimits, Gate, Lane, Role, Roles, Skills, Thread, ThreadConfig,
+    Approvals, CostLimits, Gate, OtherServers, Role, Roles, Server, Skills, Thread, ThreadConfig,
     hooks::Hooks,
     prompt,
     settings::{AgentSettings, ModelSettings},
@@ -69,8 +68,8 @@ impl Kind {
 
 /// What agents take over from their parent.
 struct Base {
-    provider: Arc<dyn Provider>,
-    lane: Arc<Lane>,
+    server: Server,
+    other_servers: OtherServers,
     store: Store,
     home: PathBuf,
     tools: Vec<Arc<dyn Tool>>,
@@ -103,6 +102,8 @@ pub struct Agents {
     changing: Semaphore,
     /// Whether agents that change files get a copy of the project.
     copies: bool,
+    /// The model of agents whose kind names none. `None` for the one of the parent.
+    model: Option<String>,
     /// The kinds that the user added.
     roles: Roles,
     /// Copies are made one after the other. The first one also removes old ones.
@@ -143,6 +144,7 @@ impl Agents {
             places: Semaphore::new(settings.max_running.max(1)),
             changing: Semaphore::new(1),
             copies: settings.copies,
+            model: settings.model.clone(),
             roles,
             copying: tokio::sync::Mutex::default(),
             user_waits: watch::Sender::new(false),
@@ -175,8 +177,8 @@ impl Agents {
             !NOT_FOR_AGENTS.contains(&name.as_str()) && !TOOL_NAMES.contains(&name.as_str())
         };
         let base = Base {
-            provider: config.provider.clone(),
-            lane: config.lane.clone(),
+            server: config.server.clone(),
+            other_servers: config.other_servers.clone(),
             store: config.store.clone(),
             home: config.home.clone(),
             tools: config.tools.iter().filter(for_agents).cloned().collect(),
@@ -341,6 +343,7 @@ impl Agents {
                     kind: kind.into(),
                     task: line.chars().take(200).collect(),
                     copy: None,
+                    model: None,
                     state: AgentState::Waiting,
                     usage: Usage::default(),
                     cost_usd: 0.0,
@@ -481,7 +484,16 @@ impl Agents {
     fn open(&self, agent: &Agent) -> Result<Thread, String> {
         let base = self.base();
         let parent = base.parent.upgrade().ok_or("The session is closed.")?;
-        let (model, effort) = parent.model();
+        let (mut model, mut effort) = parent.model();
+        let wanted = match &agent.role {
+            Some(role) => role.model.as_ref().or(self.model.as_ref()),
+            None => self.model.as_ref(),
+        };
+        if let Some(wanted) = wanted {
+            model.clone_from(wanted);
+            let own = ModelSettings::find(&base.models, wanted);
+            effort = own.and_then(|own| own.effort).unwrap_or(effort);
+        }
         let read_only = agent.kind == Kind::Explore;
         let tools = base.tools.iter().filter(|tool| {
             let name = &tool.spec().name;
@@ -497,8 +509,8 @@ impl Agents {
         let gate = base.gate.for_agent(read_only);
         let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
-            provider: base.provider.clone(),
-            lane: base.lane.clone(),
+            server: base.server.clone(),
+            other_servers: base.other_servers.clone(),
             store: base.store.clone(),
             home: base.home.clone(),
             model,
@@ -530,7 +542,11 @@ impl Agents {
             Ok(_) => Thread::resume(config, &id),
             Err(_) => Thread::start_as(config, id),
         };
-        thread.map_err(|error| error.to_string())
+        let thread = thread.map_err(|error| error.to_string())?;
+        // One that goes on with its work keeps its model.
+        let model = thread.model().0;
+        agent.info.lock().unwrap().model = (model != parent.model().0).then_some(model);
+        Ok(thread)
     }
 
     /// One piece of work, from a message to the agent's answer.

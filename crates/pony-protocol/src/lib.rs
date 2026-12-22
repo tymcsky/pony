@@ -288,6 +288,9 @@ pub struct AgentInfo {
     /// The folder with its own copy of the project. `None` if it works in the project itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<PathBuf>,
+    /// Its model. `None` if that is the one of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

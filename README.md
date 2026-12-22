@@ -126,7 +126,28 @@ Look for mistakes in the logic and for missing tests. Name the file and line of 
 ```
 
 Without `tools` it has all of them. It gets no copy of the project if none of its tools can change
-anything. `model` in such a file has no effect yet.
+anything.
+
+Agents use the model of the session. `model` in such a file, or in `[agents]` for all of them,
+gives them another one:
+
+```toml
+[agents]
+model = "cloud"
+
+[models.cloud]                       # on a server of its own, next to the main one
+provider = "openai"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+model = "qwen/qwen3-coder"
+```
+
+Such an agent sends what it reads to that server. The server of a model can only be set in
+`~/.pony/config.toml`, and the files of a project can only choose a model if you trust the project.
+With `provider = "anthropic"` and no `base_url`, the model is on Anthropic's own server. The names
+`opus`, `sonnet` and `haiku` stand for the latest Claude models if Anthropic is your main server. On
+another one they are ignored, unless you have a table such as `[models.sonnet]`. You can also switch
+the session itself with `/model cloud`.
 
 ## Desktop app
 

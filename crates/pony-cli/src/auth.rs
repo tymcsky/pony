@@ -13,7 +13,10 @@ use anthropic::{Client, ClientBuilder, credentials::profiles::ConfigDir};
 use anyhow::{Context, bail};
 use clap::Subcommand;
 use keyring::{Entry, Error};
-use pony_engine::{Settings, settings::Api};
+use pony_engine::{
+    Settings,
+    settings::{Api, ModelSettings},
+};
 use pony_providers::{
     Provider,
     anthropic::Anthropic,
@@ -94,11 +97,29 @@ fn sdk_has_credentials() -> bool {
     federation || ConfigDir::from_env().is_ok_and(|folder| folder.path().is_dir())
 }
 
-/// The provider that the settings ask for. A server from the settings only gets the key that they
-/// name for it.
+/// The provider that the settings ask for.
 pub fn provider(settings: &Settings) -> anyhow::Result<Arc<dyn Provider>> {
     let url = settings.base_url.as_deref();
-    let key = match &settings.api_key_env {
+    let key = key(url, settings.api_key_env.as_deref())?;
+    Ok(match settings.provider {
+        Api::Anthropic => Arc::new(Anthropic::new(client(url, key)?)),
+        Api::OpenAi => Arc::new(open_ai(url, key)?),
+    })
+}
+
+/// The provider of a model that has a server of its own, by the name of the model's settings.
+pub fn provider_of(name: &str, own: &ModelSettings) -> anyhow::Result<Arc<dyn Provider>> {
+    let url = own.base_url.as_deref();
+    let key = key(url, own.api_key_env.as_deref())?;
+    Ok(match own.provider.unwrap_or_default() {
+        Api::Anthropic => Arc::new(Anthropic::new(client(url, key)?).named(name)),
+        Api::OpenAi => Arc::new(open_ai(url, key)?.named(name)),
+    })
+}
+
+/// A server from the settings only gets the key that they name for it.
+fn key(url: Option<&str>, variable: Option<&str>) -> anyhow::Result<Option<String>> {
+    Ok(match variable {
         None => None,
         Some(_) if url.is_none() => bail!("api_key_env in the settings only works with base_url"),
         Some(name) => {
@@ -107,13 +128,13 @@ pub fn provider(settings: &Settings) -> anyhow::Result<Arc<dyn Provider>> {
                 format!("the variable {name}, which api_key_env in the settings names, is not set")
             })?)
         }
-    };
-    Ok(match settings.provider {
-        Api::Anthropic => Arc::new(Anthropic::new(client(url, key)?)),
-        Api::OpenAi => match url {
-            Some(url) => Arc::new(OpenAi::new(url, key)?),
-            None => Arc::new(OpenAi::new(openai::BASE_URL, Some(openai_key()?))?),
-        },
+    })
+}
+
+fn open_ai(url: Option<&str>, key: Option<String>) -> anyhow::Result<OpenAi> {
+    Ok(match url {
+        Some(url) => OpenAi::new(url, key)?,
+        None => OpenAi::new(openai::BASE_URL, Some(openai_key()?))?,
     })
 }
 

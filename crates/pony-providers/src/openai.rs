@@ -30,6 +30,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct OpenAi {
+    name: String,
     base_url: String,
     key: Option<String>,
     client: reqwest::Client,
@@ -51,12 +52,21 @@ impl OpenAi {
             .build()
             .map_err(|error| connection_error(&error))?;
         Ok(OpenAi {
+            name: NAME.into(),
             base_url: base_url.trim_end_matches('/').into(),
             key,
             client,
             sizes: Mutex::default(),
             is_llama: AtomicBool::new(false),
         })
+    }
+
+    /// For a server next to the main one. It does not get the raw replies of other servers, which
+    /// could reject each other's.
+    #[must_use]
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = format!("{NAME}/{name}");
+        self
     }
 
     fn authorize(&self, request: RequestBuilder) -> RequestBuilder {
@@ -93,7 +103,7 @@ impl OpenAi {
 #[async_trait]
 impl Provider for OpenAi {
     fn name(&self) -> &str {
-        NAME
+        &self.name
     }
 
     async fn send(
@@ -101,7 +111,7 @@ impl Provider for OpenAi {
         request: ModelRequest<'_>,
         parts: &UnboundedSender<StreamPart>,
     ) -> Result<ModelReply, ProviderError> {
-        let mut body = request_body(&request, self.base_url == BASE_URL);
+        let mut body = request_body(&request, self.base_url == BASE_URL, &self.name);
         if self.limits_thinking() {
             for (name, value) in request.tuning.for_llama() {
                 body[name.as_str()] = value;
@@ -129,7 +139,7 @@ impl Provider for OpenAi {
             while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=end).collect();
                 if reply.line(&line, parts)? {
-                    return reply.finish(request.model);
+                    return reply.finish(request.model, &self.name);
                 }
             }
             if buffer.len() > MAX_LINE_BYTES {
@@ -137,7 +147,7 @@ impl Provider for OpenAi {
             }
         }
         reply.line(&buffer, parts)?;
-        reply.finish(request.model)
+        reply.finish(request.model, &self.name)
     }
 
     async fn check(&self, model: &str) -> Result<(), ProviderError> {
@@ -201,10 +211,10 @@ fn model_size(list: &Value, model: &str) -> Option<u64> {
         .filter(|size| *size > 0)
 }
 
-fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
+fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": request.system })];
     for message in request.messages {
-        add_message(&mut messages, message);
+        add_message(&mut messages, message, name);
     }
     let mut body = json!({
         "model": request.model,
@@ -252,8 +262,8 @@ fn is_reasoning_model(model: &str) -> bool {
 }
 
 /// One message can become several, because each tool result is a message of its own here.
-fn add_message(messages: &mut Vec<Value>, message: &Message) {
-    if let Some(raw) = message.raw.as_ref().filter(|raw| raw.provider == NAME) {
+fn add_message(messages: &mut Vec<Value>, message: &Message, name: &str) {
+    if let Some(raw) = message.raw.as_ref().filter(|raw| raw.provider == name) {
         messages.push(raw.content.clone());
         return;
     }
@@ -432,7 +442,7 @@ impl Reply {
         }
     }
 
-    fn finish(self, asked: &str) -> Result<ModelReply, ProviderError> {
+    fn finish(self, asked: &str, name: &str) -> Result<ModelReply, ProviderError> {
         let Some(stop) = self.stop else {
             return Err(broken("The connection ended before the reply did.", true));
         };
@@ -482,7 +492,7 @@ impl Reply {
                 role: Role::Assistant,
                 content,
                 raw: Some(RawReply {
-                    provider: NAME.into(),
+                    provider: name.into(),
                     content: raw,
                 }),
             },

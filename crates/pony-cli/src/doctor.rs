@@ -101,6 +101,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
     }
 
     model(&settings, &mut report).await;
+    other_models(&settings, &mut report).await;
 
     report.good("skills", format!("{} found", skills.all.len()));
     for warning in &skills.warnings {
@@ -129,6 +130,29 @@ pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
         true => ExitCode::FAILURE,
         false => ExitCode::SUCCESS,
     })
+}
+
+/// Asks the servers of the models that are not on the main one.
+async fn other_models(settings: &Settings, report: &mut Report) {
+    for (name, own) in settings
+        .models
+        .iter()
+        .filter(|(_, own)| own.has_own_server())
+    {
+        let provider = match auth::provider_of(name, own) {
+            Ok(provider) => provider,
+            Err(error) => {
+                report.bad("other model", format!("{name}: {error:#}"));
+                continue;
+            }
+        };
+        let model = own.model.as_deref().unwrap_or(name);
+        match timeout(TIME_LIMIT, provider.check(model)).await {
+            Ok(Ok(())) => report.good("other model", format!("{name} answers")),
+            Ok(Err(error)) => report.bad("other model", format!("{name}: {error}")),
+            Err(_) => report.bad("other model", format!("{name} does not answer")),
+        }
+    }
 }
 
 /// Asks the server about the model. This uses no tokens.
