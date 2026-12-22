@@ -242,7 +242,7 @@ mod tests {
     fn only_a_thread_with_agents_is_told_to_lead_them() {
         let system = super::system(true);
         assert!(system.contains(".\n\n# Agents\n- You lead"));
-        assert!(system.contains("is missing.\n\n# Permissions\n"));
+        assert!(system.contains("before you pass them on.\n\n# Permissions\n"));
         assert_eq!(super::system(false), SYSTEM);
     }
 }
