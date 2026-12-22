@@ -38,6 +38,9 @@ Run `poney` in a project folder and write what you want.
 | Shift+Tab | switch the mode |
 | Ctrl+C twice | leave |
 
+`/tasks` lists the commands that run in the background, such as a development server, and
+`/tasks stop 1` ends one. They end when you leave Poney.
+
 `/help` lists the commands, such as `/model`, `/effort`, `/image` and `/commit`.
 `poney --continue` goes on with the latest session of the folder, and `poney --resume` lets you
 choose one.
@@ -73,6 +76,21 @@ Files that `.gitignore` names, repositories inside the project, and everything o
 saved. The copies are in `~/.poney/checkpoints`, apart from your own Git history. You can delete that
 folder at any time, and `checkpoints = false` in the settings turns them off.
 
+## Long sessions
+
+When a conversation nearly fills what the model can take, Poney replaces it with a summary that the
+model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
+files of an older turn, but not its messages.
+
+How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
+Poney knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model
+whose size it cannot find out, set it yourself, or Poney only makes a summary once the server
+refuses a request:
+
+```toml
+context_tokens = 32768
+```
+
 ## Permissions
 
 Without rules, Poney may read the project, except for files that usually hold secrets, and run a few
@@ -91,8 +109,10 @@ ask = ["shell(git push *)"]
 deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 ```
 
-- A rule names `read`, `edit`, `shell` or `unsandboxed`, with an optional pattern. Deny wins over ask, and ask wins
-  over allow.
+- A rule names `read`, `edit`, `shell`, `unsandboxed` or `fetch`, with an optional pattern. Deny wins
+  over ask, and ask wins over allow.
+- Poney can load web pages, and asks once for each site. `fetch(*.rust-lang.org)` allows sites in
+  advance. It cannot search the web yet.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
   wildcards or redirections always ask, unless `shell` is allowed as a whole.
 - Edits to `.git` and `.poney` always ask.
@@ -157,7 +177,7 @@ repository, and in `~/.poney`.
 ## What leaves your computer
 
 Your messages, and the files and command output that the agent looks at, go to the Anthropic API,
-or to the server in `base_url`.
+or to the server in `base_url`. A site that Poney loads a page from sees the address of that page.
 Sessions are stored unencrypted in `~/.poney/sessions`. There is no telemetry.
 
 If a safety check of the model declines a request, the API may answer it with another Claude model.
@@ -175,7 +195,7 @@ cargo clippy --all-targets
 | `poney-protocol` | commands and events between the engine and its clients |
 | `poney-store` | saved sessions |
 | `poney-providers` | model APIs |
-| `poney-tools` | files, search and shell |
+| `poney-tools` | files, search, shell, task list and web pages |
 | `poney-sandbox` | limits for commands, one method per system |
 | `poney-engine` | the agent loop, permissions and settings |
 | `poney-cli` | the `poney` program |

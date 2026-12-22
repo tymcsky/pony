@@ -27,8 +27,14 @@ impl Server {
         let seen = requests.clone();
         thread::spawn(move || {
             for reply in replies {
-                let (stream, _) = listener.accept().unwrap();
-                seen.lock().unwrap().push(answer(stream, &reply));
+                // A question about the server itself does not count as a request.
+                let request = loop {
+                    let (stream, _) = listener.accept().unwrap();
+                    if let Some(request) = answer(stream, &reply) {
+                        break request;
+                    }
+                };
+                seen.lock().unwrap().push(request);
             }
         });
         Server { url, requests }
@@ -39,22 +45,29 @@ impl Server {
     }
 }
 
-fn answer(stream: TcpStream, content: &Value) -> Value {
+fn answer(stream: TcpStream, content: &Value) -> Option<Value> {
     let mut reader = BufReader::new(stream);
     let mut length = 0;
     let mut had_key = false;
+    let mut get = false;
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         if line.trim().is_empty() {
             break;
         }
+        get |= line.starts_with("GET ");
         had_key |= line.contains("test-key");
         if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-length")
         {
             length = value.trim().parse().unwrap();
         }
+    }
+    if get {
+        let answer = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        reader.into_inner().write_all(answer.as_bytes()).unwrap();
+        return None;
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
@@ -72,7 +85,7 @@ fn answer(stream: TcpStream, content: &Value) -> Value {
         );
         stream.write_all(text.as_bytes()).unwrap();
     }
-    request
+    Some(request)
 }
 
 /// The events with which the API sends a message of these content blocks.

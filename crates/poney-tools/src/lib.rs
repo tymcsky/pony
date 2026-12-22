@@ -4,6 +4,7 @@
 //! doing it. The engine then asks its permission gate, and only an allowed call reaches
 //! [`Prepared::run`].
 
+mod background;
 mod edit;
 pub mod paths;
 mod plan;
@@ -11,6 +12,8 @@ mod process;
 mod read;
 mod search;
 mod shell;
+mod tasks;
+mod web;
 
 use std::{
     collections::HashMap,
@@ -25,9 +28,10 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
+pub use background::{Background, JobSummary};
 pub use poney_sandbox::Sandbox;
 pub use read::load_image;
-pub use shell::{Shell, ShellKind};
+pub use shell::{RunCommand, Shell, ShellKind};
 
 /// What the tools of one session share.
 pub struct ToolContext {
@@ -38,6 +42,7 @@ pub struct ToolContext {
     pub hidden_env: Vec<String>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
+    pub background: Arc<Background>,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
 }
@@ -49,6 +54,7 @@ impl ToolContext {
             shell,
             hidden_env,
             sandbox: None,
+            background: Arc::default(),
             seen: Mutex::default(),
         }
     }
@@ -82,6 +88,10 @@ pub enum Access {
     Shell(String),
     /// Runs a command outside the sandbox, where it can do anything the user can.
     Unsandboxed(String),
+    /// Loads something from this site.
+    Fetch(String),
+    /// Touches nothing that needs a permission.
+    Nothing,
     /// Asks the user to agree to a plan, which ends plan mode.
     Plan(String),
 }
@@ -158,6 +168,10 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(edit::EditFile),
         Arc::new(edit::WriteFile),
         Arc::new(shell::RunCommand::new(shell, sandbox)),
+        Arc::new(background::ReadBackground),
+        Arc::new(background::StopBackground),
+        Arc::new(web::WebFetch),
+        Arc::new(tasks::UpdateTasks),
         Arc::new(plan::PresentPlan),
     ]
 }
@@ -170,7 +184,7 @@ fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
 }
 
 /// Shortens text that is too long, keeping its start and its end.
-fn clip(text: &str, max: usize) -> String {
+pub fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.into();
     }

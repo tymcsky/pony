@@ -66,6 +66,8 @@ pub enum Command {
     },
     /// Brings back the files that the last undo changed.
     Redo,
+    /// Replaces the conversation with a summary, to make room. It only works between turns.
+    Compact,
 }
 
 /// What the agent may do without asking.
@@ -154,6 +156,10 @@ pub enum Event {
     /// The project's files were saved before a turn.
     CheckpointSaved {
         checkpoint: Checkpoint,
+    },
+    /// The model now sees this summary instead of the conversation before it.
+    Compacted {
+        summary: String,
     },
     /// Files were brought back, by an undo or a redo.
     FilesRestored {

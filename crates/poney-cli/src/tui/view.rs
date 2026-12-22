@@ -104,8 +104,20 @@ pub fn tool(call: &ToolCall, width: usize) -> Vec<Line> {
     match call.diff.filter(|_| succeeded) {
         Some(_) if call.was_shown => {}
         Some(changes) => lines.extend(cut(diff(changes, width), DIFF_LINES)),
+        None if succeeded && call.tool == "update_tasks" => {
+            let list = text::printable(call.output);
+            let list = list.lines().map(|line| {
+                let style = if line.starts_with('✓') {
+                    dim()
+                } else {
+                    plain()
+                };
+                Line::new(format!("  {line}"), style)
+            });
+            lines.extend(wrap_all(list.collect(), width, "    "));
+        }
         // What was read is not interesting, unlike what a command printed.
-        None if succeeded && call.tool != "shell" => {}
+        None if succeeded && !matches!(call.tool, "shell" | "background_output") => {}
         None => {
             let output = text::plain_output(call.output);
             let output: Vec<_> = output

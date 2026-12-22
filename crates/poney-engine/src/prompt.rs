@@ -35,6 +35,22 @@ You are Poney, a coding agent that works in a person's project on their computer
 - When you are done, say what you changed and how you checked it. Refer to code as path:line.
 ";
 
+/// Asks for the summary that replaces a conversation.
+pub const SUMMARIZE: &str = "\
+<note>
+The conversation is getting too long, so it will be replaced by a summary that you write now. Do not \
+call a tool and do not go on with the work. Write down everything you need to continue without the \
+conversation:
+
+1. What the person asked for, in their own words where it matters, and what they decided or ruled out.
+2. What is done: each file that was changed and how, and what was checked with which result.
+3. What you found out about the project that is needed for the rest, with paths and names.
+4. What is still to do, with the next step first, the task list if there is one, and background \
+commands that still run.
+
+Be concrete and brief. Leave out what no longer matters.
+</note>";
+
 /// What the model is told when the mode changes.
 pub fn mode(mode: Mode) -> &'static str {
     match mode {

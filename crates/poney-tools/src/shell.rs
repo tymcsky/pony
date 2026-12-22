@@ -125,7 +125,7 @@ fn looks_blocked(output: &str) -> bool {
 }
 
 /// Removes the terminal's colour codes, which some programs write even when asked not to.
-fn without_colors(text: &str) -> String {
+pub fn without_colors(text: &str) -> String {
     let mut parts = text.split("\u{1b}[");
     let mut plain = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -187,7 +187,8 @@ impl RunCommand {
                 "Runs a command with {} in the project folder and returns its output.{syntax} Each \
                  call starts a new shell, so a changed folder or variable does not carry over. \
                  There is no input, so commands must not ask questions or open an editor. \
-                 Processes that are still running when the command ends are stopped.{limits}",
+                 Processes that are still running when the command ends are stopped. For \
+                 something that keeps running, such as a server, set background.{limits}",
                 shell.name()
             ),
         }
@@ -201,11 +202,15 @@ struct Input {
     timeout_seconds: Option<u64>,
     #[serde(default)]
     outside_sandbox: bool,
+    #[serde(default)]
+    background: bool,
 }
 
 struct Run {
     command: String,
     outside: bool,
+    /// The title, if the command runs in the background.
+    background: Option<String>,
     timeout: Duration,
 }
 
@@ -221,6 +226,11 @@ impl Tool for RunCommand {
                     "timeout_seconds": {
                         "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT,
                         "description": format!("Default: {DEFAULT_TIMEOUT}"),
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": "Return at once and let the command go on, without a time \
+                                        limit. Read its output with background_output.",
                     },
                 },
                 "required": ["command"],
@@ -252,6 +262,10 @@ impl Tool for RunCommand {
         if outside {
             title.push_str(" (outside the sandbox)");
         }
+        let background = input.background.then(|| title.clone());
+        if input.background {
+            title.push_str(" (in the background)");
+        }
         Ok(Prepared {
             access: match outside {
                 true => Access::Unsandboxed(input.command.clone()),
@@ -262,6 +276,7 @@ impl Tool for RunCommand {
             action: Box::new(Run {
                 command: input.command,
                 outside,
+                background,
                 timeout: Duration::from_secs(seconds.clamp(1, MAX_TIMEOUT)),
             }),
         })
@@ -272,7 +287,7 @@ impl Tool for RunCommand {
 impl Action for Run {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
         let sandbox = context.sandbox.clone().filter(|_| !self.outside);
-        let _guard = match &sandbox {
+        let guard = match &sandbox {
             None => None,
             Some(sandbox) => {
                 let sandbox = sandbox.clone();
@@ -299,6 +314,15 @@ impl Action for Run {
             .env("GIT_EDITOR", "true");
         command.env("PAGER", "cat").env("GIT_PAGER", "cat");
 
+        if let Some(title) = self.background {
+            return match context.background.start(command, title, guard) {
+                Ok(id) => ToolOutput::ok(format!(
+                    "Started as background command {id}. You are told when it ends."
+                )),
+                Err(message) => ToolOutput::error(message),
+            };
+        }
+        let _guard = guard;
         let started = Instant::now();
         let mut kept = Vec::new();
         let mut dropped = 0;

@@ -10,13 +10,11 @@ use futures_util::future::join_all;
 use poney_protocol::{
     Approval, Checkpoint, Decision, Event, Item, ItemKind, Mode, NoticeLevel, ToolStatus,
     TurnStatus,
-    model::{Block, Message, ToolSpec},
+    model::{Block, Message, Role, ToolSpec},
     new_id,
 };
-use poney_providers::{
-    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd, model_info,
-};
-use poney_tools::{Access, Prepared, Running, Tool, ToolOutput};
+use poney_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd};
+use poney_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::Value;
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -32,6 +30,10 @@ const MAX_CUT_OFF: u32 = 3;
 const MAX_DECLINED: u32 = 3;
 /// How many calls in one turn may be declined because nobody is there to approve them.
 const MAX_DECLINED_CALLS: usize = 12;
+/// How much room a summary needs, for the request and the answer.
+const SUMMARY_ROOM: u64 = 8_000;
+/// How much of each older tool result stays when a conversation is already too long.
+const SHORT_RESULT_BYTES: usize = 1_000;
 
 pub struct Worker {
     pub config: ThreadConfig,
@@ -47,6 +49,18 @@ pub struct Worker {
     pub told: Mutex<Option<Mode>>,
     /// Things that happened between turns and that the model has to know.
     pub notes: Vec<String>,
+    /// How many tokens the conversation had after the last reply. 0 if that is not known.
+    pub used: u64,
+    /// The model whose limit is known.
+    pub sized_for: String,
+    /// What the user wrote last.
+    pub last_input: String,
+}
+
+/// Why there is no reply.
+struct Failure {
+    message: String,
+    too_long: bool,
 }
 
 struct Call {
@@ -92,8 +106,16 @@ impl Worker {
                 if last.files.is_none() && !conversation {
                     return Err("The files were not saved before the last turn.".into());
                 }
+                let reachable = self.history.checkpoints.len() > self.history.summarized;
+                if conversation && !reachable {
+                    let message = "The conversation was summarized since then, so only the files \
+                                   go back.";
+                    self.shared.hub.notice(NoticeLevel::Info, message);
+                }
+                let conversation = conversation && reachable;
                 (last.files, conversation.then_some(last.messages), false)
             }
+            Job::Compact => return Ok(()),
             Job::Redo => {
                 let tree = self.history.undone.clone();
                 (Some(tree.ok_or("There is nothing to redo.")?), None, true)
@@ -135,6 +157,7 @@ impl Worker {
         let saved = self.shared.hub.rewind(messages);
         saved.map_err(|error| error.to_string())?;
         self.messages.truncate(messages);
+        self.used = 0;
         self.notes.clear();
         let told = match self.messages.is_empty() {
             true => {
@@ -151,12 +174,104 @@ impl Worker {
         Ok(())
     }
 
+    /// Finds out how long a conversation with the current model can be.
+    pub async fn find_limit(&mut self) {
+        let model = self.shared.model.lock().unwrap().0.clone();
+        let known = self.config.provider.context_size(&model).await;
+        // The setting is only for models of unknown size, so it does not follow a change of model.
+        *self.shared.limit.lock().unwrap() = known.or(self.config.context_tokens);
+        self.sized_for = model;
+    }
+
+    /// Whether the next request, with these new results, could be too long.
+    fn is_nearly_full(&self, results: &[Block]) -> bool {
+        let Some(limit) = *self.shared.limit.lock().unwrap() else {
+            return false;
+        };
+        // Right after a summary there is nothing to gain from another one.
+        if self.used == 0 || self.messages.len() < 3 {
+            return false;
+        }
+        let len = results.iter().map(|block| match block {
+            Block::Text { text } | Block::ToolResult { text, .. } => text.len(),
+            _ => 0,
+        });
+        let new = len.sum::<usize>() as u64 / 3;
+        let room = (limit / 5).max(SUMMARY_ROOM.min(limit / 4));
+        self.used + new > limit - room
+    }
+
+    /// Replaces the conversation with a summary that the model writes. With `shorten`, the model
+    /// gets shorter tool results, because the conversation is already too long.
+    pub async fn compact(
+        &mut self,
+        cancel: &CancellationToken,
+        shorten: bool,
+    ) -> Result<TurnStatus, String> {
+        let message = "Summarizing the conversation".to_owned();
+        self.shared.hub.emit(Event::Activity { message });
+        let mut messages = self.messages.clone();
+        if shorten {
+            for block in messages.iter_mut().flat_map(|m| &mut m.content) {
+                if let Block::ToolResult { text, image, .. } = block {
+                    *text = clip(text, SHORT_RESULT_BYTES);
+                    *image = None;
+                }
+            }
+        }
+        let ask = Block::Text {
+            text: prompt::SUMMARIZE.into(),
+        };
+        match messages.last_mut().filter(|m| m.role == Role::User) {
+            Some(last) => last.content.push(ask),
+            None => messages.push(Message::user(vec![ask])),
+        }
+        let reply = self.request(&messages, true, cancel).await;
+        let reply = reply.map_err(|error| {
+            let message = error.message;
+            format!("The conversation could not be summarized: {message}")
+        })?;
+        let Some(reply) = reply else {
+            return Ok(TurnStatus::Interrupted);
+        };
+        let summary = reply.message.text();
+        let summary = summary.trim();
+        if summary.is_empty() || !matches!(reply.stop, Stop::EndTurn | Stop::MaxTokens) {
+            return Err(
+                "The model did not write a summary. Start a new session with /clear.".into(),
+            );
+        }
+        let context = &self.config.context;
+        let instructions = instructions::load(&self.config.home, &context.root);
+        let opening = prompt::opening(&context.root, &context.shell, &instructions);
+        let mut text = format!(
+            "{opening}\n<summary>\nThe conversation so far was replaced by this summary, which you \
+             wrote. Go on from it without mentioning it.\n\n{summary}\n</summary>\n"
+        );
+        if !self.last_input.is_empty() {
+            let last = clip(&self.last_input, 4_000);
+            text.push_str(&format!("\nThe person's last message was:\n{last}\n"));
+        }
+        let message = Message::user(vec![Block::Text { text }]);
+        let saved = self.shared.hub.compact(&message);
+        saved.map_err(|error| error.to_string())?;
+        self.messages = vec![message];
+        self.opening = None;
+        self.used = 0;
+        *self.told.lock().unwrap() = Some(Mode::default());
+        let summary = summary.to_owned();
+        self.emit(Event::Compacted { summary });
+        Ok(TurnStatus::Completed)
+    }
+
     /// Tells the model what changed, in front of or after what it gets anyway.
     fn take_notes(&mut self) -> Option<Block> {
         let mode = self.shared.gate.mode();
         if self.told.lock().unwrap().replace(mode) != Some(mode) {
             self.notes.push(prompt::mode(mode).into());
         }
+        self.notes
+            .extend(self.config.context.background.take_ended());
         if self.notes.is_empty() {
             return None;
         }
@@ -191,14 +306,52 @@ impl Worker {
         let mut cut_off = 0;
         let mut declined = 0;
         let mut declined_calls = 0;
+        let mut rescued = false;
         let mut results = Vec::new();
         loop {
+            if self.shared.model.lock().unwrap().0 != self.sized_for {
+                self.find_limit().await;
+            }
+            if self.is_nearly_full(&results) {
+                // What the user writes now stays word for word, so it comes after the summary.
+                if !results.is_empty() {
+                    self.push(Message::user(std::mem::take(&mut results)))?;
+                }
+                // After a change to a smaller model, not even the summary would have room.
+                let limit = *self.shared.limit.lock().unwrap();
+                let shorten = limit.is_some_and(|limit| self.used > limit);
+                match self.compact(cancel, shorten).await {
+                    Ok(TurnStatus::Interrupted) => return Ok(TurnStatus::Interrupted),
+                    Ok(_) => {}
+                    // There may still be enough room without it.
+                    Err(message) => self.shared.hub.notice(NoticeLevel::Warning, message),
+                }
+            }
             self.add_user_message(std::mem::take(&mut results))?;
             self.check_limits(requests)?;
             requests += 1;
-            let Some(reply) = self.request(cancel).await? else {
-                return Ok(TurnStatus::Interrupted);
+            let reply = match self.request(&self.messages, false, cancel).await {
+                Ok(Some(reply)) if reply.stop == Stop::ContextFull => Err(Failure {
+                    message: "The conversation is too long for the model. Start a new session \
+                              with /clear."
+                        .into(),
+                    too_long: true,
+                }),
+                reply => reply,
             };
+            let reply = match reply {
+                Ok(Some(reply)) => reply,
+                Ok(None) => return Ok(TurnStatus::Interrupted),
+                Err(error) if error.too_long && !rescued => {
+                    rescued = true;
+                    match self.compact(cancel, true).await? {
+                        TurnStatus::Interrupted => return Ok(TurnStatus::Interrupted),
+                        _ => continue,
+                    }
+                }
+                Err(error) => return Err(error.message),
+            };
+            self.used = reply.usage.context() + reply.usage.output;
             let calls: Vec<Call> = reply
                 .message
                 .tool_uses()
@@ -264,13 +417,7 @@ impl Worker {
                 }
                 Stop::Pause => self.push(reply.message)?,
                 // These replies are not kept, because they can hold half a tool call.
-                Stop::ContextFull => {
-                    return Err(
-                        "The conversation is too long for the model. Start a new session \
-                                with /clear."
-                            .into(),
-                    );
-                }
+                Stop::ContextFull => return Err("The conversation is too long.".into()),
                 Stop::Refusal(explanation) => {
                     let explanation = explanation.unwrap_or_default();
                     let message = format!("The model declined to answer. {explanation}");
@@ -307,10 +454,11 @@ impl Worker {
     /// Sends tool results together with everything the user wrote meanwhile.
     fn add_user_message(&mut self, mut blocks: Vec<Block>) -> Result<(), String> {
         let inputs: Vec<_> = self.shared.inputs.lock().unwrap().drain(..).collect();
-        if (!blocks.is_empty() || !inputs.is_empty())
-            && let Some(notes) = self.take_notes()
-        {
-            blocks.push(notes);
+        if let Some(input) = inputs.last() {
+            self.last_input.clone_from(&input.text);
+        }
+        if !blocks.is_empty() || !inputs.is_empty() {
+            blocks.extend(self.take_notes());
         }
         for input in inputs {
             self.shared.hub.emit(Event::ItemCompleted {
@@ -337,8 +485,14 @@ impl Worker {
         }
     }
 
-    /// Asks the model for the next reply. `None` means that the user stopped it.
-    async fn request(&self, cancel: &CancellationToken) -> Result<Option<ModelReply>, String> {
+    /// Asks the model for the next reply. `None` means that the user stopped it. A quiet reply is
+    /// not shown while it arrives.
+    async fn request(
+        &self,
+        messages: &[Message],
+        quiet: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ModelReply>, Failure> {
         let hub = &self.shared.hub;
         let mut retries = 0;
         loop {
@@ -348,7 +502,7 @@ impl Worker {
                 effort,
                 system: &self.system,
                 tools: &self.specs,
-                messages: &self.messages,
+                messages,
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
@@ -358,12 +512,16 @@ impl Worker {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => break None,
-                    Some(part) = parts.recv() => streamed.add(part, &self.shared),
+                    Some(part) = parts.recv() => if !quiet {
+                        streamed.add(part, &self.shared);
+                    },
                     reply = &mut send => break Some(reply),
                 }
             };
             while let Ok(part) = parts.try_recv() {
-                streamed.add(part, &self.shared);
+                if !quiet {
+                    streamed.add(part, &self.shared);
+                }
             }
             streamed.finish(&self.shared);
             let error = match outcome {
@@ -375,11 +533,14 @@ impl Worker {
                 Some(Err(error)) => error,
             };
             if !error.retryable || retries == MAX_RETRIES {
-                return Err(match error.kind {
-                    ErrorKind::Credentials => {
-                        format!("{error}\nCheck your API key with `poney auth status`.")
-                    }
-                    _ => error.to_string(),
+                return Err(Failure {
+                    message: match error.kind {
+                        ErrorKind::Credentials => {
+                            format!("{error}\nCheck your API key with `poney auth status`.")
+                        }
+                        _ => error.to_string(),
+                    },
+                    too_long: error.too_long,
                 });
             }
             let delay = Duration::from_secs(1 << retries);
@@ -404,13 +565,6 @@ impl Worker {
             usage: reply.usage,
             cost_usd: cost,
         });
-        let used = reply.usage.context() + reply.usage.output;
-        if let Some(info) = model_info(&reply.model)
-            && used > info.context / 10 * 9
-        {
-            let message = "The conversation fills more than 90% of the model's context.";
-            self.shared.hub.notice(NoticeLevel::Warning, message);
-        }
     }
 
     /// Runs the calls of one reply. Neighbouring calls that only read run at the same time.
@@ -439,7 +593,12 @@ impl Worker {
             input: call.input.clone(),
             diff: None,
         };
-        let (status, output) = self.allow_and_run(call, &mut item, cancel).await;
+        let (status, mut output) = self.allow_and_run(call, &mut item, cancel).await;
+        // A small model could not even take one long file. This is about a quarter of its room.
+        if let Some(limit) = *self.shared.limit.lock().unwrap() {
+            let max = usize::try_from(limit / 4 * 3).unwrap_or(usize::MAX);
+            output.text = clip(&output.text, max.max(2_000));
+        }
         self.shared.hub.emit(Event::ItemCompleted {
             item: item.at(status, output.text.clone()),
         });
