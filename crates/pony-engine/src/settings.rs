@@ -18,6 +18,7 @@ use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    CostLimits,
     hooks::Hook,
     permissions::{Rule, Rules},
 };
@@ -49,6 +50,7 @@ struct File {
     effort: Option<Effort>,
     shell: Option<PathBuf>,
     max_cost_usd: Option<f64>,
+    max_cost_per_day_usd: Option<f64>,
     base_url: Option<String>,
     provider: Option<Api>,
     api_key_env: Option<String>,
@@ -217,7 +219,7 @@ pub struct Settings {
     pub effort: Option<Effort>,
     pub shell: Option<PathBuf>,
     /// The most a session may cost before it stops.
-    pub max_cost_usd: Option<f64>,
+    pub cost_limits: CostLimits,
     /// The API of the server. This and the next two are only read from the user's own file, because
     /// the server gets to see everything.
     pub provider: Api,
@@ -252,7 +254,7 @@ impl Default for Settings {
             model: None,
             effort: None,
             shell: None,
-            max_cost_usd: None,
+            cost_limits: CostLimits::default(),
             provider: Api::default(),
             base_url: None,
             api_key_env: None,
@@ -331,7 +333,9 @@ impl Settings {
             self.model = file.model.or(self.model.take());
             self.effort = file.effort.or(self.effort);
             self.shell = file.shell.or(self.shell.take());
-            self.max_cost_usd = file.max_cost_usd.or(self.max_cost_usd);
+            let limits = &mut self.cost_limits;
+            limits.session = file.max_cost_usd.or(limits.session);
+            limits.day = file.max_cost_per_day_usd.or(limits.day);
             self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
             self.memory = file.memory.unwrap_or(self.memory);
@@ -365,7 +369,7 @@ impl Settings {
         if file.shell.is_some() {
             ignored.push("shell");
         }
-        if file.max_cost_usd.is_some() {
+        if file.max_cost_usd.is_some() || file.max_cost_per_day_usd.is_some() {
             ignored.push("cost limit");
         }
         if file.checkpoints.is_some() {

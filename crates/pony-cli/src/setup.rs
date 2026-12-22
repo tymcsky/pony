@@ -116,7 +116,8 @@ impl Session {
         let mut settings = Settings::load(&folders.home, &folders.root)?;
         settings.rules.allow.extend(options.allow.iter().cloned());
         settings.rules.deny.extend(options.deny.iter().cloned());
-        settings.max_cost_usd = options.max_cost.or(settings.max_cost_usd);
+        let limits = &mut settings.cost_limits;
+        limits.session = options.max_cost.or(limits.session);
         let provider = auth::provider(&settings)?;
         let user = dirs::home_dir();
         let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
@@ -216,7 +217,7 @@ impl Session {
             context_tokens: self.settings.context_tokens,
             models: self.settings.models.clone(),
             max_requests: self.options.max_turns,
-            max_cost_usd: self.settings.max_cost_usd,
+            cost_limits: self.settings.cost_limits,
             agents: agents
                 .enabled
                 .then(|| Arc::new(Agents::new(agents, self.roles.clone()))),
