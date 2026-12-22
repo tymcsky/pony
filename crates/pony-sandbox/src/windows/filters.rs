@@ -5,6 +5,9 @@
 //! They name the user, so they apply to nobody else. Commands may still talk to programs on the
 //! same computer at the ports that Windows hands out by itself, which tests often use, and Pony's
 //! proxy too. Services such as databases listen on lower ports, and stay out of reach.
+//!
+//! One gap is left: Windows looks up names in a service of its own, which asks the name server for
+//! everyone. Rules cannot tell for whom it asks, so a command can put a little data into a name.
 
 use std::{
     ffi::c_void,
@@ -32,8 +35,6 @@ const PROVIDER: GUID = GUID::from_u128(0x7e1d7a3e_52c1_4b0a_9d0c_61f0a5c3b100);
 const SUBLAYER: GUID = GUID::from_u128(0x7e1d7a3e_52c1_4b0a_9d0c_61f0a5c3b101);
 /// The first of the ports that Windows hands out by itself. The range ends with the last port.
 pub const FIRST_DYNAMIC_PORT: u16 = 49152;
-/// The service that looks up names. It would ask any server in the name of a command.
-const DNS_CLIENT: u128 = 0x45776b01_5956_4485_9f80_f428f7d60129;
 const AUTHN_DEFAULT: u32 = u32::MAX;
 const ICMP: u8 = 1;
 const ICMP_V6: u8 = 58;
@@ -44,7 +45,6 @@ enum Condition {
     LoopbackV4,
     LoopbackV6,
     DynamicPort,
-    Interface(u128),
 }
 
 struct Rule {
@@ -61,7 +61,7 @@ const fn rule(layer: GUID, allow: bool, conditions: &'static [Condition]) -> Rul
     }
 }
 
-pub const COUNT: usize = 11;
+pub const COUNT: usize = 10;
 
 /// An allowing rule wins over a blocking one here, but not over the rules of anyone else.
 const RULES: [Rule; COUNT] = {
@@ -93,7 +93,6 @@ const RULES: [Rule; COUNT] = {
             false,
             &[Protocol(ICMP_V6)],
         ),
-        rule(FWPM_LAYER_RPC_UM, false, &[Interface(DNS_CLIENT)]),
     ]
 };
 
@@ -215,16 +214,8 @@ pub fn add(user: &str) -> io::Result<()> {
 
         delete_rules(&engine, user)?;
         for (index, rule) in RULES.iter().enumerate() {
-            let is_rpc = rule
-                .conditions
-                .iter()
-                .any(|condition| matches!(condition, Condition::Interface(_)));
-            let mut interface = FWP_BYTE_ARRAY16::default();
             let mut conditions = vec![condition(
-                match is_rpc {
-                    true => FWPM_CONDITION_REMOTE_USER_TOKEN,
-                    false => FWPM_CONDITION_ALE_USER_ID,
-                },
+                FWPM_CONDITION_ALE_USER_ID,
                 FWP_MATCH_EQUAL,
                 FWP_SECURITY_DESCRIPTOR_TYPE,
                 FWP_CONDITION_VALUE0_0 { sd: &mut who },
@@ -261,19 +252,6 @@ pub fn add(user: &str) -> io::Result<()> {
                             rangeValue: &mut ports,
                         },
                     ),
-                    Condition::Interface(id) => {
-                        let id = GUID::from_u128(id);
-                        // Windows expects the layout that the structure has in memory.
-                        interface.byteArray16 = std::mem::transmute::<GUID, [u8; 16]>(id);
-                        condition(
-                            FWPM_CONDITION_RPC_IF_UUID,
-                            FWP_MATCH_EQUAL,
-                            FWP_BYTE_ARRAY16_TYPE,
-                            FWP_CONDITION_VALUE0_0 {
-                                byteArray16: &mut interface,
-                            },
-                        )
-                    }
                 });
             }
             let filter = FWPM_FILTER0 {
