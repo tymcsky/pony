@@ -1,4 +1,8 @@
-//! The sandbox for Windows, which needs no administrator.
+//! The sandbox for Windows.
+//!
+//! Limiting files needs no administrator. Blocking the network does, once: `pony sandbox --setup`
+//! adds a Windows user and firewall rules for it. From then on, commands run as that user, see
+//! [`account`].
 //!
 //! Commands run with a restricted token. Windows then allows something only if the user may do it
 //! and one of a few extra identities may do it too. One of these identities is made up for the
@@ -36,8 +40,9 @@ use windows_sys::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
                 ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-                GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT, SetEntriesInAclW,
-                SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+                GetNamedSecurityInfoW, REVOKE_ACCESS, SDDL_REVISION_1, SE_FILE_OBJECT,
+                SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+                TRUSTEE_W,
             },
             CONTAINER_INHERIT_ACE, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
             DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetSecurityDescriptorDacl,
@@ -80,9 +85,17 @@ use windows_sys::{
     core::PWSTR,
 };
 
-use crate::{HELPER, Options};
+use crate::{HELPER, Options, proxy::Proxy};
 
-pub const BLOCKS_NETWORK: bool = false;
+#[path = "windows/account.rs"]
+mod account;
+#[path = "windows/admin.rs"]
+mod admin;
+#[path = "windows/filters.rs"]
+mod filters;
+
+use account::Account;
+pub use admin::{change as change_setup, describe as describe_setup};
 
 /// Everything but changing permissions and deleting what belongs to others.
 const PROJECT_ACCESS: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
@@ -129,33 +142,69 @@ pub struct System {
     identity: String,
     /// The user's own folder.
     profile: Option<PathBuf>,
+    /// The user that commands run as, or why they can use the network.
+    account: Result<Account, String>,
+    /// The way to the hosts that commands may reach.
+    proxy: Option<Proxy>,
 }
 
 impl System {
     pub fn new(options: &Options, _: &Path) -> Result<Self, String> {
         let profile = env::var_os("USERPROFILE").map(PathBuf::from);
         let profile = profile.and_then(|path| plain(&path));
+        let program = env::current_exe().map_err(|error| error.to_string())?;
+        let identity = identity(&options.root);
+        let account = match options.network {
+            true => Err("the settings allow it".into()),
+            false => find_account(&program, &identity),
+        };
+        let proxy = match account.is_ok() && !options.hosts.is_empty() {
+            true => {
+                let proxy = Proxy::start(&options.hosts, filters::FIRST_DYNAMIC_PORT);
+                Some(proxy.map_err(|error| format!("cannot start the proxy: {error}"))?)
+            }
+            false => None,
+        };
         Ok(System {
-            program: env::current_exe().map_err(|error| error.to_string())?,
-            identity: identity(&options.root),
+            program,
+            identity,
             profile,
+            account,
+            proxy,
         })
+    }
+
+    pub fn network(&self) -> Result<(), &str> {
+        self.account.as_ref().map(|_| ()).map_err(String::as_str)
     }
 
     pub fn prepare(&self, options: &Options, temp: &Path, protected: &[PathBuf]) -> io::Result<()> {
         let sid = Sid::parse(&self.identity)?;
         let reader = Sid::parse(&reader())?;
+        // Windows asks twice: once for the user, and once for the identities that restrict it.
+        let user = match &self.account {
+            Ok(account) => Some(Sid::parse(&account.sid)?),
+            Err(_) => None,
+        };
+        let project: Vec<_> = [&sid].into_iter().chain(&user).collect();
+        let readers: Vec<_> = [&reader].into_iter().chain(&user).collect();
         for path in options.write.iter().chain([&options.root]) {
-            open(&sid, &self.identity, path, PROJECT_ACCESS, &options.home)?;
+            open(
+                &project,
+                &self.identity,
+                path,
+                PROJECT_ACCESS,
+                &options.home,
+            )?;
         }
         for path in options.read.iter().cloned().chain(self.tools()) {
             // Some of these may belong to someone else. Then they stay closed.
-            let _ = open(&reader, "read", &path, READ_ACCESS, &options.home);
+            let _ = open(&readers, "read", &path, READ_ACCESS, &options.home);
         }
         if let Some(profile) = &self.profile {
             for key in KEYS.map(|name| profile.join(name)) {
                 if key.exists() && !has_entry(&key, &reader, true)? {
-                    change(&key, entry(&reader, FILE_READ_DATA, true, false))?;
+                    change(&key, &[entry(&reader, FILE_READ_DATA, true, false)])?;
                 }
             }
             // Many programs look at each folder on the way to a file.
@@ -168,25 +217,25 @@ impl System {
             {
                 let above = path.ancestors().skip(1);
                 for folder in above.take_while(|folder| folder.starts_with(profile)) {
-                    if !has_entry(folder, &reader, false)? {
-                        change_only(folder, entry(&reader, READ_ACCESS, false, false))?;
+                    if !has_entries(folder, &readers)? {
+                        change_only(folder, &entries(&readers, READ_ACCESS, false))?;
                     }
                 }
             }
         }
-        if !has_entry(temp, &sid, false)? {
-            change(temp, entry(&sid, PROJECT_ACCESS, false, true))?;
+        if !has_entries(temp, &project)? {
+            change(temp, &entries(&project, PROJECT_ACCESS, true))?;
         }
         for path in protected {
             if !has_entry(path, &sid, true)? {
-                change(path, entry(&sid, ANY_CHANGE, true, path.is_dir()))?;
+                change(path, &[entry(&sid, ANY_CHANGE, true, path.is_dir())])?;
             }
         }
         // Moving the folder away would also move what is protected in it.
         let git = options.root.join(".git");
         if git.is_dir() && !has_entry(&git, &sid, true)? {
             let entry = entry(&sid, DELETE | WRITE_DAC | WRITE_OWNER, true, false);
-            change(&git, entry)?;
+            change(&git, &[entry])?;
         }
         Ok(())
     }
@@ -218,9 +267,88 @@ impl System {
 
     pub fn command(&self, _: &Options, _: &Path, _: &[PathBuf]) -> Command {
         let mut command = Command::new(&self.program);
-        command.arg(HELPER).arg(&self.identity);
+        command.arg(HELPER);
+        if self.account.is_ok() {
+            command.arg("--as-user");
+            allow_git(&mut command);
+        }
+        if let Some(proxy) = &self.proxy {
+            command.envs(proxy.variables());
+        }
+        command.arg(&self.identity);
         command
     }
+}
+
+/// Git refuses to work in a folder that belongs to another user, unless its settings allow that.
+fn allow_git(command: &mut Command) {
+    let count = env::var("GIT_CONFIG_COUNT").ok();
+    let count: u32 = count.and_then(|count| count.parse().ok()).unwrap_or(0);
+    command.env(format!("GIT_CONFIG_KEY_{count}"), "safe.directory");
+    command.env(format!("GIT_CONFIG_VALUE_{count}"), "*");
+    command.env("GIT_CONFIG_COUNT", (count + 1).to_string());
+}
+
+/// The sandbox user, if it is set up and really has no network.
+fn find_account(program: &Path, identity: &str) -> Result<Account, String> {
+    let account = match Account::load() {
+        Ok(Some(account)) => account,
+        Ok(None) => return Err("run `pony sandbox --setup` once to block it".into()),
+        Err(error) => return Err(format!("cannot read the saved sandbox user: {error}")),
+    };
+    let check = || {
+        // The user starts Pony, and the check runs it with the restricted token too.
+        let (user, reader) = (Sid::parse(&account.sid)?, Sid::parse(&reader())?);
+        let sids = [&user, &reader];
+        if !has_entries(program, &sids)? {
+            change(program, &entries(&sids, READ_ACCESS, false))?;
+        }
+        io::Result::Ok(())
+    };
+    let result = check().map_err(|error| error.to_string());
+    match result.and_then(|()| account::check_block(program, identity)) {
+        Ok(()) => Ok(account),
+        Err(error) => Err(format!(
+            "the block does not work: {error}. `pony sandbox --setup` may repair it"
+        )),
+    }
+}
+
+/// Takes the sandbox user out of the permissions of all folders that Pony opened for it.
+pub fn close_folders(home: &Path) -> io::Result<()> {
+    let Some(account) = Account::load()? else {
+        return Ok(());
+    };
+    let user = Sid::parse(&account.sid)?;
+    let mut folders = vec![env::current_exe()?];
+    if let Ok(notes) = fs::read_dir(home.join("sandbox")) {
+        for note in notes.flatten() {
+            if note.file_name().to_string_lossy().starts_with("user-") {
+                folders.push(fs::read_to_string(note.path())?.into());
+                fs::remove_file(note.path())?;
+            }
+        }
+    }
+    let mut above: Vec<PathBuf> = Vec::new();
+    for folder in &folders {
+        above.extend(folder.ancestors().skip(1).map(PathBuf::from));
+    }
+    above.sort();
+    above.dedup();
+    let mut remove = entry(&user, 0, false, false);
+    remove.grfAccessMode = REVOKE_ACCESS;
+    for folder in folders {
+        if folder.exists() && has_entry(&folder, &user, false)? {
+            change(&folder, &[remove])?;
+        }
+    }
+    for folder in above {
+        // Those outside the person's own folder were never changed, and may not be readable.
+        if has_entry(&folder, &user, false).unwrap_or(false) {
+            change_only(&folder, &[remove])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn temp_inside(temp: &Path) -> &Path {
@@ -234,15 +362,17 @@ fn plain(path: &Path) -> Option<PathBuf> {
     Some(text.strip_prefix(r"\\?\").unwrap_or(text).into())
 }
 
-/// Lets an identity use a folder. Windows copies the entry to every file in it, which can take a
+/// Lets identities use a folder. Windows copies the entries to every file in it, which can take a
 /// while, so a note says when that was finished.
-fn open(sid: &Sid, name: &str, folder: &Path, access: u32, home: &Path) -> io::Result<()> {
+fn open(sids: &[&Sid], name: &str, folder: &Path, access: u32, home: &Path) -> io::Result<()> {
     let notes = home.join("sandbox");
-    let note = notes.join(format!("{name}-{}", identity(folder)));
-    if note.exists() && has_entry(folder, sid, false)? {
+    // The second identity is the sandbox user. [`close_folders`] looks for this name.
+    let prefix = if sids.len() > 1 { "user-" } else { "" };
+    let note = notes.join(format!("{prefix}{name}-{}", identity(folder)));
+    if note.exists() && has_entries(folder, sids)? {
         return Ok(());
     }
-    change(folder, entry(sid, access, false, folder.is_dir()))?;
+    change(folder, &entries(sids, access, folder.is_dir()))?;
     fs::create_dir_all(&notes)?;
     fs::write(note, folder.to_string_lossy().as_bytes())
 }
@@ -364,6 +494,21 @@ fn has_entry(path: &Path, sid: &Sid, deny: bool) -> io::Result<bool> {
     Ok(false)
 }
 
+fn has_entries(path: &Path, sids: &[&Sid]) -> io::Result<bool> {
+    for sid in sids {
+        if !has_entry(path, sid, false)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Entries that allow the same to several identities.
+fn entries(sids: &[&Sid], access: u32, inherit: bool) -> Vec<EXPLICIT_ACCESS_W> {
+    let entries = sids.iter().map(|sid| entry(sid, access, false, inherit));
+    entries.collect()
+}
+
 fn entry(sid: &Sid, access: u32, deny: bool, inherit: bool) -> EXPLICIT_ACCESS_W {
     EXPLICIT_ACCESS_W {
         grfAccessPermissions: access,
@@ -382,15 +527,20 @@ fn entry(sid: &Sid, access: u32, deny: bool, inherit: bool) -> EXPLICIT_ACCESS_W
     }
 }
 
-/// Adds an entry to a folder without looking at what is in it, which would take very long for the
+/// Adds entries to a folder without looking at what is in it, which would take very long for the
 /// user's whole folder.
-fn change_only(path: &Path, entry: EXPLICIT_ACCESS_W) -> io::Result<()> {
+fn change_only(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> io::Result<()> {
     let (list, _memory) = permissions(path)?;
     let mut new = null_mut();
-    // SAFETY: the entry's identity and `list` are alive, `Local` frees the new list, and
+    // SAFETY: the identities of the entries and `list` are alive, `Local` frees the new list, and
     // `descriptor` is initialized before it is used.
     unsafe {
-        check_code(SetEntriesInAclW(1, &entry, list, &mut new))?;
+        check_code(SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            list,
+            &mut new,
+        ))?;
         let new = Local(new.cast());
         let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
         let start: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
@@ -408,12 +558,17 @@ fn change_only(path: &Path, entry: EXPLICIT_ACCESS_W) -> io::Result<()> {
 }
 
 /// Changes the permissions of a file, or of a folder and everything in it.
-fn change(path: &Path, entry: EXPLICIT_ACCESS_W) -> io::Result<()> {
+fn change(path: &Path, entries: &[EXPLICIT_ACCESS_W]) -> io::Result<()> {
     let (list, _memory) = permissions(path)?;
     let mut new = null_mut();
-    // SAFETY: the entry's identity and `list` are alive, and `Local` frees the new list.
+    // SAFETY: the identities of the entries and `list` are alive, and `Local` frees the new list.
     unsafe {
-        check_code(SetEntriesInAclW(1, &entry, list, &mut new))?;
+        check_code(SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            list,
+            &mut new,
+        ))?;
         let new = Local(new.cast());
         check_code(SetNamedSecurityInfoW(
             wide(path).as_ptr(),
@@ -427,18 +582,36 @@ fn change(path: &Path, entry: EXPLICIT_ACCESS_W) -> io::Result<()> {
     }
 }
 
-/// Runs a command with a restricted token, and waits for it.
+fn missing() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "no command")
+}
+
+/// Does what Pony started itself for.
 pub fn run_helper(mut args: impl Iterator<Item = OsString>) -> io::Result<i32> {
-    let missing = || io::Error::new(io::ErrorKind::InvalidInput, "no command");
-    let identity = args.next().ok_or_else(missing)?;
-    let identity = identity.to_string_lossy().into_owned();
+    let first = args.next().ok_or_else(missing)?;
+    match first.to_string_lossy().as_ref() {
+        "--as-user" => account::launch(&args.next().ok_or_else(missing)?, args),
+        "--connect" => account::connect(args.next()),
+        "--setup" => admin::run(false, args.next()),
+        "--remove" => admin::run(true, args.next()),
+        identity => run_restricted(identity, args),
+    }
+}
+
+/// Runs a command with a restricted token, and waits for it.
+fn run_restricted(identity: &str, args: impl Iterator<Item = OsString>) -> io::Result<i32> {
     let mut line = command_line(args);
+    if let Some(command) = env::var_os(account::COMMAND) {
+        // SAFETY: this process has no other threads.
+        unsafe { env::remove_var(account::COMMAND) };
+        line = command.encode_wide().collect();
+    }
     if line.is_empty() {
         return Err(missing());
     }
     line.push(0);
 
-    let token = token(&identity)?;
+    let token = token(identity)?;
     let desktop = Desktop::new(&token.descriptor)?;
     let job = job()?;
     let handles = standard_handles()?;

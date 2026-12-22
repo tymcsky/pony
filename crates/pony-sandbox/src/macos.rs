@@ -8,8 +8,6 @@ use std::{
 
 use crate::Options;
 
-pub const BLOCKS_NETWORK: bool = true;
-
 const PROGRAM: &str = "/usr/bin/sandbox-exec";
 
 /// Everything that is not named here is refused. In particular, a command cannot reach the services
@@ -70,6 +68,10 @@ impl System {
             }
             Err(error) => Err(format!("cannot start sandbox-exec: {error}")),
         }
+    }
+
+    pub fn network(&self) -> Result<(), &str> {
+        Ok(())
     }
 
     pub fn prepare(&self, _: &Options, _: &Path, _: &[PathBuf]) -> io::Result<()> {
@@ -133,3 +135,5 @@ pub fn temp_inside(temp: &Path) -> &Path {
 pub fn run_helper(_: impl Iterator<Item = OsString>) -> io::Result<i32> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+pub use crate::no_setup::*;

@@ -820,17 +820,25 @@ impl App {
             }
             ("sandbox", _) => {
                 let message = match &self.session.sandbox {
-                    None => "Commands run without a sandbox. They can do whatever you can do.",
-                    Some(sandbox) if sandbox.blocks_network() => {
-                        "Commands can write only to the project and a temporary folder, and have \
-                         no network. Pony asks before it runs one outside the sandbox."
+                    None => {
+                        "Commands run without a sandbox. They can do whatever you can do.".into()
                     }
-                    Some(_) => {
-                        "Commands can write only to the project and a temporary folder. They can \
-                         use the network. Pony asks before it runs one outside the sandbox."
+                    Some(sandbox) => {
+                        let network = match (sandbox.blocks_network(), sandbox.hosts()) {
+                            (true, []) => "They have no network.".into(),
+                            (true, hosts) => format!("They can only reach {}.", hosts.join(", ")),
+                            (false, _) => match sandbox.network_problem() {
+                                Some(problem) => format!("They can use the network: {problem}."),
+                                None => "They can use the network.".into(),
+                            },
+                        };
+                        format!(
+                            "Commands can write only to the project and a temporary folder. \
+                             {network} Pony asks before it runs one outside the sandbox."
+                        )
                     }
                 };
-                self.info(message);
+                self.info(&message);
             }
             ("cost", _) => {
                 let totals = thread.totals();

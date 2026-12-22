@@ -83,6 +83,8 @@ struct FileSandbox {
     enabled: Option<bool>,
     network: Option<bool>,
     #[serde(default)]
+    hosts: Vec<String>,
+    #[serde(default)]
     write: Vec<PathBuf>,
     #[serde(default)]
     read: Vec<PathBuf>,
@@ -93,6 +95,8 @@ pub struct SandboxSettings {
     pub enabled: bool,
     /// Whether commands may use the network.
     pub network: bool,
+    /// Hosts that commands may reach although the network is off, where the sandbox can do that.
+    pub hosts: Vec<String>,
     /// More folders that commands may write to.
     pub write: Vec<PathBuf>,
     /// More folders that commands may read, where the sandbox limits that.
@@ -104,6 +108,7 @@ impl Default for SandboxSettings {
         SandboxSettings {
             enabled: true,
             network: false,
+            hosts: Vec::new(),
             write: Vec::new(),
             read: Vec::new(),
         }
@@ -217,6 +222,10 @@ impl Settings {
             let checked = server.check().map_err(invalid);
             checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
         }
+        for host in &file.sandbox.hosts {
+            let checked = pony_tools::check_host(host);
+            checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
+        }
         let allow = rules(&file.permissions.allow)?;
         self.rules.ask.extend(rules(&file.permissions.ask)?);
         self.rules.deny.extend(rules(&file.permissions.deny)?);
@@ -234,6 +243,7 @@ impl Settings {
             let sandbox = &mut self.sandbox;
             sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
             sandbox.network = file.sandbox.network.unwrap_or(sandbox.network);
+            sandbox.hosts.extend(file.sandbox.hosts);
             sandbox.write.extend(file.sandbox.write);
             sandbox.read.extend(file.sandbox.read);
             return Ok(());
@@ -266,10 +276,12 @@ impl Settings {
         let FileSandbox {
             enabled,
             network,
+            hosts,
             write,
             read,
         } = &file.sandbox;
-        if enabled.is_some() || network.is_some() || !write.is_empty() || !read.is_empty() {
+        let lists_are_empty = hosts.is_empty() && write.is_empty() && read.is_empty();
+        if enabled.is_some() || network.is_some() || !lists_are_empty {
             ignored.push("sandbox settings");
         }
         if !ignored.is_empty() {

@@ -119,6 +119,11 @@ fn looks_blocked(output: &str) -> bool {
         "network is unreachable",
         "eai_again",
         "enotfound",
+        // The Windows firewall, and Pony's own proxy.
+        "forbidden by its access permissions",
+        "os error 10013",
+        "connect tunnel failed",
+        "pony's sandbox does not allow",
     ]
     .iter()
     .any(|sign| output.contains(sign))
@@ -165,9 +170,13 @@ impl RunCommand {
             ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
         let limits = sandbox.map_or(String::new(), |sandbox| {
-            let network = match sandbox.blocks_network() {
-                true => " It has no network.",
-                false => "",
+            let network = match (sandbox.blocks_network(), sandbox.hosts()) {
+                (false, _) => String::new(),
+                (true, []) => " It has no network.".into(),
+                (true, hosts) => format!(
+                    " It can only reach these hosts, through the proxy in HTTPS_PROXY: {}.",
+                    hosts.join(", ")
+                ),
             };
             let reading = match sandbox.limits_reading() {
                 true => {

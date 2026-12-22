@@ -43,7 +43,26 @@ jobs:
           sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked
+      - name: Test the Windows sandbox without its setup, and then set it up
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --package pony-cli --test sandbox --locked --no-fail-fast
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo run --quiet --locked -- sandbox --setup --yes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PONY_REQUIRE_NETWORK_BLOCK=1" >> $env:GITHUB_ENV
       - run: cargo test --workspace --locked --no-fail-fast
+      - name: Undo the setup of the Windows sandbox
+        if: runner.os == 'Windows'
+        run: |
+          cargo run --quiet --locked -- sandbox --remove --yes
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          netsh wfp show filters file=filters.xml | Out-Null
+          if (Select-String -Quiet 'Pony sandbox' filters.xml) { throw 'a firewall rule is left' }
+          if (Get-LocalUser | Where-Object Name -like 'pony-*') { throw 'the user is left' }
+          $hidden = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+          if ((Get-Item $hidden -ErrorAction Ignore).Property -like 'pony-*') { throw 'the registry value is left' }
+          if (Test-Path "$env:LOCALAPPDATA\Pony") { throw 'the saved password is left' }
       - run: cargo build --release --locked
         if: github.ref == 'refs/heads/main'
       - uses: actions/upload-artifact@v7

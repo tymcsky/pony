@@ -89,7 +89,11 @@ pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
             Ok(sandbox) if sandbox.blocks_network() => {
                 report.good("sandbox", "limits files and the network");
             }
-            Ok(_) => report.weak("sandbox", "limits files, but not the network"),
+            Ok(sandbox) => {
+                let reason = sandbox.network_problem().unwrap_or("the settings allow it");
+                let text = format!("limits files, but not the network: {reason}");
+                report.weak("sandbox", text);
+            }
             Err(reason) => report.bad("sandbox", reason),
         }
     } else {

@@ -248,15 +248,12 @@ fn processes_do_not_outlive_the_command() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn the_network_is_off() {
     let Some(project) = Project::new() else {
         return;
     };
-    // Windows does not limit the network yet.
-    if cfg!(windows) {
-        return;
-    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let connect = format!("exec 3<>/dev/tcp/127.0.0.1/{port}");
@@ -266,6 +263,87 @@ fn the_network_is_off() {
 
     project.write("home/config.toml", "[sandbox]\nnetwork = true\n");
     project.works(&connect);
+}
+
+/// `None` if `pony sandbox --setup` was not run here.
+#[cfg(windows)]
+fn without_network() -> Option<Project> {
+    let project = Project::new()?;
+    let status = project.pony(&["sandbox"]);
+    let text = String::from_utf8_lossy(&status.stdout).into_owned();
+    if text.contains("They have no network.") {
+        return Some(project);
+    }
+    assert!(
+        std::env::var_os("PONY_REQUIRE_NETWORK_BLOCK").is_none(),
+        "{text}"
+    );
+    eprintln!("skipped: {text}");
+    None
+}
+
+/// Answers each request on a port like the ones of databases and other services.
+#[cfg(windows)]
+fn service() -> u16 {
+    use std::io::{Read, Write};
+    let listener = (21_000..22_000).find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok());
+    let listener = listener.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            let _ = client.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nreached");
+        }
+    });
+    port
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_blocks_the_network_after_the_setup() {
+    let Some(project) = without_network() else {
+        return;
+    };
+    let port = service();
+    let ask = format!("curl.exe --silent --max-time 10 http://127.0.0.1:{port}/");
+    project.fails(&ask);
+    // Processes that a command starts are blocked too.
+    project.fails(&format!("cmd /c {ask}"));
+    // The name service of Windows would carry data out.
+    project
+        .fails("$ErrorActionPreference = 'Stop'; [Net.Dns]::GetHostAddresses('pony.invalid.test')");
+    // Tests of a project can still talk to themselves.
+    assert_eq!(
+        project.works(
+            "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); \
+             $c = [Net.Sockets.TcpClient]::new(); $c.Connect('127.0.0.1', $l.LocalEndpoint.Port); \
+             $c.Connected"
+        ),
+        "True"
+    );
+
+    project.write("home/config.toml", "[sandbox]\nnetwork = true\n");
+    assert_eq!(project.works(&ask), "reached");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_lets_commands_reach_allowed_hosts() {
+    let Some(project) = without_network() else {
+        return;
+    };
+    let port = service();
+    let hosts = format!("[sandbox]\nhosts = ['127.0.0.1:{port}']\n");
+    project.write("home/config.toml", &hosts);
+    let ask = |port: u16| {
+        format!(
+            "curl.exe --silent --fail --max-time 10 --noproxy none --proxy $env:HTTP_PROXY \
+             http://127.0.0.1:{port}/"
+        )
+    };
+    assert_eq!(project.works(&ask(port)), "reached");
+    project.fails(&ask(service()));
 }
 
 /// Compiles a program and commits it, with the tools that the tests themselves are built with.
