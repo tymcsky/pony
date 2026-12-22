@@ -3,6 +3,7 @@ use pony_protocol::{Effort, model::ToolSpec};
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
+use crate::Tuning;
 
 fn events(blocks: &[(Value, Vec<Value>)], stop_reason: &str) -> Vec<(&'static str, Value)> {
     let mut events = vec![(
@@ -80,6 +81,7 @@ async fn send(
         tools: &tools,
         messages,
         max_output: None,
+        tuning: Tuning::default(),
     };
     let (sender, mut receiver) = unbounded_channel();
     let result = Anthropic::new(mock.client()).send(request, &sender).await;
@@ -228,6 +230,7 @@ fn optional_fields_are_only_sent_to_anthropic() {
         tools: &[],
         messages: &[],
         max_output: None,
+        tuning: Tuning::default(),
     };
     assert_eq!(request_body(&request, true)["fallbacks"], "default");
     assert!(request_body(&request, false).get("fallbacks").is_none());

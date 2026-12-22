@@ -13,6 +13,7 @@ use std::{
 
 use pony_mcp::ServerConfig;
 use pony_protocol::Effort;
+use pony_providers::Tuning;
 use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +66,8 @@ struct File {
     mcp: BTreeMap<String, ServerConfig>,
     #[serde(default)]
     hooks: Vec<Hook>,
+    #[serde(default)]
+    models: BTreeMap<String, ModelSettings>,
     search: Option<SearchSettings>,
 }
 
@@ -79,6 +82,43 @@ impl File {
         ];
         let found = found.into_iter().filter(|(is_set, _)| *is_set);
         found.map(|(_, name)| name).collect()
+    }
+}
+
+/// What the user sets for one model.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSettings {
+    /// The name that the server knows, if the table is called something else.
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    /// How long a conversation can be.
+    pub context_tokens: Option<u64>,
+    /// How long one reply can be, with what the model thinks.
+    pub max_output_tokens: Option<u64>,
+    /// After how many tokens the model has to stop thinking. Only llama-server can do this.
+    pub max_thinking_tokens: Option<u64>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<f64>,
+}
+
+impl ModelSettings {
+    /// The settings for a model, by the name of the table or by the `model` in it.
+    pub fn find<'a>(all: &'a BTreeMap<String, Self>, model: &str) -> Option<&'a Self> {
+        let named = || all.values().find(|own| own.model.as_deref() == Some(model));
+        all.get(model).or_else(named)
+    }
+
+    pub fn tuning(&self) -> Tuning {
+        Tuning {
+            temperature: self.temperature,
+            top_p: self.top_p,
+            top_k: self.top_k,
+            min_p: self.min_p,
+            max_thinking_tokens: self.max_thinking_tokens,
+        }
     }
 }
 
@@ -194,6 +234,8 @@ pub struct Settings {
     pub rules: Rules,
     pub mcp: BTreeMap<String, ServerConfig>,
     pub hooks: Vec<Hook>,
+    /// Settings for single models, by name.
+    pub models: BTreeMap<String, ModelSettings>,
     /// This is only read from the user's own file too.
     pub search: SearchSettings,
     /// Things the user should know, such as project settings that were ignored.
@@ -219,6 +261,7 @@ impl Default for Settings {
             rules: Rules::default(),
             mcp: BTreeMap::new(),
             hooks: Vec::new(),
+            models: BTreeMap::new(),
             search: SearchSettings::default(),
             warnings: Vec::new(),
         }
@@ -294,6 +337,7 @@ impl Settings {
             agents.max_running = file.agents.max_running.unwrap_or(agents.max_running);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
+            self.models.extend(file.models);
             let sandbox = &mut self.sandbox;
             sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
             sandbox.network = file.sandbox.network.unwrap_or(sandbox.network);
@@ -306,7 +350,11 @@ impl Settings {
         if !allow.is_empty() {
             ignored.push("allow rules");
         }
-        if file.model.is_some() || file.effort.is_some() || file.context_tokens.is_some() {
+        if file.model.is_some()
+            || file.effort.is_some()
+            || file.context_tokens.is_some()
+            || !file.models.is_empty()
+        {
             ignored.push("model settings");
         }
         if file.shell.is_some() {
@@ -462,6 +510,21 @@ mod tests {
         set_trusted(&home, &root, true).unwrap();
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!((settings.mcp.len(), settings.hooks.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_model_has_its_own_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "[models.local]\neffort = 'low'\ntemperature = 0.6\nmin_p = 0.05\n\
+                    [models.big]\nmodel = 'claude-opus-5-6'\neffort = 'high'";
+        write(dir.path(), "config.toml", text);
+        let settings = Settings::load(dir.path(), &dir.path().join("project")).unwrap();
+        let find = |name| ModelSettings::find(&settings.models, name);
+        let local = find("local").unwrap();
+        assert_eq!(local.effort, Some(Effort::Low));
+        assert_eq!(local.tuning().temperature, Some(0.6));
+        assert_eq!(find("claude-opus-5-6").unwrap().effort, Some(Effort::High));
+        assert_eq!(find("other"), None);
     }
 
     #[test]
