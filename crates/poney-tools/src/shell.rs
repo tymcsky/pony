@@ -73,7 +73,7 @@ impl Shell {
                 command.arg(format!(
                     "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
                      $ProgressPreference = 'SilentlyContinue'\n\
-                     if ($PSStyle) {{ $PSStyle.OutputRendering = 'PlainText' }}\n{script}\n\
+                     {script}\n\
                      if ($?) {{ exit 0 }}\n\
                      if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
                      exit 1"
@@ -84,6 +84,23 @@ impl Shell {
         command.env("NO_COLOR", "1");
         command
     }
+}
+
+/// Removes the terminal's colour codes, which some programs write even when asked not to.
+fn without_colors(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let code = part.find(|c: char| !c.is_ascii_digit() && c != ';');
+        match code {
+            Some(end) if part[end..].starts_with('m') => plain.push_str(&part[end + 1..]),
+            _ => {
+                plain.push_str("\u{1b}[");
+                plain.push_str(part);
+            }
+        }
+    }
+    plain
 }
 
 fn find(program: &str) -> Option<PathBuf> {
@@ -210,7 +227,10 @@ impl Action for Run {
             Ok(end) => end,
             Err(error) => return ToolOutput::error(format!("Cannot run the command: {error}")),
         };
-        let mut text = clip(&String::from_utf8_lossy(&kept), MAX_OUTPUT_BYTES);
+        let mut text = clip(
+            &without_colors(&String::from_utf8_lossy(&kept)),
+            MAX_OUTPUT_BYTES,
+        );
         if dropped > 0 {
             text.push_str(&format!("\n[{dropped} more bytes were dropped]"));
         }
@@ -260,6 +280,12 @@ mod tests {
         let failed = run("exit 3").await;
         assert!(failed.is_error);
         assert!(failed.text.ends_with("[exit code 3]"));
+    }
+
+    #[test]
+    fn colors_are_removed() {
+        assert_eq!(without_colors("\u{1b}[31;1mred\u{1b}[0m"), "red");
+        assert_eq!(without_colors("a\u{1b}[2Jb\u{1b}["), "a\u{1b}[2Jb\u{1b}[");
     }
 
     #[tokio::test]
