@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { Approval, Decision } from "../api";
+import { splitFiles } from "../diff";
 import { splitQuestion } from "../session";
 import { answer, send } from "../store";
 import { Diff } from "./Diff";
@@ -106,23 +107,27 @@ export function ApprovalCard({ session, approval, more }: { session: string; app
   return (
     <div className="approval" ref={card} role="group" aria-label="Pony asks for permission">
       <header>
-        <strong>{QUESTIONS[approval.tool] ?? `${approval.title}?`}</strong>
+        <strong>{QUESTIONS[approval.tool] ?? approval.title.replace(/[.?]?$/, "?")}</strong>
         {approval.agent && <span>asked by {approval.agent}</span>}
         {more > 0 && <span className="more">{more === 1 ? "1 more question" : `${more} more questions`}</span>}
       </header>
       {!plan && <p className="reason">{sentence(approval.reason)}</p>}
-      <div className="detail">
-        {plan ? (
-          <Markdown text={approval.detail} />
-        ) : diff ? (
-          <>
-            <div className="detail-title">{approval.title}</div>
-            <Diff patch={approval.detail} path={approval.title.split(" ").at(-1) ?? ""} />
-          </>
-        ) : (
-          <pre>{approval.detail}</pre>
-        )}
-      </div>
+      {(approval.tool in QUESTIONS || approval.detail !== approval.title) && (
+        <div className="detail">
+          {plan ? (
+            <Markdown text={approval.detail} />
+          ) : diff ? (
+            splitFiles(approval.detail, approval.title.split(" ").at(-1) ?? "").map((file, index, all) => (
+              <Fragment key={index}>
+                <div className="detail-title">{all.length > 1 ? file.path : approval.title}</div>
+                <Diff patch={file.patch} path={file.path} />
+              </Fragment>
+            ))
+          ) : (
+            <pre>{approval.detail}</pre>
+          )}
+        </div>
+      )}
       {declining ? (
         <form
           onSubmit={(event) => {

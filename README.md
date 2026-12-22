@@ -411,8 +411,8 @@ cargo clippy --all-targets
 | `pony-mcp` | tools from MCP servers |
 | `pony-sandbox` | limits for commands, one method per system |
 | `pony-engine` | the agent loop, permissions and settings |
-| `pony-workspace` | changes, files, terminals and dev servers, for the desktop app |
 | `pony-daemon` | how the background process and its clients talk to each other |
+| `pony-workspace` | changes, files, terminals and dev servers, for the desktop app |
 | `pony-app` | what the desktop app does behind its window |
 | `pony-cli` | the `pony` program |
 

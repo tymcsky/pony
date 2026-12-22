@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { commentsMessage, countLines, parseDiff } from "./diff";
+import { commentsMessage, countLines, parseDiff, splitFiles } from "./diff";
 
 test("lines get the numbers of both files", () => {
   const [first, second] = parseDiff(
@@ -27,4 +27,28 @@ test("changed lines are counted", () => {
 test("code in a comment cannot end its fence", () => {
   const comment = { id: "1", path: "a.md", line: 3, removed: false, code: "```js", text: "Why?" };
   expect(commentsMessage([comment])).toContain("a.md, line 3:\n````\n```js\n````\nWhy?");
+});
+
+test("a diff over several files is taken apart", () => {
+  const patch = [
+    "diff --git a/a.sql b/a.sql",
+    "index 1..2 100644",
+    "--- a/a.sql",
+    "+++ b/a.sql",
+    "@@ -1,2 +1 @@",
+    "--- a comment",
+    " x",
+    "diff --git a/old.ts b/old.ts",
+    "--- a/old.ts",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-gone",
+    "\\ No newline at end of file",
+    "",
+  ].join("\n");
+  expect(splitFiles(patch, "")).toEqual([
+    { path: "a.sql", patch: "@@ -1,2 +1 @@\n--- a comment\n x\n" },
+    { path: "old.ts", patch: "@@ -1 +0,0 @@\n-gone\n\\ No newline at end of file\n" },
+  ]);
+  expect(splitFiles("@@ -1 +1 @@\n-a\n+b\n", "x.ts")).toEqual([{ path: "x.ts", patch: "@@ -1 +1 @@\n-a\n+b\n" }]);
 });

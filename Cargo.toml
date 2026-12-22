@@ -42,8 +42,8 @@ htmd = "0.8"
 http = "1"
 ignore = "0.4"
 keyring = "4"
-portable-pty = "0.9"
 nix = { version = "0.32", features = ["signal", "user"] }
+portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls", "system-proxy"] }

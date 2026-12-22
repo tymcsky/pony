@@ -51,6 +51,40 @@ export function parseDiff(patch: string): Hunk[] {
   return hunks;
 }
 
+/** Takes a diff over several files apart. Without the names of files, `path` is the only one. */
+export function splitFiles(patch: string, path: string): { path: string; patch: string }[] {
+  const files: { path: string; patch: string }[] = [];
+  let oldLeft = 0;
+  let newLeft = 0;
+  let before = "";
+  const name = (line: string) => line.slice(4).replace(/\t.*$/, "").replace(/^"(.*)"$/, "$1").replace(/^[ab]\//, "");
+  for (const line of patch.replace(/\n$/, "").split("\n")) {
+    // A line inside a hunk can look like the header of a file.
+    const inside = oldLeft > 0 || newLeft > 0;
+    if (inside) {
+      if (!line.startsWith("+") && !line.startsWith("\\")) oldLeft--;
+      if (!line.startsWith("-") && !line.startsWith("\\")) newLeft--;
+    } else if (line.startsWith("--- ")) {
+      before = name(line);
+      continue;
+    } else if (line.startsWith("+++ ")) {
+      const after = name(line);
+      files.push({ path: after === "/dev/null" ? before : after, patch: "" });
+      continue;
+    } else {
+      const start = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (!start && !line.startsWith("\\")) continue;
+      if (start) {
+        oldLeft = Number(start[1] ?? 1);
+        newLeft = Number(start[2] ?? 1);
+      }
+    }
+    if (files.length === 0) files.push({ path, patch: "" });
+    files.at(-1)!.patch += `${line}\n`;
+  }
+  return files;
+}
+
 export function countLines(patch: string): { added: number; removed: number } {
   const lines = parseDiff(patch).flatMap((hunk) => hunk.lines);
   const count = (kind: string) => lines.filter((line) => line.kind === kind).length;
