@@ -225,7 +225,7 @@ pub fn launch(identity: &OsStr, args: impl Iterator<Item = OsString>) -> io::Res
             wide(&account.name).as_ptr(),
             wide(".").as_ptr(),
             wide(&account.password).as_ptr(),
-            u32::from(env::var_os("PONY_PROBE_PROFILE").is_some()),
+            0,
             wide(&program).as_ptr(),
             line.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,

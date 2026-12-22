@@ -270,23 +270,30 @@ impl System {
         command.arg(HELPER);
         if self.account.is_ok() {
             command.arg("--as-user");
-            allow_git(&mut command);
-        }
-        if let Some(proxy) = &self.proxy {
-            command.envs(proxy.variables());
+            // Git refuses to work in a folder that belongs to another user.
+            let mut settings = vec![("safe.directory", "*")];
+            if let Some(proxy) = &self.proxy {
+                command.envs(proxy.variables());
+                // Windows' own TLS does not work with a restricted token.
+                settings.push(("http.sslBackend", "openssl"));
+            }
+            set_git(&mut command, &settings);
         }
         command.arg(&self.identity);
         command
     }
 }
 
-/// Git refuses to work in a folder that belongs to another user, unless its settings allow that.
-fn allow_git(command: &mut Command) {
+/// Adds settings for Git to the ones that the environment may already have.
+fn set_git(command: &mut Command, settings: &[(&str, &str)]) {
     let count = env::var("GIT_CONFIG_COUNT").ok();
-    let count: u32 = count.and_then(|count| count.parse().ok()).unwrap_or(0);
-    command.env(format!("GIT_CONFIG_KEY_{count}"), "safe.directory");
-    command.env(format!("GIT_CONFIG_VALUE_{count}"), "*");
-    command.env("GIT_CONFIG_COUNT", (count + 1).to_string());
+    let mut count: u32 = count.and_then(|count| count.parse().ok()).unwrap_or(0);
+    for (key, value) in settings {
+        command.env(format!("GIT_CONFIG_KEY_{count}"), key);
+        command.env(format!("GIT_CONFIG_VALUE_{count}"), value);
+        count += 1;
+    }
+    command.env("GIT_CONFIG_COUNT", count.to_string());
 }
 
 /// The sandbox user, if it is set up and really has no network.
@@ -723,9 +730,6 @@ fn token(identity: &str) -> io::Result<Token> {
     }
     allowed.extend(COMMON.map(String::from));
     allowed.push(reader());
-    if env::var_os("PONY_PROBE_USER").is_some() {
-        allowed.push(user.clone());
-    }
     let mut descriptor = null_mut();
     // SAFETY: the text ends with a zero, and `Local` frees the result.
     check(unsafe {

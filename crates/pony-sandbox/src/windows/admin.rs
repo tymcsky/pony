@@ -84,6 +84,8 @@ pub fn describe(remove: bool) -> io::Result<String> {
              HKLM\\{HIDDEN}\n  \
              3. It adds {count} firewall rules named \"Pony sandbox\". They apply only to {name}: it\n     \
              cannot reach the network or be reached from it. Your own programs are not affected.\n\n\
+             One gap stays: Windows still looks up names for commands, so a command could hide a \
+             little\ndata in the name of a site.\n\n\
              Without administrator rights, it also saves the password, encrypted for your Windows \
              user, in\n%LOCALAPPDATA%\\Pony\\sandbox. When you use Pony in a project, {name} gets \
              access to that project\nand to installed development tools such as .cargo.\n\n\

@@ -161,7 +161,7 @@ command in it. If there is no sandbox, Pony says so when it starts.
 [sandbox]
 enabled = true
 network = false          # true lets commands use the network
-hosts = ["crates.io"]    # hosts that commands may still reach, for Windows
+hosts = ["github.com"]   # hosts that commands may still reach, for Windows
 write = ["~/.cargo"]     # more folders that commands may change
 read = ["~/tools"]       # more folders that commands may read, for Windows
 ```
@@ -188,11 +188,15 @@ administrator, which has to be the user who runs Pony. It is needed once.
 
 `pony sandbox --remove` undoes all of it.
 
-`hosts` lets commands reach some sites anyway, through a proxy that Pony runs. `*.crates.io` stands
-for all names below `crates.io`, but not for `crates.io` itself. Only programs that follow the
-`HTTPS_PROXY` variable can use it, such as Git, Cargo, npm, pip and curl. A command can also send
-data to an allowed site, so do not list sites where anyone can upload something, unless you accept
-that.
+**One gap stays.** Windows looks up names in a service that everyone shares, and rules cannot tell
+for whom it asks. A command could hide a little data in the name of a site and have Windows look it
+up. Web requests, other connections, ping and file shares are blocked.
+
+`hosts` lets commands reach some sites anyway, through a proxy that Pony runs. `*.github.com` stands
+for all names below `github.com`, but not for `github.com` itself. Git, Node.js, npm and Python can
+use it. Cargo, curl and PowerShell cannot open secure connections in the sandbox, because Windows
+does not offer its own encryption there, so `cargo fetch` still has to run outside it. A command can
+also send data to an allowed site, so think twice about sites where anyone can upload something.
 
 ## Local models
 

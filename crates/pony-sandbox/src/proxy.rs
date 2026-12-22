@@ -84,8 +84,6 @@ impl Proxy {
             ("NO_PROXY", "localhost,127.0.0.1,::1".into()),
             // Node.js looks at the variables only if this is set.
             ("NODE_USE_ENV_PROXY", "1".into()),
-            // Windows would ask the certificate's issuer directly, which is blocked.
-            ("CARGO_HTTP_CHECK_REVOKE", "false".into()),
         ]
     }
 }

@@ -174,7 +174,8 @@ impl RunCommand {
                 (false, _) => String::new(),
                 (true, []) => " It has no network.".into(),
                 (true, hosts) => format!(
-                    " It can only reach these hosts, through the proxy in HTTPS_PROXY: {}.",
+                    " It can only reach these hosts, through the proxy in HTTPS_PROXY: {}. Git, \
+                     Node.js and Python can use it, but Cargo, curl and Invoke-WebRequest cannot.",
                     hosts.join(", ")
                 ),
             };
