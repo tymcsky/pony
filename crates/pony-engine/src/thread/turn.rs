@@ -13,7 +13,9 @@ use pony_protocol::{
     model::{Block, Message, Role, ToolSpec},
     new_id,
 };
-use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd, model_info};
+use pony_providers::{
+    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, cost_usd, model_info,
+};
 use pony_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
@@ -28,6 +30,7 @@ use crate::{
     instructions,
     permissions::Verdict,
     prompt,
+    settings::ModelSettings,
 };
 
 /// How often a reply that broke off is requested again.
@@ -51,6 +54,12 @@ const MAX_TRANSCRIPT_BYTES: usize = 300_000;
 /// Models with less room than this get less at once, in results and for their own replies.
 const SMALL_CONTEXT: u64 = 100_000;
 const MIN_RESULT_BYTES: usize = 4_000;
+/// How many of the last steps keep their results when old ones are dropped.
+const KEPT_STEPS: usize = 4;
+/// An old result that is shorter than this stays.
+const SHORT_OLD_BYTES: usize = 400;
+const DROPPED: &str = "[This old result was dropped to make room. Make the call again only if you \
+                       need it again.]";
 
 pub struct Worker {
     pub session_id: String,
@@ -210,7 +219,10 @@ impl Worker {
             tokio::join!(provider.context_size(&model), provider.parallel_requests());
         self.config.lane.set_limit(parallel);
         // The setting is only for models of unknown size, so it does not follow a change of model.
-        *self.shared.limit.lock().unwrap() = known.or(self.config.context_tokens);
+        let own = ModelSettings::find(&self.config.models, &model);
+        let own = own.and_then(|settings| settings.context_tokens);
+        let limit = own.or(known).or(self.config.context_tokens);
+        *self.shared.limit.lock().unwrap() = limit;
         self.sized_for = model;
     }
 
@@ -234,6 +246,30 @@ impl Worker {
         }
         let room = (limit / 5).max(SUMMARY_ROOM.min(limit / 4));
         self.expected(results) > limit - room
+    }
+
+    /// Makes room without a summary, which would cost time and details: what the model said and
+    /// thought about old results stays, and only the results go. Returns whether that is enough.
+    /// The session file keeps everything.
+    fn drop_old_results(&mut self, results: &[Block]) -> bool {
+        let Some(limit) = *self.shared.limit.lock().unwrap() else {
+            return false;
+        };
+        // The text of a result has at least one token for four bytes, more or less.
+        let tokens = old_results(&mut self.messages, false) as u64 / 4;
+        // Dropping a little would only bring this back a step later, and the server has to read
+        // the conversation again each time.
+        let before = self.used;
+        self.used = before.saturating_sub(tokens).max(1);
+        if tokens < limit / 5 || self.is_nearly_full(results) {
+            self.used = before;
+            return false;
+        }
+        old_results(&mut self.messages, true);
+        self.steer.forget_results();
+        let message = "Dropped old results to make room".to_owned();
+        self.shared.hub.emit(Event::Activity { message });
+        true
     }
 
     /// Replaces the conversation with a summary. The model writes it from the conversation itself,
@@ -408,7 +444,7 @@ impl Worker {
             if self.shared.model.lock().unwrap().0 != self.sized_for {
                 self.find_limit().await;
             }
-            if self.is_nearly_full(&results) {
+            if self.is_nearly_full(&results) && !self.drop_old_results(&results) {
                 // The model may have read so much at once that not even a summary has room. The same
                 // happens after a change to a smaller model.
                 let limit = *self.shared.limit.lock().unwrap();
@@ -714,6 +750,7 @@ impl Worker {
                 tools,
                 messages,
                 max_output: self.max_output(&model, purpose),
+                tuning: self.tuning(&model),
             };
             let is_main = self.config.parent.is_none();
             let on_wait = || {
@@ -784,9 +821,28 @@ impl Worker {
 
     /// Keeps a small local model from thinking until its whole context is full.
     fn max_output(&self, model: &str, purpose: Purpose) -> Option<u64> {
+        let own = ModelSettings::find(&self.config.models, model);
+        if let Some(max) = own.and_then(|settings| settings.max_output_tokens) {
+            return Some(max);
+        }
         let limit = (*self.shared.limit.lock().unwrap())?;
         let is_small = model_info(model).is_none() && limit <= SMALL_CONTEXT;
         (is_small && purpose == Purpose::Turn).then_some((limit / 4).max(1_024))
+    }
+
+    /// The user's settings for the model. If the server can do it, a small model also has to stop
+    /// thinking at some point, and then it acts.
+    fn tuning(&self, model: &str) -> Tuning {
+        let own = ModelSettings::find(&self.config.models, model);
+        let mut tuning = own.map(ModelSettings::tuning).unwrap_or_default();
+        if let Some(limit) = *self.shared.limit.lock().unwrap()
+            && limit <= SMALL_CONTEXT
+            && self.config.provider.limits_thinking()
+        {
+            let max = (limit / 12).max(512);
+            tuning.max_thinking_tokens.get_or_insert(max);
+        }
+        tuning
     }
 
     fn record_usage(&self, reply: &ModelReply) {
@@ -1183,6 +1239,32 @@ impl Streamed {
             shared.hub.emit(Event::ItemCompleted { item });
         }
     }
+}
+
+/// How many bytes the results before the last few steps have, apart from short ones. With `drop`,
+/// they are also replaced with a note.
+fn old_results(messages: &mut [Message], drop: bool) -> usize {
+    let has_results = |message: &Message| {
+        let mut blocks = message.content.iter();
+        blocks.any(|block| matches!(block, Block::ToolResult { .. }))
+    };
+    let steps = messages.iter().filter(|message| has_results(message));
+    let old = steps.count().saturating_sub(KEPT_STEPS);
+    let mut bytes = 0;
+    for message in messages.iter_mut().filter(|m| has_results(m)).take(old) {
+        for block in &mut message.content {
+            if let Block::ToolResult { text, image, .. } = block
+                && text.len() > SHORT_OLD_BYTES
+            {
+                bytes += text.len() - DROPPED.len();
+                if drop {
+                    *text = DROPPED.into();
+                    *image = None;
+                }
+            }
+        }
+    }
+    bytes
 }
 
 /// The conversation as text. Each tool result gets at most `result_bytes`.

@@ -41,7 +41,9 @@ Run `pony` in a project folder and write what you want.
 `/tasks` lists the commands that run in the background, such as a development server, and
 `/tasks stop 1` ends one. They end when you leave Pony.
 
-`/help` lists the commands, such as `/model`, `/effort`, `/image` and `/commit`.
+`/help` lists the commands, such as `/model`, `/effort`, `/image` and
+`/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
+there without changing anything.
 `pony --continue` goes on with the latest session of the folder, and `pony --resume` lets you
 choose one.
 
@@ -134,8 +136,9 @@ folder at any time, and `checkpoints = false` in the settings turns them off.
 
 ## Long sessions
 
-When a conversation nearly fills what the model can take, Pony replaces it with a summary that the
-model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
+When a conversation nearly fills what the model can take, Pony first drops old results of tools, such
+as files that the model read long ago. If that is not enough, it replaces the conversation with a
+summary that the model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
 files of an older turn, but not its messages.
 
 How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
@@ -150,6 +153,26 @@ context_tokens = 32768
 A model with little room gets long files and results in smaller parts, and at up to 100K tokens one
 reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,
 Pony tells it so, and ends the turn after eight repetitions in a row.
+
+## Settings for a model
+
+A table for each model sets how it works. The table has the model's name, or any other name with
+`model` in it:
+
+```toml
+[models.local]
+effort = "low"
+context_tokens = 49152
+max_output_tokens = 12288
+max_thinking_tokens = 4096   # with llama-server, which then ends the thoughts of the model
+temperature = 0.6
+top_p = 0.95
+top_k = 40
+min_p = 0.05                 # llama-server only
+```
+
+What is not set is left to the server. A model with up to 100K tokens on llama-server may think for a
+twelfth of its room, unless you set something else. Then it has to act.
 
 ## Permissions
 

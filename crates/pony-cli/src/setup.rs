@@ -13,7 +13,7 @@ use pony_engine::{
     Agents, Approvals, Checkpoints, Gate, Lane, Memory, Remember, Settings, Skills, Thread,
     ThreadConfig, UseSkill,
     hooks::Hooks,
-    settings::{self, Api, SandboxSettings, SearchSettings},
+    settings::{self, Api, ModelSettings, SandboxSettings, SearchSettings},
 };
 use pony_mcp::{Secrets, ServerConfig, Servers};
 use pony_protocol::{Command, Effort, now_ms};
@@ -210,6 +210,7 @@ impl Session {
                 .with_sandbox(self.sandbox.clone()),
             approvals,
             context_tokens: self.settings.context_tokens,
+            models: self.settings.models.clone(),
             max_requests: self.options.max_turns,
             max_cost_usd: self.settings.max_cost_usd,
             agents: agents
@@ -245,7 +246,9 @@ impl Session {
                      settings, or use --model"
                 ),
             };
-            let effort = effort.or(self.settings.effort).unwrap_or_default();
+            let own = ModelSettings::find(&self.settings.models, &model).and_then(|own| own.effort);
+            let effort = effort.or(own).or(self.settings.effort);
+            let effort = effort.unwrap_or_default();
             return self.start_new(approvals, model, effort);
         };
         // A session goes on with the model it last used, unless the user names another one.
