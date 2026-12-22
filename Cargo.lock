@@ -2061,7 +2061,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-cli"
+name = "pony-cli"
 version = "0.1.0"
 dependencies = [
  "anthropic",
@@ -2071,13 +2071,13 @@ dependencies = [
  "dirs",
  "futures-util",
  "keyring",
- "poney-engine",
- "poney-mcp",
- "poney-protocol",
- "poney-providers",
- "poney-sandbox",
- "poney-store",
- "poney-tools",
+ "pony-engine",
+ "pony-mcp",
+ "pony-protocol",
+ "pony-providers",
+ "pony-sandbox",
+ "pony-store",
+ "pony-tools",
  "pulldown-cmark",
  "rpassword",
  "serde_json",
@@ -2089,17 +2089,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-engine"
+name = "pony-engine"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
  "globset",
- "poney-mcp",
- "poney-protocol",
- "poney-providers",
- "poney-store",
- "poney-tools",
+ "pony-mcp",
+ "pony-protocol",
+ "pony-providers",
+ "pony-store",
+ "pony-tools",
  "serde",
  "serde_json",
  "tempfile",
@@ -2112,14 +2112,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-mcp"
+name = "pony-mcp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
  "http",
- "poney-protocol",
- "poney-tools",
+ "pony-protocol",
+ "pony-tools",
  "reqwest",
  "rmcp",
  "serde",
@@ -2131,7 +2131,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-protocol"
+name = "pony-protocol"
 version = "0.1.0"
 dependencies = [
  "schemars",
@@ -2141,12 +2141,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-providers"
+name = "pony-providers"
 version = "0.1.0"
 dependencies = [
  "anthropic",
  "async-trait",
- "poney-protocol",
+ "pony-protocol",
  "reqwest",
  "serde_json",
  "thiserror 2.0.21",
@@ -2154,7 +2154,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-sandbox"
+name = "pony-sandbox"
 version = "0.1.0"
 dependencies = [
  "tempfile",
@@ -2162,10 +2162,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-store"
+name = "pony-store"
 version = "0.1.0"
 dependencies = [
- "poney-protocol",
+ "pony-protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -2173,7 +2173,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poney-tools"
+name = "pony-tools"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -2184,8 +2184,8 @@ dependencies = [
  "htmd",
  "ignore",
  "nix",
- "poney-protocol",
- "poney-sandbox",
+ "pony-protocol",
+ "pony-sandbox",
  "reqwest",
  "serde",
  "serde_json",

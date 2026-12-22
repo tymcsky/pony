@@ -1,0 +1,271 @@
+//! The tools the agent works with.
+//!
+//! A call has two steps. [`Tool::prepare`] checks the input and says what the call would do, without
+//! doing it. The engine then asks its permission gate, and only an allowed call reaches
+//! [`Prepared::run`].
+
+mod background;
+mod edit;
+pub mod paths;
+mod plan;
+mod process;
+mod read;
+mod script;
+mod search;
+mod shell;
+mod tasks;
+mod web;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use pony_protocol::model::{ImageData, ToolSpec};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio_util::sync::CancellationToken;
+
+pub use background::{Background, JobSummary};
+pub use pony_sandbox::Sandbox;
+pub use read::load_image;
+pub use script::{Finished, run_script};
+pub use shell::{RunCommand, Shell, ShellKind};
+
+/// What the tools of one session share.
+pub struct ToolContext {
+    /// The project folder, with symbolic links resolved.
+    pub root: PathBuf,
+    pub shell: Shell,
+    /// Environment variables that commands must not see, such as API keys.
+    pub hidden_env: Vec<String>,
+    /// `None` if commands run without limits.
+    pub sandbox: Option<Arc<Sandbox>>,
+    pub background: Arc<Background>,
+    /// The content of each file when the model last saw it.
+    seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
+}
+
+impl ToolContext {
+    pub fn new(root: PathBuf, shell: Shell, hidden_env: Vec<String>) -> Self {
+        ToolContext {
+            root,
+            shell,
+            hidden_env,
+            sandbox: None,
+            background: Arc::default(),
+            seen: Mutex::default(),
+        }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
+        self.sandbox = sandbox;
+        self
+    }
+
+    fn mark_seen(&self, path: &Path, bytes: Vec<u8>) {
+        self.seen.lock().unwrap().insert(path.into(), bytes);
+    }
+
+    fn was_seen(&self, path: &Path, bytes: &[u8]) -> Option<bool> {
+        self.seen
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|seen| seen == bytes)
+    }
+}
+
+/// What a call touches. The permission gate decides on this alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Reads a file or folder. The path is absolute and has its links resolved.
+    Read(PathBuf),
+    /// Creates or changes a file.
+    Write(PathBuf),
+    /// Runs a command. In the sandbox, or without one, as the context says.
+    Shell(String),
+    /// Runs a command outside the sandbox, where it can do anything the user can.
+    Unsandboxed(String),
+    /// Loads something from this site.
+    Fetch(String),
+    /// Calls a tool of an MCP server.
+    Mcp { server: String, tool: String },
+    /// Changes the notes for later sessions.
+    Remember,
+    /// Touches nothing that needs a permission.
+    Nothing,
+    /// Asks the user to agree to a plan, which ends plan mode.
+    Plan(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ToolOutput {
+    pub text: String,
+    pub image: Option<ImageData>,
+    pub is_error: bool,
+}
+
+impl ToolOutput {
+    pub fn ok(text: impl Into<String>) -> Self {
+        ToolOutput {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        ToolOutput {
+            text: text.into(),
+            image: None,
+            is_error: true,
+        }
+    }
+}
+
+/// What a running call can use to report and to notice that it should stop.
+#[derive(Clone)]
+pub struct Running {
+    pub cancel: CancellationToken,
+    pub output: UnboundedSender<String>,
+}
+
+#[async_trait]
+pub trait Action: Send + Sync {
+    async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput;
+}
+
+/// A checked call that has not run yet.
+pub struct Prepared {
+    pub access: Access,
+    /// One line for the user.
+    pub title: String,
+    /// The change to a file, as a unified diff.
+    pub diff: Option<String>,
+    action: Box<dyn Action>,
+}
+
+impl Prepared {
+    /// A call without a diff.
+    pub fn new(access: Access, title: String, action: impl Action + 'static) -> Self {
+        Prepared {
+            access,
+            title,
+            diff: None,
+            action: Box::new(action),
+        }
+    }
+
+    pub async fn run(self, context: &ToolContext, running: Running) -> ToolOutput {
+        self.action.run(context, running).await
+    }
+}
+
+pub trait Tool: Send + Sync {
+    fn spec(&self) -> ToolSpec;
+
+    /// Whether calls can run at the same time as other calls.
+    fn is_read_only(&self) -> bool {
+        false
+    }
+
+    /// Checks a call. The error is a message for the model.
+    fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String>;
+}
+
+pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
+    vec![
+        Arc::new(read::ReadFile),
+        Arc::new(search::Glob),
+        Arc::new(search::Grep),
+        Arc::new(edit::EditFile),
+        Arc::new(edit::WriteFile),
+        Arc::new(shell::RunCommand::new(shell, sandbox)),
+        Arc::new(background::ReadBackground),
+        Arc::new(background::StopBackground),
+        Arc::new(web::WebFetch),
+        Arc::new(tasks::UpdateTasks),
+        Arc::new(plan::PresentPlan),
+    ]
+}
+
+/// Reads the input of a call. The error is a message for the model.
+pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+    if input.get("INVALID_JSON").is_some() {
+        return Err(format!("The input was not valid JSON. Received: {input}"));
+    }
+    serde_json::from_value(input).map_err(|error| format!("Invalid input: {error}"))
+}
+
+/// Shortens text that is too long, keeping its start and its end.
+pub fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.into();
+    }
+    let mut head = max / 3;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - (max - max / 3);
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    let left_out = tail - head;
+    format!(
+        "{}\n\n[{left_out} bytes left out]\n\n{}",
+        &text[..head],
+        &text[tail..]
+    )
+}
+
+#[cfg(test)]
+mod testing {
+    use super::*;
+
+    pub struct Project {
+        pub dir: tempfile::TempDir,
+        pub context: ToolContext,
+    }
+
+    impl Project {
+        pub fn new(files: &[(&str, &str)]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for (path, text) in files {
+                let path = dir.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let root = paths::canonical(dir.path()).unwrap();
+            let context = ToolContext::new(root, Shell::detect(), vec!["POISON".into()]);
+            Project { dir, context }
+        }
+
+        pub fn text(&self, path: &str) -> String {
+            std::fs::read_to_string(self.dir.path().join(path)).unwrap()
+        }
+
+        pub async fn call(&self, tool: &dyn Tool, input: Value) -> ToolOutput {
+            let (output, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let running = Running {
+                cancel: CancellationToken::new(),
+                output,
+            };
+            match tool.prepare(input, &self.context) {
+                Ok(prepared) => prepared.run(&self.context, running).await,
+                Err(message) => ToolOutput::error(message),
+            }
+        }
+    }
+
+    #[test]
+    fn clipping_keeps_both_ends() {
+        let text = format!("start{}end", "é".repeat(1000));
+        let clipped = clip(&text, 100);
+        assert!(clipped.starts_with("start") && clipped.ends_with("end"));
+        assert!(clipped.len() < 150);
+        assert_eq!(clip("short", 100), "short");
+    }
+}
