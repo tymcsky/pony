@@ -1,0 +1,179 @@
+//! Edits whose old text is not quite what the file has. Small models often get the indentation
+//! wrong or copy the line numbers. If it is clear what they mean, the edit is made anyway, and
+//! otherwise they see the place that comes closest.
+
+use super::numbered;
+
+/// An old text with fewer letters than this could match by accident.
+const MIN_LETTERS: usize = 8;
+
+/// Replaces `old`, which does not occur in `text` exactly. The error is a message for the model.
+pub fn replace(text: &str, old: &str, new: &str) -> Result<String, String> {
+    if let Some(plain) = without_numbers(old) {
+        let new = without_numbers(new).unwrap_or_else(|| new.into());
+        return match text.matches(&plain).count() {
+            1 => Ok(text.replacen(&plain, &new, 1)),
+            _ => by_line(text, &plain, &new),
+        };
+    }
+    by_line(text, old, new)
+}
+
+/// Takes away the numbers that read_file puts in front of each line.
+fn without_numbers(text: &str) -> Option<String> {
+    let mut plain = String::new();
+    for line in text.split_inclusive('\n') {
+        let (number, rest) = line.split_once('\t')?;
+        number.trim().parse::<usize>().ok()?;
+        plain.push_str(rest);
+    }
+    (!plain.trim().is_empty()).then_some(plain)
+}
+
+/// Compares whole lines without the spaces around them.
+fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let wanted: Vec<&str> = old.split_inclusive('\n').collect();
+    let same = |start: usize| {
+        let pairs = lines[start..].iter().zip(&wanted);
+        let same = pairs.filter(|(line, old)| line.trim() == old.trim());
+        same.count()
+    };
+    let letters = old.chars().filter(|c| c.is_alphanumeric()).count();
+    let mut starts = (0..lines.len()).filter(|start| same(*start) == wanted.len());
+    if let (Some(start), None) = (starts.next(), starts.next())
+        && letters >= MIN_LETTERS
+        && let found = &lines[start..start + wanted.len()]
+        && let Some(new) = indented(found, &wanted, new)
+    {
+        let before = lines[..start].concat();
+        let mut after = lines[start + wanted.len()..].concat();
+        if !old.ends_with('\n') {
+            let last = found.last().map_or("", |line| line);
+            after.insert_str(0, &last[last.trim_end_matches(['\r', '\n']).len()..]);
+        }
+        return Ok(format!("{before}{new}{after}"));
+    }
+
+    // Lines such as `}` are everywhere and say nothing about the place.
+    let score = |start: usize| {
+        let pairs = lines[start..].iter().zip(&wanted);
+        let same = pairs.filter(|(line, old)| line.trim() == old.trim() && old.trim().len() > 3);
+        same.count()
+    };
+    let mut best = (0, 0);
+    for start in 0..lines.len() {
+        let score = score(start);
+        if score > best.0 {
+            best = (score, start);
+        }
+    }
+    let advice = "old_text was not found";
+    if best.0 == 0 {
+        return Err(format!(
+            "{advice}. Find the place with grep, or read the file again, and copy the text exactly."
+        ));
+    }
+    let shown: Vec<&str> = text.lines().collect();
+    let end = (best.1 + wanted.len()).min(shown.len());
+    Err(format!(
+        "{advice}. This part of the file comes closest. Copy the text from here, without the line \
+         numbers:\n{}",
+        numbered(&shown, best.1, end)
+    ))
+}
+
+/// Gives the new text the indentation of the file, if the old text was off by the same amount in
+/// every line.
+fn indented(found: &[&str], old: &[&str], new: &str) -> Option<String> {
+    let mut shift = None;
+    for (line, old) in found.iter().zip(old) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (has, wants) = (indentation(line), indentation(old));
+        let one = match (has.strip_suffix(wants), wants.strip_suffix(has)) {
+            (Some(more), _) => (more, ""),
+            (_, Some(less)) => ("", less),
+            _ => return None,
+        };
+        if *shift.get_or_insert(one) != one {
+            return None;
+        }
+    }
+    let (more, less) = shift?;
+    let mut text = String::new();
+    for line in new.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            text.push_str(line);
+        } else {
+            text.push_str(more);
+            text.push_str(line.strip_prefix(less)?);
+        }
+    }
+    Some(text)
+}
+
+fn indentation(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = "fn main() {\n    if ready {\n        start();\n    }\n}\n\nfn start() {\n    println!(\"started\");\n}\n";
+
+    #[test]
+    fn a_different_indentation_is_corrected() {
+        let new = replace(
+            FILE,
+            "if ready {\n    start();\n}",
+            "if ready {\n    prepare();\n\n    start();\n}",
+        );
+        let expected = "    if ready {\n        prepare();\n\n        start();\n    }\n}\n\nfn";
+        assert!(new.unwrap().contains(expected));
+        let deeper = replace(
+            FILE,
+            "            if ready {\n                start();\n",
+            "            if done {\n                start();\n",
+        );
+        assert!(
+            deeper
+                .unwrap()
+                .contains("\n    if done {\n        start();\n    }\n")
+        );
+        // Trailing spaces, and Windows line ends that stay.
+        let new = replace(
+            "let first = 1;\r\nnext\r\n",
+            "let first = 1;  ",
+            "let first = 2;",
+        );
+        assert_eq!(new.unwrap(), "let first = 2;\r\nnext\r\n");
+    }
+
+    #[test]
+    fn line_numbers_are_taken_away() {
+        let old = "3\t        start();\n4\t    }";
+        let new = replace(FILE, old, "3\t        stop();\n4\t    }").unwrap();
+        assert!(new.contains("    if ready {\n        stop();\n    }\n}\n"));
+    }
+
+    #[test]
+    fn an_unclear_edit_is_refused() {
+        // The lines are not off by the same amount.
+        let error = replace(FILE, "if ready {\n        start();\n}", "x").unwrap_err();
+        assert!(error.contains("3\t        start();"), "{error}");
+        let error = replace(FILE, "fn start() {\n    println!(\"go\");\n}", "x").unwrap_err();
+        assert!(error.contains("8\t    println!(\"started\");"), "{error}");
+        assert!(
+            replace(FILE, "nothing like it", "x")
+                .unwrap_err()
+                .contains("grep")
+        );
+        // There are two such places.
+        let twice = "  call(first);\nother\n    call(first);\n";
+        assert!(replace(twice, "call(first); ", "x").is_err());
+        assert!(replace("  }\n", "} ", "x").is_err());
+    }
+}

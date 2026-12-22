@@ -401,11 +401,12 @@ mod tests {
     use crate::testing::Project;
     use tokio_util::sync::CancellationToken;
 
+    // PowerShell can take many seconds to start on a busy machine.
     async fn run(command: &str) -> ToolOutput {
         let project = Project::new(&[("here.txt", "")]);
         let tool = RunCommand::new(&project.context.shell, None);
         project
-            .call(&tool, json!({"command": command, "timeout_seconds": 20}))
+            .call(&tool, json!({"command": command, "timeout_seconds": 120}))
             .await
     }
 
@@ -432,7 +433,8 @@ mod tests {
             ShellKind::PowerShell => "1..20000",
         };
         let text = run(command).await.text;
-        assert!(text.starts_with('1') && text.trim_end().ends_with("20000"));
+        let ends = text.starts_with('1') && text.trim_end().ends_with("20000");
+        assert!(ends, "{}", &text[text.len().saturating_sub(200)..]);
         assert!(text.contains("bytes left out") && text.len() < MAX_OUTPUT_BYTES + 100);
     }
 
