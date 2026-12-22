@@ -2,7 +2,9 @@ use std::{collections::VecDeque, path::Path, time::Duration};
 
 use async_trait::async_trait;
 use pony_protocol::{Item, ItemKind, ToolStatus, model::Block, model::Role};
-use pony_providers::{ErrorKind, ModelReply, ModelRequest, ProviderError, Stop, StreamPart};
+use pony_providers::{
+    ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart,
+};
 use pony_tools::{Shell, builtin, paths};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc::UnboundedSender, time::timeout};
@@ -153,7 +155,11 @@ impl Fixture {
         let shell = Shell::detect();
         let home = self.dir.path().join("home");
         ThreadConfig {
-            provider: self.script.clone(),
+            server: Server {
+                provider: self.script.clone(),
+                lane: Arc::default(),
+            },
+            other_servers: OtherServers::new(),
             store: Store::new(home.join("sessions")),
             model: "claude-opus-5-6".into(),
             effort: Effort::Medium,
@@ -179,7 +185,6 @@ impl Fixture {
             models: BTreeMap::new(),
             max_requests: None,
             cost_limits: CostLimits::default(),
-            lane: Arc::default(),
             agents: None,
             parent: None,
         }

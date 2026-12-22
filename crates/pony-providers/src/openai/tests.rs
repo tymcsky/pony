@@ -19,7 +19,7 @@ fn read(chunks: &[Value]) -> (Result<ModelReply, ProviderError>, Vec<StreamPart>
     while let Ok(part) = parts.try_recv() {
         seen.push(part);
     }
-    (reply.finish("asked"), seen)
+    (reply.finish("asked", NAME), seen)
 }
 
 fn delta(delta: Value) -> Value {
@@ -45,7 +45,7 @@ fn body(messages: &[Message], model: &str, first_party: bool) -> Value {
         max_output: None,
         tuning: Tuning::default(),
     };
-    request_body(&request, first_party)
+    request_body(&request, first_party, NAME)
 }
 
 #[test]

@@ -33,6 +33,7 @@ const NAME: &str = "anthropic";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
 pub struct Anthropic {
+    name: String,
     client: Client,
     /// Whether the server is a llama-server, which has fields of its own.
     is_llama: AtomicBool,
@@ -41,9 +42,18 @@ pub struct Anthropic {
 impl Anthropic {
     pub fn new(client: Client) -> Self {
         Anthropic {
+            name: NAME.into(),
             client,
             is_llama: AtomicBool::new(false),
         }
+    }
+
+    /// For a server next to the main one. It does not get the raw replies of other servers, which
+    /// could reject each other's.
+    #[must_use]
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = format!("{NAME}/{name}");
+        self
     }
 
     /// Gateways can reject optional fields, so those are only sent to Anthropic itself.
@@ -67,7 +77,7 @@ impl Anthropic {
 #[async_trait]
 impl Provider for Anthropic {
     fn name(&self) -> &str {
-        NAME
+        &self.name
     }
 
     async fn send(
@@ -76,7 +86,7 @@ impl Provider for Anthropic {
         parts: &UnboundedSender<StreamPart>,
     ) -> Result<ModelReply, ProviderError> {
         let first_party = self.is_first_party();
-        let mut body = request_body(&request, first_party);
+        let mut body = request_body(&request, first_party, &self.name);
         if self.limits_thinking() {
             let fields = request.tuning.for_llama();
             if !fields.is_empty() {
@@ -112,7 +122,7 @@ impl Provider for Anthropic {
             too_long: false,
             retryable: true,
         })?;
-        Ok(reply(&message))
+        Ok(reply(&message, &self.name))
     }
 
     async fn check(&self, model: &str) -> Result<(), ProviderError> {
@@ -183,7 +193,11 @@ fn read_event(event: &Unvalidated<StreamEvent>) -> Result<StreamEvent, ParseJson
         .ok_or(error)
 }
 
-fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
+fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {
+    let messages = request.messages.iter();
+    let messages: Vec<_> = messages
+        .map(|message| message_json(message, name))
+        .collect();
     let info = model_info(request.model);
     let tools: Vec<_> = request
         .tools
@@ -212,7 +226,7 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
         "system": [{ "type": "text", "text": request.system, "cache_control": cache }],
         "cache_control": cache,
         "tools": tools,
-        "messages": request.messages.iter().map(message_json).collect::<Vec<_>>(),
+        "messages": messages,
     });
     if info.is_none_or(|info| info.adaptive_thinking) {
         body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
@@ -228,8 +242,8 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
     body
 }
 
-fn message_json(message: &Message) -> Value {
-    if let Some(raw) = message.raw.as_ref().filter(|raw| raw.provider == NAME) {
+fn message_json(message: &Message, name: &str) -> Value {
+    if let Some(raw) = message.raw.as_ref().filter(|raw| raw.provider == name) {
         return json!({ "role": "assistant", "content": raw.content });
     }
     let content: Vec<_> = message.content.iter().filter_map(block_json).collect();
@@ -294,7 +308,7 @@ fn stream_part(event: &StreamEvent) -> Option<StreamPart> {
     }
 }
 
-fn reply(message: &BetaMessage) -> ModelReply {
+fn reply(message: &BetaMessage, name: &str) -> ModelReply {
     // After a fallback, reasoning and calls that come before the switch belong to the model that
     // declined. They must be neither run nor sent back.
     let switch = (message.content.iter()).rposition(|block| block.kind() == "fallback");
@@ -333,7 +347,7 @@ fn reply(message: &BetaMessage) -> ModelReply {
             role: Role::Assistant,
             content,
             raw: Some(RawReply {
-                provider: NAME.into(),
+                provider: name.into(),
                 content: raw,
             }),
         },

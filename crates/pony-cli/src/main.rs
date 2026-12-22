@@ -22,7 +22,7 @@ use pony_engine::Rule;
 use pony_protocol::{Effort, Mode};
 
 use headless::OutputFormat;
-use setup::{Folders, Session};
+use setup::{Folders, Lanes, Session};
 
 /// Pony, a coding agent for the terminal.
 ///
@@ -255,7 +255,7 @@ async fn start(folders: Folders, options: Options) -> anyhow::Result<ExitCode> {
         .map(|path| pony_tools::load_image(path).map_err(anyhow::Error::msg))
         .collect::<Result<Vec<_>, _>>()
         .context("cannot attach the image")?;
-    let session = Session::prepare(folders, options).await?;
+    let session = Session::prepare(folders, options, &Lanes::default()).await?;
     match interactive {
         true => tui::run(session, images).await,
         false => headless::run(session, prompt, images, output).await,
