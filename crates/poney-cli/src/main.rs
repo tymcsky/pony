@@ -116,6 +116,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Show which MCP servers work here, and their tools
+    Mcp,
     /// Print the JSON Schema of commands and events
     #[command(hide = true)]
     Schema,
@@ -157,6 +159,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Auth { action }) => auth::run(&action)?,
         Some(Command::Trust { remove }) => setup::trust(&folders, !remove)?,
         Some(Command::Sandbox { command }) => return setup::sandbox(&folders, &command.join(" ")),
+        Some(Command::Mcp) => return setup::mcp(&folders).await,
         Some(Command::Schema) => {
             println!(
                 "{}",
@@ -184,7 +187,7 @@ async fn start(folders: Folders, options: Options) -> anyhow::Result<ExitCode> {
         .map(|path| poney_tools::load_image(path).map_err(anyhow::Error::msg))
         .collect::<Result<Vec<_>, _>>()
         .context("cannot attach the image")?;
-    let session = Session::prepare(folders, options)?;
+    let session = Session::prepare(folders, options).await?;
     match interactive {
         true => tui::run(session, images).await,
         false => headless::run(session, prompt, images, output).await,

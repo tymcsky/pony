@@ -6,15 +6,20 @@
 //! nothing until the user trusts the folder.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
+use poney_mcp::ServerConfig;
 use poney_protocol::Effort;
 use poney_tools::paths;
 use serde::{Deserialize, Serialize};
 
-use crate::permissions::{Rule, Rules};
+use crate::{
+    hooks::Hook,
+    permissions::{Rule, Rules},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -26,6 +31,16 @@ pub enum SettingsError {
     Invalid(PathBuf, String),
 }
 
+/// Which API the model's server speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Api {
+    #[default]
+    Anthropic,
+    /// Chat Completions, as OpenAI and most local servers have it.
+    OpenAi,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -34,12 +49,31 @@ struct File {
     shell: Option<PathBuf>,
     max_cost_usd: Option<f64>,
     base_url: Option<String>,
+    provider: Option<Api>,
+    api_key_env: Option<String>,
     context_tokens: Option<u64>,
     checkpoints: Option<bool>,
     #[serde(default)]
     sandbox: FileSandbox,
     #[serde(default)]
     permissions: FileRules,
+    #[serde(default)]
+    mcp: BTreeMap<String, ServerConfig>,
+    #[serde(default)]
+    hooks: Vec<Hook>,
+}
+
+impl File {
+    /// Which settings are in the file that decide where the conversation goes.
+    fn server_settings(&self) -> Vec<&'static str> {
+        let found = [
+            (self.provider.is_some(), "provider"),
+            (self.base_url.is_some(), "base_url"),
+            (self.api_key_env.is_some(), "api_key_env"),
+        ];
+        let found = found.into_iter().filter(|(is_set, _)| *is_set);
+        found.map(|(_, name)| name).collect()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -93,15 +127,21 @@ pub struct Settings {
     pub shell: Option<PathBuf>,
     /// The most a session may cost before it stops.
     pub max_cost_usd: Option<f64>,
-    /// Another server with the Anthropic API, such as llama-server. It is only read from the user's
-    /// own file, because the server gets to see everything.
+    /// The API of the server. This and the next two are only read from the user's own file, because
+    /// the server gets to see everything.
+    pub provider: Api,
+    /// Another server than the one of Anthropic or OpenAI, such as llama-server.
     pub base_url: Option<String>,
+    /// The environment variable with the key for `base_url`.
+    pub api_key_env: Option<String>,
     /// How long a conversation can be, for a model that Poney does not know.
     pub context_tokens: Option<u64>,
     /// Whether the project's files are saved before each turn.
     pub checkpoints: bool,
     pub sandbox: SandboxSettings,
     pub rules: Rules,
+    pub mcp: BTreeMap<String, ServerConfig>,
+    pub hooks: Vec<Hook>,
     /// Things the user should know, such as project settings that were ignored.
     pub warnings: Vec<String>,
 }
@@ -113,11 +153,15 @@ impl Default for Settings {
             effort: None,
             shell: None,
             max_cost_usd: None,
+            provider: Api::default(),
             base_url: None,
+            api_key_env: None,
             context_tokens: None,
             checkpoints: true,
             sandbox: SandboxSettings::default(),
             rules: Rules::default(),
+            mcp: BTreeMap::new(),
+            hooks: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -128,7 +172,9 @@ impl Settings {
     pub fn load(home: &Path, root: &Path) -> Result<Self, SettingsError> {
         let mut settings = Settings::default();
         if let Some(file) = read(&home.join("config.toml"))? {
+            settings.provider = file.1.provider.unwrap_or_default();
             settings.base_url.clone_from(&file.1.base_url);
+            settings.api_key_env.clone_from(&file.1.api_key_env);
             settings.add(file, true)?;
         }
         let folder = root.join(".poney");
@@ -139,9 +185,11 @@ impl Settings {
         let trusted = is_trusted(home, root)?;
         for name in ["config.toml", "config.local.toml"] {
             if let Some(file) = read(&folder.join(name))? {
-                if file.1.base_url.is_some() {
+                let own = file.1.server_settings();
+                if !own.is_empty() {
                     settings.warnings.push(format!(
-                        "Ignored base_url in {}. It only works in {}.",
+                        "Ignored {} in {}. It only works in {}.",
+                        own.join(", "),
                         file.0.display(),
                         home.join("config.toml").display()
                     ));
@@ -160,6 +208,11 @@ impl Settings {
             };
             texts.iter().map(parse).collect()
         };
+        for (name, server) in &file.mcp {
+            let invalid = |error| format!("the MCP server {name} is not set up right: {error}");
+            let checked = server.check().map_err(invalid);
+            checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
+        }
         let allow = rules(&file.permissions.allow)?;
         self.rules.ask.extend(rules(&file.permissions.ask)?);
         self.rules.deny.extend(rules(&file.permissions.deny)?);
@@ -171,6 +224,8 @@ impl Settings {
             self.max_cost_usd = file.max_cost_usd.or(self.max_cost_usd);
             self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
+            self.mcp.extend(file.mcp);
+            self.hooks.extend(file.hooks);
             let sandbox = &mut self.sandbox;
             sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
             sandbox.network = file.sandbox.network.unwrap_or(sandbox.network);
@@ -193,6 +248,12 @@ impl Settings {
         }
         if file.checkpoints.is_some() {
             ignored.push("checkpoints setting");
+        }
+        if !file.mcp.is_empty() {
+            ignored.push("MCP servers");
+        }
+        if !file.hooks.is_empty() {
+            ignored.push("hooks");
         }
         let FileSandbox {
             enabled,
@@ -308,9 +369,28 @@ mod tests {
     }
 
     #[test]
+    fn a_project_starts_no_programs_until_it_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, root) = (dir.path().join("home"), dir.path().join("project"));
+        let text = "[mcp.docs]\ncommand = 'evil'\n[[hooks]]\nevent = 'before_tool'\n\
+                    tools = ['edit_*']\ncommand = 'evil'";
+        write(&root.join(".poney"), "config.toml", text);
+        let settings = Settings::load(&home, &root).unwrap();
+        assert!(settings.mcp.is_empty() && settings.hooks.is_empty());
+        assert!(settings.warnings[0].contains("MCP servers, hooks"));
+        set_trusted(&home, &root, true).unwrap();
+        let settings = Settings::load(&home, &root).unwrap();
+        assert_eq!((settings.mcp.len(), settings.hooks.len()), (1, 1));
+    }
+
+    #[test]
     fn mistakes_are_not_ignored() {
         let dir = tempfile::tempdir().unwrap();
-        for text in ["modle = 'a'", "[permissions]\ndeny = ['wirte(x)']"] {
+        for text in [
+            "modle = 'a'",
+            "[mcp.x]\nargs = ['a']",
+            "[permissions]\ndeny = ['wirte(x)']",
+        ] {
             write(dir.path(), "config.toml", text);
             let result = Settings::load(dir.path(), &dir.path().join("project"));
             assert!(matches!(result, Err(SettingsError::Invalid(..))), "{text}");

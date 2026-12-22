@@ -270,6 +270,59 @@ fn a_local_server_gets_no_key() {
     assert_eq!(request["had_key"], false);
 }
 
+/// Answers one request like a server with the OpenAI API, and returns its head and body.
+fn serve_openai(listener: TcpListener) -> (String, Value) {
+    loop {
+        let mut reader = BufReader::new(listener.accept().unwrap().0);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            reader.read_line(&mut head).unwrap();
+        }
+        let lower = head.to_lowercase();
+        let length = lower
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"));
+        let mut body = vec![0; length.map_or(0, |length| length.trim().parse().unwrap())];
+        reader.read_exact(&mut body).unwrap();
+        let mut stream = reader.into_inner();
+        if head.starts_with("GET ") {
+            let answer = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            stream.write_all(answer.as_bytes()).unwrap();
+            continue;
+        }
+        let chunk = json!({"choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]});
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
+             data: {chunk}\n\ndata: [DONE]\n\n"
+        );
+        stream.write_all(answer.as_bytes()).unwrap();
+        return (head, serde_json::from_slice(&body).unwrap());
+    }
+}
+
+#[test]
+fn another_api_can_be_used() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let project = Project::new();
+    let home = project.dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    // The settings can name any variable. This one is set for every test.
+    let config = format!(
+        "provider = 'openai'\nbase_url = 'http://{address}/v1'\napi_key_env = 'CARGO_PKG_NAME'\n\
+         model = 'local'"
+    );
+    fs::write(home.join("config.toml"), config).unwrap();
+    let seen = thread::spawn(|| serve_openai(listener));
+    let unused = Server::start(vec![]);
+    let output = project.poney(&unused, &["-p", "hello"], "");
+    assert_eq!(stdout(&output), "Hi.\n");
+    let (head, body) = seen.join().unwrap();
+    assert!(head.starts_with("POST /v1/chat/completions "), "{head}");
+    assert!(head.contains("Bearer poney-cli") && !head.contains("test-key"));
+    assert_eq!(body["model"], "local");
+}
+
 #[test]
 fn mistakes_are_explained() {
     let server = Server::start(vec![]);

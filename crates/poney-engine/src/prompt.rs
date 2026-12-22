@@ -6,7 +6,7 @@ use poney_protocol::Mode;
 use poney_tools::Shell;
 use time::{OffsetDateTime, macros::format_description};
 
-use crate::instructions::Instructions;
+use crate::{instructions::Instructions, skills::Skills};
 
 /// The system prompt. It is the same for every session, so that providers can cache it. Everything
 /// that differs goes into the first message.
@@ -71,7 +71,7 @@ pub fn mode(mode: Mode) -> &'static str {
 }
 
 /// The facts and instructions that go in front of the first message.
-pub fn opening(root: &Path, shell: &Shell, instructions: &Instructions) -> String {
+pub fn opening(root: &Path, shell: &Shell, instructions: &Instructions, skills: &Skills) -> String {
     let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     let date = now
         .format(format_description!("[year]-[month]-[day]"))
@@ -98,6 +98,14 @@ pub fn opening(root: &Path, shell: &Shell, instructions: &Instructions) -> Strin
             "\n<instructions path=\"{}\">\n{}\n</instructions>\n",
             path.display(),
             content.trim()
+        )
+        .unwrap();
+    }
+    let skills = skills.list();
+    if !skills.is_empty() {
+        write!(
+            text,
+            "\n<skills>\nLoad one of these with use_skill when it fits the task:\n{skills}</skills>\n"
         )
         .unwrap();
     }

@@ -10,8 +10,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 futures-util.workspace = true
 globset.workspace = true
+poney-mcp.workspace = true
 poney-protocol.workspace = true
 poney-providers.workspace = true
 poney-store.workspace = true
@@ -23,8 +25,8 @@ time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
+yaml_serde.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

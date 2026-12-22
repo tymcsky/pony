@@ -6,15 +6,23 @@
 use std::{
     env,
     io::{self, IsTerminal, Read},
+    sync::Arc,
 };
 
 use anthropic::{Client, ClientBuilder, credentials::profiles::ConfigDir};
 use anyhow::{Context, bail};
 use clap::Subcommand;
 use keyring::{Entry, Error};
+use poney_engine::{Settings, settings::Api};
+use poney_providers::{
+    Provider,
+    anthropic::Anthropic,
+    openai::{self, OpenAi},
+};
 
 /// Variables with credentials. Commands that the agent runs do not see them.
-pub const SECRET_VARIABLES: [&str; 2] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+pub const SECRET_VARIABLES: [&str; 3] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", OPENAI_KEY];
+const OPENAI_KEY: &str = "OPENAI_API_KEY";
 
 const HELP: &str = "No API key was found. Create one at https://platform.claude.com/settings/keys \
                     and save it with `poney auth login`, or set ANTHROPIC_API_KEY.";
@@ -22,19 +30,30 @@ const HELP: &str = "No API key was found. Create one at https://platform.claude.
 #[derive(Subcommand)]
 pub enum Action {
     /// Save an API key in the system's credential store
-    Login,
+    Login {
+        /// Save a key for OpenAI instead of Anthropic
+        #[arg(long)]
+        openai: bool,
+    },
     /// Show which credentials would be used
     Status,
     /// Delete the saved API key
-    Logout,
+    Logout {
+        /// Delete the key for OpenAI instead of Anthropic
+        #[arg(long)]
+        openai: bool,
+    },
 }
 
-fn entry() -> keyring::Result<Entry> {
-    Entry::new("poney", "anthropic")
+const ANTHROPIC: &str = "anthropic";
+const OPENAI: &str = "openai";
+
+fn entry(service: &str) -> keyring::Result<Entry> {
+    Entry::new("poney", service)
 }
 
-fn saved_key() -> keyring::Result<Option<String>> {
-    match entry().and_then(|entry| entry.get_password()) {
+fn saved_key(service: &str) -> keyring::Result<Option<String>> {
+    match entry(service).and_then(|entry| entry.get_password()) {
         Ok(key) => Ok(Some(key)),
         Err(Error::NoEntry) => Ok(None),
         Err(error) => Err(error),
@@ -43,7 +62,7 @@ fn saved_key() -> keyring::Result<Option<String>> {
 
 fn variable() -> Option<&'static str> {
     let is_set = |name: &&str| env::var_os(name).is_some_and(|value| !value.is_empty());
-    SECRET_VARIABLES.into_iter().find(is_set)
+    SECRET_VARIABLES[..2].iter().copied().find(is_set)
 }
 
 /// Whether the SDK has a place to look in. Without this check a missing key would only be noticed
@@ -53,16 +72,52 @@ fn sdk_has_credentials() -> bool {
     federation || ConfigDir::from_env().is_ok_and(|folder| folder.path().is_dir())
 }
 
-/// A server from the settings gets no key. A gateway that needs one is set up with
-/// ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY.
-pub fn client(base_url: Option<&str>) -> anyhow::Result<Client> {
+/// The provider that the settings ask for. A server from the settings only gets the key that they
+/// name for it.
+pub fn provider(settings: &Settings) -> anyhow::Result<Arc<dyn Provider>> {
+    let url = settings.base_url.as_deref();
+    let key = match &settings.api_key_env {
+        None => None,
+        Some(_) if url.is_none() => bail!("api_key_env in the settings only works with base_url"),
+        Some(name) => {
+            let key = env::var(name).ok().filter(|key| !key.is_empty());
+            Some(key.with_context(|| {
+                format!("the variable {name}, which api_key_env in the settings names, is not set")
+            })?)
+        }
+    };
+    Ok(match settings.provider {
+        Api::Anthropic => Arc::new(Anthropic::new(client(url, key)?)),
+        Api::OpenAi => match url {
+            Some(url) => Arc::new(OpenAi::new(url, key)?),
+            None => Arc::new(OpenAi::new(openai::BASE_URL, Some(openai_key()?))?),
+        },
+    })
+}
+
+fn openai_key() -> anyhow::Result<String> {
+    if let Some(key) = env::var(OPENAI_KEY).ok().filter(|key| !key.is_empty()) {
+        return Ok(key);
+    }
+    let saved = saved_key(OPENAI).ok().flatten();
+    saved.context(
+        "No OpenAI key was found. Save one with `poney auth login --openai`, or set \
+         OPENAI_API_KEY",
+    )
+}
+
+fn client(base_url: Option<&str>, key: Option<String>) -> anyhow::Result<Client> {
     let mut builder = ClientBuilder::from_env();
     if let Some(url) = base_url {
-        return Ok(builder.base_url(url).without_auth().build()?);
+        let builder = builder.base_url(url);
+        return Ok(match key {
+            Some(key) => builder.api_key(key).build()?,
+            None => builder.without_auth().build()?,
+        });
     }
     if variable().is_none() {
         // Systems without a credential store are common, for example containers.
-        match saved_key() {
+        match saved_key(ANTHROPIC) {
             Ok(Some(key)) => builder = builder.api_key(key),
             Ok(None) | Err(_) if sdk_has_credentials() => {}
             Ok(None) | Err(_) => bail!(HELP),
@@ -73,10 +128,11 @@ pub fn client(base_url: Option<&str>) -> anyhow::Result<Client> {
 
 pub fn run(action: &Action) -> anyhow::Result<()> {
     match action {
-        Action::Login => login(),
+        Action::Login { openai } => login(*openai),
         Action::Status => status(),
-        Action::Logout => {
-            match entry().and_then(|entry| entry.delete_credential()) {
+        Action::Logout { openai } => {
+            let service = if *openai { OPENAI } else { ANTHROPIC };
+            match entry(service).and_then(|entry| entry.delete_credential()) {
                 Ok(()) => println!("Deleted the saved API key."),
                 Err(Error::NoEntry) => println!("No API key was saved."),
                 Err(error) => return Err(error).context("cannot reach the credential store"),
@@ -86,9 +142,13 @@ pub fn run(action: &Action) -> anyhow::Result<()> {
     }
 }
 
-fn login() -> anyhow::Result<()> {
+fn login(openai: bool) -> anyhow::Result<()> {
+    let (service, name) = match openai {
+        true => (OPENAI, "OpenAI"),
+        false => (ANTHROPIC, "Anthropic"),
+    };
     let key = if io::stdin().is_terminal() {
-        rpassword::prompt_password("Anthropic API key (hidden): ")?
+        rpassword::prompt_password(format!("{name} API key (hidden): "))?
     } else {
         let mut key = String::new();
         io::stdin().read_to_string(&mut key)?;
@@ -98,22 +158,33 @@ fn login() -> anyhow::Result<()> {
     if key.is_empty() || key.contains(char::is_whitespace) {
         bail!("that is not an API key");
     }
-    entry()
-        .and_then(|entry| entry.set_password(key))
-        .context("cannot save the key in the credential store. Set ANTHROPIC_API_KEY instead")?;
+    let variable_name = if openai {
+        OPENAI_KEY
+    } else {
+        SECRET_VARIABLES[0]
+    };
+    let saved = entry(service).and_then(|entry| entry.set_password(key));
+    saved.with_context(|| {
+        format!("cannot save the key in the credential store. Set {variable_name} instead")
+    })?;
     println!("Saved the API key in the system's credential store.");
-    if let Some(name) = variable() {
+    if let Some(name) = variable().filter(|_| !openai) {
         println!("Note: {name} is set, and it is used instead of the saved key.");
     }
     Ok(())
 }
 
 fn status() -> anyhow::Result<()> {
+    if openai_key().is_ok() {
+        println!(
+            "There is a key for OpenAI. It is used if the settings say provider = \"openai\"."
+        );
+    }
     if let Some(name) = variable() {
         println!("Using {name} from the environment.");
         return Ok(());
     }
-    match saved_key() {
+    match saved_key(ANTHROPIC) {
         Ok(Some(_)) => {
             println!("Using the API key in the system's credential store.");
             return Ok(());
@@ -121,7 +192,7 @@ fn status() -> anyhow::Result<()> {
         Ok(None) => {}
         Err(error) => println!("The system's credential store cannot be used: {error}"),
     }
-    client(None)?;
+    client(None, None)?;
     println!("Using the credentials that the Anthropic SDK found.");
     Ok(())
 }

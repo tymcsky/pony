@@ -10,11 +10,13 @@ use std::{
 
 use anyhow::{Context, bail};
 use poney_engine::{
-    Approvals, Checkpoints, Gate, Settings, Thread, ThreadConfig,
-    settings::{self, SandboxSettings},
+    Approvals, Checkpoints, Gate, Settings, Skills, Thread, ThreadConfig, UseSkill,
+    hooks::Hooks,
+    settings::{self, Api, SandboxSettings},
 };
+use poney_mcp::Servers;
 use poney_protocol::{Command, Effort, now_ms};
-use poney_providers::{MODELS, Provider, anthropic::Anthropic};
+use poney_providers::{MODELS, Provider};
 use poney_sandbox::{Options as SandboxOptions, Sandbox};
 use poney_store::{SessionSummary, Store};
 use poney_tools::{Shell, ToolContext, builtin, paths};
@@ -67,10 +69,12 @@ pub struct Session {
     resume: Option<String>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
+    pub skills: Arc<Skills>,
+    pub mcp: Servers,
 }
 
 impl Session {
-    pub fn prepare(mut folders: Folders, options: Options) -> anyhow::Result<Self> {
+    pub async fn prepare(mut folders: Folders, options: Options) -> anyhow::Result<Self> {
         let store = folders.store();
         let resume = if options.continue_latest {
             let latest = store.latest_in(&folders.root)?;
@@ -95,9 +99,13 @@ impl Session {
         settings.rules.allow.extend(options.allow.iter().cloned());
         settings.rules.deny.extend(options.deny.iter().cloned());
         settings.max_cost_usd = options.max_cost.or(settings.max_cost_usd);
+        let provider = auth::provider(&settings)?;
+        let user = dirs::home_dir();
+        let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
+        settings.warnings.append(&mut skills.warnings);
         let sandbox = match settings.sandbox.enabled && !options.no_sandbox {
             false => None,
-            true => match open_sandbox(&folders, &settings) {
+            true => match open_sandbox(&folders, &settings, &skills) {
                 Ok(sandbox) => Some(Arc::new(sandbox)),
                 Err(reason) => {
                     settings.warnings.push(format!(
@@ -108,9 +116,19 @@ impl Session {
                 }
             },
         };
+        let mcp = connect(&folders, &settings).await;
+        for server in mcp.status() {
+            if let Err(error) = &server.tools {
+                let name = &server.name;
+                let warning = format!("The MCP server {name} cannot be used: {error}.");
+                settings.warnings.push(warning);
+            }
+        }
         Ok(Session {
             sandbox,
-            provider: Arc::new(Anthropic::new(auth::client(settings.base_url.as_deref())?)),
+            provider,
+            skills: Arc::new(skills),
+            mcp,
             folders,
             settings,
             options,
@@ -124,20 +142,29 @@ impl Session {
         let Folders { home, root } = &self.folders;
         let rules = self.settings.rules.clone();
         let gate = Gate::new(root.clone(), home.clone(), shell.kind, rules);
+        let skills = self.skills.all.iter();
+        let gate = gate.with_readable(skills.map(|skill| skill.folder.clone()).collect());
+        let mut tools = builtin(&shell, sandbox);
+        if !self.skills.all.is_empty() {
+            tools.push(Arc::new(UseSkill(self.skills.clone())));
+        }
+        tools.extend(self.mcp.tools());
         gate.set_mode(self.options.mode.unwrap_or_default());
         let checkpoints = self
             .settings
             .checkpoints
             .then(|| Checkpoints::new(home, root));
         let checkpoints = checkpoints.flatten();
-        let hidden = auth::SECRET_VARIABLES.map(String::from).to_vec();
+        let hidden = hidden_variables(&self.settings);
         ThreadConfig {
             provider: self.provider.clone(),
             store: self.folders.store(),
             home: home.clone(),
             model,
             effort,
-            tools: builtin(&shell, sandbox),
+            tools,
+            hooks: Hooks(self.settings.hooks.clone().into()),
+            skills: self.skills.clone(),
             gate: Arc::new(gate),
             checkpoints,
             context: ToolContext::new(root.clone(), shell, hidden)
@@ -154,7 +181,14 @@ impl Session {
         let Options { model, effort, .. } = &self.options;
         let Some(id) = &self.resume else {
             let model = model.clone().or_else(|| self.settings.model.clone());
-            let model = model.unwrap_or_else(|| MODELS[0].id.into());
+            let model = match (model, self.settings.provider) {
+                (Some(model), _) => model,
+                (None, Api::Anthropic) => MODELS[0].id.into(),
+                (None, Api::OpenAi) => bail!(
+                    "with provider = \"openai\" you have to choose a model: set model in the \
+                     settings, or use --model"
+                ),
+            };
             let effort = effort.or(self.settings.effort).unwrap_or_default();
             return self.start_new(approvals, model, effort);
         };
@@ -180,6 +214,55 @@ impl Session {
     }
 }
 
+/// Variables with credentials, which neither commands nor MCP servers get to see.
+fn hidden_variables(settings: &Settings) -> Vec<String> {
+    let mut hidden = auth::SECRET_VARIABLES.map(String::from).to_vec();
+    hidden.extend(settings.api_key_env.clone());
+    let servers = settings.mcp.values();
+    hidden.extend(servers.flat_map(|server| server.variables()));
+    // These are no secrets, and nothing works without them.
+    hidden.retain(|name| !["PATH", "HOME", "USERPROFILE"].contains(&name.as_str()));
+    hidden
+}
+
+async fn connect(folders: &Folders, settings: &Settings) -> Servers {
+    let count = settings.mcp.values().filter(|s| s.enabled != Some(false));
+    if count.count() > 0 && io::stderr().is_terminal() {
+        eprintln!("Connecting to the MCP servers ...");
+    }
+    let hidden = hidden_variables(settings);
+    Servers::connect(&settings.mcp, folders.root.clone(), &hidden).await
+}
+
+/// `poney mcp`: says which servers work and what they offer.
+pub async fn mcp(folders: &Folders) -> anyhow::Result<ExitCode> {
+    let settings = Settings::load(&folders.home, &folders.root)?;
+    for warning in &settings.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let servers = connect(folders, &settings).await;
+    println!("{}", describe_servers(&servers));
+    let failed = servers.status().iter().any(|server| server.tools.is_err());
+    servers.close().await;
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+pub fn describe_servers(servers: &Servers) -> String {
+    if servers.status().is_empty() {
+        return "No MCP servers are set up. They go under [mcp.<name>] in the settings.".into();
+    }
+    let describe = |server: &poney_mcp::Status| match &server.tools {
+        Ok(tools) => format!("{}: {}", server.name, text::printable(&tools.join(", "))),
+        Err(error) => format!("{}: does not work, {}", server.name, text::printable(error)),
+    };
+    let servers: Vec<_> = servers.status().iter().map(describe).collect();
+    servers.join("\n")
+}
+
 fn shell(settings: &Settings) -> Shell {
     match &settings.shell {
         Some(program) => Shell::new(program.clone()),
@@ -187,7 +270,11 @@ fn shell(settings: &Settings) -> Shell {
     }
 }
 
-fn open_sandbox(folders: &Folders, settings: &Settings) -> Result<Sandbox, String> {
+fn open_sandbox(
+    folders: &Folders,
+    settings: &Settings,
+    skills: &Skills,
+) -> Result<Sandbox, String> {
     let find = |path: &PathBuf| {
         let path = match (path.strip_prefix("~"), dirs::home_dir()) {
             (Ok(rest), Some(home)) => home.join(rest),
@@ -205,11 +292,15 @@ fn open_sandbox(folders: &Folders, settings: &Settings) -> Result<Sandbox, Strin
     if settings::is_trusted(&folders.home, &folders.root).unwrap_or(true) {
         let _ = fs::create_dir(folders.root.join(".poney"));
     }
+    let mut read = read.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+    // Skills can bring scripts of their own.
+    let own = skills.all.iter().map(|skill| skill.folder.clone());
+    read.extend(own.filter(|folder| !folder.starts_with(&folders.root)));
     Sandbox::new(SandboxOptions {
         root: folders.root.clone(),
         home: folders.home.clone(),
         write: write.iter().map(find).collect::<Result<_, _>>()?,
-        read: read.iter().map(find).collect::<Result<_, _>>()?,
+        read,
         network: *network,
     })
 }
@@ -217,7 +308,8 @@ fn open_sandbox(folders: &Folders, settings: &Settings) -> Result<Sandbox, Strin
 /// `poney sandbox`: says what the sandbox does here, or runs a command in it.
 pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
     let settings = Settings::load(&folders.home, &folders.root)?;
-    let sandbox = open_sandbox(folders, &settings).map_err(anyhow::Error::msg);
+    let skills = Skills::load(&folders.home, dirs::home_dir().as_deref(), &folders.root);
+    let sandbox = open_sandbox(folders, &settings, &skills).map_err(anyhow::Error::msg);
     let sandbox = sandbox.context("the sandbox does not work here")?;
     if command.is_empty() {
         println!("The sandbox works here. Commands can write only to:");
@@ -313,8 +405,8 @@ pub fn trust(folders: &Folders, trust: bool) -> anyhow::Result<()> {
     let root = folders.root.display();
     match trust {
         true => println!(
-            "Trusted {root}. Its .poney/config.toml can now allow tool calls and choose the \
-             model, shell and cost limit."
+            "Trusted {root}. Its .poney/config.toml can now allow tool calls, choose the \
+             model, shell and cost limit, and start hooks and MCP servers."
         ),
         false => println!("No longer trusting {root}."),
     }
