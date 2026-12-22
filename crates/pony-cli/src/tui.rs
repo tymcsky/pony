@@ -19,8 +19,8 @@ use crossterm::{
 use futures_util::StreamExt;
 use pony_engine::{Approvals, Skill, Thread};
 use pony_protocol::{
-    Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Item, ItemKind, Mode,
-    NoticeLevel, TurnStatus,
+    AgentInfo, AgentState, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData,
+    Item, ItemKind, Mode, NoticeLevel, TurnStatus,
 };
 use pony_providers::{MODELS, model_info};
 use pony_tools::{JobSummary, load_image};
@@ -43,6 +43,8 @@ const HELP: &str = "\
 /redo            bring back the files that the last undo changed
 /compact         replace the conversation with a summary, to make room
 /tasks           commands that run in the background. /tasks stop <number> ends one
+/agents          the agents that Pony started. /agents stop <name> ends one's work, and
+                 /agents tell <name> <message> tells it something
 /skills          the skills that Pony found. /<name> uses one
 /mcp             the MCP servers and their tools
 /sandbox         whether commands are sandboxed
@@ -113,6 +115,8 @@ struct App {
     answer: String,
     reasoning: String,
     running: Vec<Running>,
+    /// The agents that work now, and what each of them does.
+    agents: Vec<(AgentInfo, String, Instant)>,
     approvals: VecDeque<Approval>,
     /// The approval that was printed last, so that it is not printed again.
     printed: Option<String>,
@@ -141,6 +145,7 @@ impl App {
             answer: String::new(),
             reasoning: String::new(),
             running: Vec::new(),
+            agents: Vec::new(),
             approvals: VecDeque::new(),
             printed: None,
             seen: Vec::new(),
@@ -173,9 +178,9 @@ impl App {
         loop {
             self.draw(&thread)?;
             let tick = async {
-                match self.working_since {
-                    Some(_) => tokio::time::sleep(Duration::from_millis(120)).await,
-                    None => std::future::pending().await,
+                match self.working_since.is_some() || !self.agents.is_empty() {
+                    true => tokio::time::sleep(Duration::from_millis(120)).await,
+                    false => std::future::pending().await,
                 }
             };
             tokio::select! {
@@ -232,6 +237,7 @@ impl App {
         self.answer.clear();
         self.reasoning.clear();
         self.running.clear();
+        self.agents.clear();
         self.approvals.clear();
         self.queued.clear();
         self.declining = false;
@@ -244,14 +250,18 @@ impl App {
     fn open(&mut self, thread: &Thread) -> UnboundedReceiver<EventEnvelope> {
         let (history, events) = thread.subscribe(0);
         for envelope in history {
-            // Old questions were answered, or their turn is gone.
-            if !matches!(envelope.event, Event::ApprovalRequested { .. }) {
+            // Old questions were answered, or their turn is gone, and no agent works any more.
+            if !matches!(
+                envelope.event,
+                Event::ApprovalRequested { .. } | Event::AgentChanged { .. }
+            ) {
                 self.event(envelope.event);
             }
         }
         // A session that was cut off can end inside a turn.
         self.working_since = None;
         self.running.clear();
+        self.agents.clear();
         events
     }
 
@@ -277,8 +287,9 @@ impl App {
             }
             Event::TurnCompleted { status, .. } => {
                 self.working_since = None;
-                self.approvals.clear();
-                self.declining = false;
+                // Agents in the background still wait for their answers.
+                self.approvals.retain(|approval| approval.agent.is_some());
+                self.declining &= !self.approvals.is_empty();
                 self.reasoning.clear();
                 self.seen.clear();
                 if status == TurnStatus::Interrupted {
@@ -298,6 +309,13 @@ impl App {
             Event::ApprovalRequested { approval } => self.approvals.push_back(approval),
             Event::ApprovalResolved { approval_id, .. } => {
                 self.approvals.retain(|approval| approval.id != approval_id);
+            }
+            Event::AgentChanged { agent } => self.agent_changed(agent),
+            Event::AgentActivity { name, message } => {
+                let mut agents = self.agents.iter_mut();
+                if let Some(agent) = agents.find(|(agent, ..)| agent.name == name) {
+                    agent.1 = message;
+                }
             }
             Event::UsageUpdated { usage, .. } => self.context = usage.context() + usage.output,
             Event::Notice { level, message } => self.notice(level, &message),
@@ -327,6 +345,25 @@ impl App {
             | Event::CheckpointSaved { .. }
             | Event::ThreadRenamed { .. }
             | Event::ThreadConfigured { .. } => {}
+        }
+    }
+
+    fn agent_changed(&mut self, agent: AgentInfo) {
+        let known = self.agents.iter().position(|(a, ..)| a.name == agent.name);
+        match (known, agent.state.is_active()) {
+            (Some(index), true) => self.agents[index].0 = agent,
+            (None, true) => self.agents.push((agent, String::new(), Instant::now())),
+            (None, false) => {}
+            (Some(index), false) => {
+                let (.., since) = self.agents.remove(index);
+                let time = text::duration(since.elapsed());
+                let message = match agent.state {
+                    AgentState::Done => format!("Agent {} is done after {time}.", agent.name),
+                    AgentState::Failed => format!("Agent {} failed after {time}.", agent.name),
+                    _ => format!("Agent {} was stopped after {time}.", agent.name),
+                };
+                self.info(&message);
+            }
         }
     }
 
@@ -441,10 +478,27 @@ impl App {
             let lines = view::wrap_all(lines, width, "");
             above.extend_from_slice(&lines[lines.len().saturating_sub(4)..]);
         }
-        if !self.running.is_empty() {
+        // The lines about agents say more than their calls.
+        let is_agent = |call: &&Running| matches!(call.tool.as_str(), "agent" | "message_agent");
+        let calls: Vec<_> = self.running.iter().filter(|call| !is_agent(call)).collect();
+        if !calls.is_empty() || !self.agents.is_empty() {
             above.push(Line::default());
         }
-        for call in &self.running {
+        for (agent, activity, since) in &self.agents {
+            let asks = self.approvals.iter();
+            let asks = asks
+                .filter(|a| a.agent.as_ref() == Some(&agent.name))
+                .count()
+                > 0;
+            above.push(view::working_agent(
+                agent,
+                activity,
+                asks,
+                since.elapsed(),
+                width,
+            ));
+        }
+        for call in calls {
             above.extend(view::running(&call.tool, &call.title, &call.output, width));
         }
         for message in &self.queued {
@@ -489,8 +543,12 @@ impl App {
             return vec![Line::new(text, color(Color::Yellow))];
         }
         if let Some(approval) = self.approvals.front() {
+            let who = match &approval.agent {
+                Some(name) => format!("Agent {name}: "),
+                None => String::new(),
+            };
             let mut lines = vec![Line::new(
-                format!("{}.", approval.reason),
+                format!("{who}{}.", approval.reason),
                 color(Color::Yellow),
             )];
             let option = |line: Line, key: &str, text: &str| {
@@ -520,10 +578,7 @@ impl App {
         const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let elapsed = since.elapsed();
         let frame = FRAMES[elapsed.as_millis() as usize / 120 % FRAMES.len()];
-        let time = match elapsed.as_secs() {
-            seconds @ 0..60 => format!("{seconds} s"),
-            seconds => format!("{} min {} s", seconds / 60, seconds % 60),
-        };
+        let time = text::duration(elapsed);
         let line = Line::new(format!("{frame} {}", self.activity), color(Color::Cyan));
         vec![line.add(format!("  {time}, Esc stops"), dim())]
     }
@@ -654,6 +709,10 @@ impl App {
                     return Ok(Next::Go);
                 }
                 KeyCode::Esc => {
+                    // An agent in the background does not end with the turn.
+                    if let Some(name) = approval.agent.clone() {
+                        thread.send(Command::StopAgent { name });
+                    }
                     thread.send(Command::Interrupt);
                     return Ok(Next::Go);
                 }
@@ -803,6 +862,32 @@ impl App {
                     Ok(()) => self.info("Stopped."),
                     Err(message) => self.notice(NoticeLevel::Error, &message),
                 }
+            }
+            ("agents", "") => {
+                let lines: Vec<_> = thread.agents().iter().map(view::agent_summary).collect();
+                match lines.is_empty() {
+                    true => self.info("No agents were started in this session."),
+                    false => self.info(&lines.join("\n")),
+                }
+            }
+            ("agents", action) => {
+                let mut words = action.splitn(3, char::is_whitespace).map(str::trim);
+                let command = match (words.next(), words.next(), words.next()) {
+                    (Some("stop"), Some(name), None) => Command::StopAgent { name: name.into() },
+                    (Some("tell"), Some(name), Some(text)) if !text.is_empty() => {
+                        Command::MessageAgent {
+                            name: name.into(),
+                            text: text.into(),
+                        }
+                    }
+                    _ => {
+                        let usage = "Use /agents, /agents stop <name> or /agents tell <name> \
+                                     <message>.";
+                        self.notice(NoticeLevel::Error, usage);
+                        return Next::Go;
+                    }
+                };
+                thread.send(command);
             }
             ("redo", _) => thread.send(Command::Redo),
             ("mcp", _) => self.info(&setup::describe_servers(&self.session.mcp)),

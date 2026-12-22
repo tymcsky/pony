@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    model_info, server_context,
+    model_info, server_context, server_slots,
 };
 
 const NAME: &str = "openai";
@@ -61,6 +61,12 @@ impl OpenAi {
         let answer = self.authorize(request).send().await.ok()?;
         let body = answer.error_for_status().ok()?.bytes().await.ok()?;
         serde_json::from_slice(&body).ok()
+    }
+
+    /// What llama-server says about how it was started.
+    async fn props(&self) -> Option<Value> {
+        let root = self.base_url.trim_end_matches("/v1");
+        self.get(&format!("{root}/props")).await
     }
 
     async fn listed_size(&self, model: &str) -> Option<u64> {
@@ -149,13 +155,17 @@ impl Provider for OpenAi {
         if self.base_url == BASE_URL {
             return None;
         }
-        // llama-server says how much context it was started with.
-        let root = self.base_url.trim_end_matches("/v1");
-        let props = self.get(&format!("{root}/props")).await;
-        match props.as_ref().and_then(server_context) {
+        match self.props().await.as_ref().and_then(server_context) {
             Some(size) => Some(size),
             None => self.listed_size(model).await,
         }
+    }
+
+    async fn parallel_requests(&self) -> Option<usize> {
+        if self.base_url == BASE_URL {
+            return None;
+        }
+        server_slots(&self.base_url, self.props().await.as_ref())
     }
 }
 

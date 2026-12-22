@@ -3,8 +3,8 @@
 A coding agent for the terminal, written in Rust. It reads and changes the files of a project, runs
 commands, and asks before it does anything that is not harmless.
 
-Pony is one agent in the terminal, and a mode for scripts. Sub-agents, a desktop app and a phone
-client build on the same engine later.
+Pony is an agent in the terminal, which can start other agents, and a mode for scripts. A desktop
+app and a phone client build on the same engine later.
 
 ## Install
 
@@ -71,6 +71,32 @@ something could not be done, so check the result itself.
 | `plan` | blocked until you approve a plan | only commands that only read |
 
 Switch with Shift+Tab or `/mode`, or start with `--mode plan`.
+
+## Agents
+
+Pony can give a part of the work to another agent, for example to search a large project, or to look
+into three things at the same time. Such an agent has a conversation of its own and returns only its
+answer, so the main conversation stays small. Ask for it ("use agents to review each crate"), or let
+the model decide.
+
+- An agent either only reads, or can also change files. Several can read at the same time. Those that
+  change files take turns, because they share the project folder.
+- An agent never may do more than the main one. If it needs your approval, the question names it.
+- `/agents` lists them, `/agents stop <name>` ends the work of one, and `/agents tell <name> <message>`
+  tells it something. If you write a message while Pony waits for its agents, it answers you first.
+- What agents use counts towards `max_cost_usd`.
+
+A local server usually works on one request at a time. Pony asks `llama-server` how many it takes,
+and lets its agents wait for each other. The main conversation goes first. While one agent runs a
+longer command, such as a build, another one uses the model.
+
+```toml
+parallel_requests = 2    # if your server takes more at once, and Pony cannot find that out
+
+[agents]
+enabled = true
+max_running = 4          # how many work at the same time
+```
 
 ## Undo
 

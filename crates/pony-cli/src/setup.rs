@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context, bail};
 use pony_engine::{
-    Approvals, Checkpoints, Gate, Memory, Remember, Settings, Skills, Thread, ThreadConfig,
-    UseSkill,
+    Agents, Approvals, Checkpoints, Gate, Lane, Memory, Remember, Settings, Skills, Thread,
+    ThreadConfig, UseSkill,
     hooks::Hooks,
     settings::{self, Api, SandboxSettings, SearchSettings},
 };
@@ -75,6 +75,7 @@ pub struct Session {
     pub settings: Settings,
     options: Options,
     provider: Arc<dyn Provider>,
+    lane: Arc<Lane>,
     resume: Option<String>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
@@ -152,6 +153,7 @@ impl Session {
         Ok(Session {
             sandbox,
             provider,
+            lane: Arc::new(Lane::new(settings.parallel_requests)),
             skills: Arc::new(skills),
             mcp,
             search,
@@ -189,8 +191,10 @@ impl Session {
             .then(|| Checkpoints::new(home, root));
         let checkpoints = checkpoints.flatten();
         let hidden = hidden_variables(&self.settings);
+        let agents = &self.settings.agents;
         ThreadConfig {
             provider: self.provider.clone(),
+            lane: self.lane.clone(),
             store: self.folders.store(),
             home: home.clone(),
             model,
@@ -207,6 +211,10 @@ impl Session {
             context_tokens: self.settings.context_tokens,
             max_requests: self.options.max_turns,
             max_cost_usd: self.settings.max_cost_usd,
+            agents: agents
+                .enabled
+                .then(|| Arc::new(Agents::new(agents.max_running))),
+            parent: None,
         }
     }
 
@@ -498,7 +506,7 @@ pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
 /// Lets the user choose one of the folder's sessions.
 fn pick(folders: &Folders) -> anyhow::Result<String> {
     let mut sessions = folders.store().list()?;
-    sessions.retain(|session| session.cwd == folders.root);
+    sessions.retain(|session| session.cwd == folders.root && session.parent.is_none());
     if sessions.is_empty() {
         bail!("there is no session to resume in this folder");
     }
@@ -539,7 +547,7 @@ fn age(at_ms: u64) -> String {
 
 pub fn print_sessions(folders: &Folders, all: bool) -> anyhow::Result<()> {
     let mut sessions = folders.store().list()?;
-    sessions.retain(|session| all || session.cwd == folders.root);
+    sessions.retain(|s| s.parent.is_none() && (all || s.cwd == folders.root));
     if sessions.is_empty() {
         println!("No sessions.");
     }
