@@ -33,7 +33,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 pub use background::{Background, JobSummary};
-pub use pony_sandbox::Sandbox;
+pub use pony_sandbox::{Sandbox, check_host};
 pub use read::load_image;
 pub use script::{Finished, run_script};
 pub use shell::{RunCommand, Shell, ShellKind};

@@ -8,8 +8,6 @@ use std::{
 
 use crate::Options;
 
-pub const BLOCKS_NETWORK: bool = true;
-
 #[derive(Debug)]
 pub struct System {
     bwrap: PathBuf,
@@ -31,6 +29,10 @@ impl System {
             }
             Err(error) => Err(format!("cannot start bubblewrap: {error}")),
         }
+    }
+
+    pub fn network(&self) -> Result<(), &str> {
+        Ok(())
     }
 
     pub fn prepare(&self, _: &Options, _: &Path, _: &[PathBuf]) -> io::Result<()> {
@@ -88,3 +90,5 @@ fn find() -> Option<PathBuf> {
 pub fn run_helper(_: impl Iterator<Item = OsString>) -> io::Result<i32> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+pub use crate::no_setup::*;
