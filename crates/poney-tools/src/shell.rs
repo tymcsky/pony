@@ -67,16 +67,21 @@ impl Shell {
                 command.env_remove("BASH_ENV").env_remove("ENV");
             }
             ShellKind::PowerShell => {
-                command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+                command.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
+                command.args(["-OutputFormat", "Text", "-Command"]);
                 // Write UTF-8, and report whether the last command failed, as Bash does.
                 command.arg(format!(
-                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n{script}\n\
+                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
+                     $ProgressPreference = 'SilentlyContinue'\n\
+                     if ($PSStyle) {{ $PSStyle.OutputRendering = 'PlainText' }}\n{script}\n\
                      if ($?) {{ exit 0 }}\n\
-                     if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
+                     if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
                      exit 1"
                 ));
             }
         }
+        // Colours would only cost the model tokens.
+        command.env("NO_COLOR", "1");
         command
     }
 }
@@ -97,7 +102,11 @@ impl RunCommand {
     pub fn new(shell: &Shell) -> Self {
         let syntax = match shell.kind {
             ShellKind::Posix => "",
-            ShellKind::PowerShell => " Write PowerShell, not Bash.",
+            // The version that comes with Windows is older.
+            ShellKind::PowerShell if shell.name().eq_ignore_ascii_case("powershell") => {
+                " Write PowerShell 5.1, not Bash: && and || do not exist, so use ; and if ($?)."
+            }
+            ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
         RunCommand {
             description: format!(

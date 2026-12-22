@@ -1,0 +1,109 @@
+# Poney
+
+A coding agent for the terminal, written in Rust. It reads and changes the files of a project, runs
+commands, and asks before it does anything that is not harmless.
+
+This is the first milestone: one agent in the terminal, and a mode for scripts. Sub-agents, a
+desktop app and a phone client build on the same engine later.
+
+## Install
+
+You need [Rust](https://rustup.rs). On Windows, rustup also offers to install the Visual C++ build tools that
+Rust needs.
+
+```
+git clone https://github.com/tymcsky/poney
+cd poney
+cargo install --path crates/poney-cli --locked
+```
+
+Then save an [Anthropic API key](https://platform.claude.com/settings/keys) in the credential store
+of your system:
+
+```
+poney auth login
+```
+
+Poney uses `ANTHROPIC_API_KEY` instead if it is set. Commands that the agent runs do not see the key.
+
+## Use
+
+Run `poney` in a project folder and write what you want.
+
+| Key | |
+|---|---|
+| Enter | send, also while Poney works |
+| Ctrl+J, or `\` before Enter | new line |
+| Esc | stop the current work |
+| Ctrl+C twice | leave |
+
+`/help` lists the commands, such as `/model`, `/effort`, `/image` and `/commit`.
+`poney --continue` goes on with the latest session of the folder, and `poney --resume` lets you
+choose one.
+
+In scripts, `poney -p` answers one prompt. Nobody can approve anything there, so allow what it needs:
+
+```
+git diff | poney -p "Review this change"
+poney -p "Fix the failing test" --allow "edit(src/**)" --allow "shell(cargo test *)" --output json
+```
+
+## Permissions
+
+Without rules, Poney may read the project, except for files that usually hold secrets, and run a few
+commands that only read, such as `git status`. It asks about everything else.
+
+Rules change that. They go into `~/.poney/config.toml`:
+
+```toml
+model = "claude-opus-5-6"
+effort = "medium"
+max_cost_usd = 5.0
+
+[permissions]
+allow = ["shell(cargo test *)", "edit(src/**)"]
+ask = ["shell(git push *)"]
+deny = ["read(secrets/**)", "edit(Cargo.lock)"]
+```
+
+- A rule names `read`, `edit` or `shell`, with an optional pattern. Deny wins over ask, and ask wins
+  over allow.
+- A command is only allowed if every program in it is. Commands with variables, substitutions,
+  wildcards or redirections always ask, unless `shell` is allowed as a whole.
+- Edits to `.git` and `.poney` always ask.
+- A project can have its own `.poney/config.toml`, and a private `.poney/config.local.toml`. Until
+  you run `poney trust` in the folder, only their `ask` and `deny` rules count.
+
+**These rules are not a sandbox.** A command that you allow can do whatever you can do, including
+reading files that a `read` rule denies.
+
+## Instructions
+
+Poney follows `AGENTS.md` and `CLAUDE.md` in the project, in the folders above it up to the top of the
+repository, and in `~/.poney`.
+
+## What leaves your computer
+
+Your messages, and the files and command output that the agent looks at, go to the Anthropic API.
+Sessions are stored unencrypted in `~/.poney/sessions`. There is no telemetry.
+
+If a safety check of the model declines a request, the API may answer it with another Claude model.
+The default model, Claude Opus 5.6, needs an organization with 30-day data retention.
+
+## Development
+
+```
+cargo test
+cargo clippy --all-targets
+```
+
+| Crate | |
+|---|---|
+| `poney-protocol` | commands and events between the engine and its clients |
+| `poney-store` | saved sessions |
+| `poney-providers` | model APIs |
+| `poney-tools` | files, search and shell |
+| `poney-engine` | the agent loop, permissions and settings |
+| `poney-cli` | the `poney` program |
+
+The tests do not use the network or an API key.
