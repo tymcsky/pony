@@ -25,6 +25,8 @@ const MAX_RETRIES: u32 = 3;
 const MAX_CUT_OFF: u32 = 3;
 /// How many replies in a row may ask only for things that nobody is there to approve.
 const MAX_DECLINED: u32 = 3;
+/// How many calls in one turn may be declined because nobody is there to approve them.
+const MAX_DECLINED_CALLS: usize = 12;
 
 pub struct Worker {
     pub config: ThreadConfig,
@@ -69,6 +71,7 @@ impl Worker {
         let mut requests = 0;
         let mut cut_off = 0;
         let mut declined = 0;
+        let mut declined_calls = 0;
         let mut results = Vec::new();
         loop {
             self.add_user_message(std::mem::take(&mut results))?;
@@ -97,12 +100,21 @@ impl Worker {
                         return Ok(TurnStatus::Interrupted);
                     }
                     // Some models would go on trying other ways for ever.
-                    let all_denied = statuses.iter().all(|s| *s == ToolStatus::Denied);
-                    declined = if all_denied { declined + 1 } else { 0 };
-                    if self.config.approvals == Approvals::Decline && declined == MAX_DECLINED {
+                    let denied = statuses
+                        .iter()
+                        .filter(|s| **s == ToolStatus::Denied)
+                        .count();
+                    declined_calls += denied;
+                    declined = if denied == statuses.len() {
+                        declined + 1
+                    } else {
+                        0
+                    };
+                    let stuck = declined >= MAX_DECLINED || declined_calls >= MAX_DECLINED_CALLS;
+                    if self.config.approvals == Approvals::Decline && stuck {
                         self.push(Message::user(results))?;
                         return Err(
-                            "Stopped because the model only asked for calls that are not \
+                            "Stopped because the model kept asking for calls that are not \
                                     allowed. Allow what it needs with --allow."
                                 .into(),
                         );

@@ -48,6 +48,9 @@ git diff | poney -p "Review this change"
 poney -p "Fix the failing test" --allow "edit(src/**)" --allow "shell(cargo test *)" --output json
 ```
 
+The exit code only says whether Poney finished its turn. It is also 0 if the answer says that
+something could not be done, so check the result itself.
+
 ## Permissions
 
 Without rules, Poney may read the project, except for files that usually hold secrets, and run a few

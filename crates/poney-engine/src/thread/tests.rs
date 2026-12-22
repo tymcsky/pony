@@ -313,6 +313,16 @@ async fn a_model_that_only_asks_for_declined_calls_is_stopped() {
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { message } if message.contains("--allow")));
     assert_eq!(f.requests().len(), 3);
+
+    // Allowed calls in between do not let it go on for ever.
+    let steps = (0..30).map(|_| Step::Call(vec![read("a.txt"), write("c.txt")]));
+    let f = Fixture::new(steps.collect());
+    let mut config = f.config();
+    config.approvals = Approvals::Decline;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("write");
+    assert!(matches!(client.turn().await.0, TurnStatus::Failed { .. }));
+    assert_eq!(f.requests().len(), 12);
 }
 
 #[tokio::test]
