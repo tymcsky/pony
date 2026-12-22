@@ -2145,6 +2145,7 @@ dependencies = [
  "keyring",
  "pony-daemon",
  "pony-engine",
+ "pony-local",
  "pony-mcp",
  "pony-protocol",
  "pony-providers",
@@ -2183,6 +2184,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "globset",
+ "pony-local",
  "pony-mcp",
  "pony-protocol",
  "pony-providers",
@@ -2197,7 +2199,21 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "toml_edit",
  "yaml_serde",
+]
+
+[[package]]
+name = "pony-local"
+version = "0.1.0"
+dependencies = [
+ "pony-protocol",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "which",
 ]
 
 [[package]]
@@ -3510,6 +3526,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

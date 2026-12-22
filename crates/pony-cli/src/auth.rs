@@ -17,6 +17,7 @@ use pony_engine::{
     Settings,
     settings::{Api, ModelSettings},
 };
+use pony_protocol::daemon::{KeyInfo, KeySource};
 use pony_providers::{
     Provider,
     anthropic::Anthropic,
@@ -35,16 +36,22 @@ pub enum Action {
     /// Save an API key in the system's credential store
     Login {
         /// Save a key for OpenAI instead of Anthropic
-        #[arg(long)]
+        #[arg(long, conflicts_with = "server")]
         openai: bool,
+        /// Save a key for the server at this address in the settings
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
     },
     /// Show which credentials would be used
     Status,
     /// Delete the saved API key
     Logout {
         /// Delete the key for OpenAI instead of Anthropic
-        #[arg(long)]
+        #[arg(long, conflicts_with = "server")]
         openai: bool,
+        /// Delete the key for the server at this address
+        #[arg(long, value_name = "URL")]
+        server: Option<String>,
     },
 }
 
@@ -117,10 +124,80 @@ pub fn provider_of(name: &str, own: &ModelSettings) -> anyhow::Result<Arc<dyn Pr
     })
 }
 
-/// A server from the settings only gets the key that they name for it.
+/// What the key for a server is saved as.
+pub fn service_of(url: &str) -> String {
+    format!("server {}", url.trim_end_matches('/'))
+}
+
+/// The key that would be used for a server, or for the provider itself.
+pub fn key_for(
+    api: Api,
+    url: Option<&str>,
+    variable: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    match (url, api) {
+        (Some(_), _) => key(url, variable),
+        (None, Api::OpenAi) => openai_key().map(Some),
+        (None, Api::Anthropic) => {
+            let set = env::var(SECRET_VARIABLES[0])
+                .ok()
+                .filter(|key| !key.is_empty());
+            Ok(set.or_else(|| saved_key(ANTHROPIC).ok().flatten()))
+        }
+    }
+}
+
+/// Where the keys come from: for both providers, and for each server in the settings.
+pub fn keys(settings: &Settings) -> Vec<KeyInfo> {
+    let is_set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+    let info = |service: String, variable: Option<&str>| {
+        let source = match variable {
+            Some(name) if is_set(name) => KeySource::Variable { name: name.into() },
+            _ => match saved_key(&service) {
+                Ok(Some(_)) => KeySource::Saved,
+                _ => KeySource::None,
+            },
+        };
+        KeyInfo { service, source }
+    };
+    let mut keys = vec![
+        info(ANTHROPIC.into(), variable()),
+        info(OPENAI.into(), Some(OPENAI_KEY)),
+    ];
+    let main = (&settings.base_url, &settings.api_key_env);
+    let models = settings.models.values();
+    let others = models.map(|own| (&own.base_url, &own.api_key_env));
+    for (url, variable) in std::iter::once(main).chain(others) {
+        let Some(url) = url else { continue };
+        let service = service_of(url);
+        if !keys.iter().any(|key| key.service == service) {
+            keys.push(info(service, variable.as_deref()));
+        }
+    }
+    keys
+}
+
+/// Saves a key, or deletes it.
+pub fn change_key(service: &str, key: Option<&str>) -> anyhow::Result<()> {
+    if ![ANTHROPIC, OPENAI].contains(&service) && !service.starts_with("server ") {
+        bail!("there is no service {service}");
+    }
+    let Some(key) = key.map(str::trim) else {
+        delete_key(service).context("cannot reach the credential store")?;
+        return Ok(());
+    };
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        bail!("that is not an API key");
+    }
+    let saved = entry(service).and_then(|entry| entry.set_password(key));
+    saved.context("cannot save the key in the credential store")
+}
+
+/// A server from the settings only gets the key that is meant for it.
 fn key(url: Option<&str>, variable: Option<&str>) -> anyhow::Result<Option<String>> {
     Ok(match variable {
-        None => None,
+        // One that was saved for exactly this address. Many computers have no credential store.
+        None => url.and_then(|url| saved_key(&service_of(url)).ok().flatten()),
         Some(_) if url.is_none() => bail!("api_key_env in the settings only works with base_url"),
         Some(name) => {
             let key = env::var(name).ok().filter(|key| !key.is_empty());
@@ -171,11 +248,15 @@ fn client(base_url: Option<&str>, key: Option<String>) -> anyhow::Result<Client>
 
 pub fn run(action: &Action) -> anyhow::Result<()> {
     match action {
-        Action::Login { openai } => login(*openai),
+        Action::Login { openai, server } => login(*openai, server.as_deref()),
         Action::Status => status(),
-        Action::Logout { openai } => {
-            let service = if *openai { OPENAI } else { ANTHROPIC };
-            match delete_key(service).context("cannot reach the credential store")? {
+        Action::Logout { openai, server } => {
+            let service = match server {
+                Some(url) => service_of(url),
+                None if *openai => OPENAI.into(),
+                None => ANTHROPIC.into(),
+            };
+            match delete_key(&service).context("cannot reach the credential store")? {
                 true => println!("Deleted the saved API key."),
                 false => println!("No API key was saved."),
             }
@@ -184,10 +265,11 @@ pub fn run(action: &Action) -> anyhow::Result<()> {
     }
 }
 
-fn login(openai: bool) -> anyhow::Result<()> {
-    let (service, name) = match openai {
-        true => (OPENAI, "OpenAI"),
-        false => (ANTHROPIC, "Anthropic"),
+fn login(openai: bool, server: Option<&str>) -> anyhow::Result<()> {
+    let (service, name) = match (server, openai) {
+        (Some(url), _) => (service_of(url), url),
+        (None, true) => (OPENAI.into(), "OpenAI"),
+        (None, false) => (ANTHROPIC.into(), "Anthropic"),
     };
     let key = if io::stdin().is_terminal() {
         rpassword::prompt_password(format!("{name} API key (hidden): "))?
@@ -196,21 +278,20 @@ fn login(openai: bool) -> anyhow::Result<()> {
         io::stdin().read_to_string(&mut key)?;
         key
     };
-    let key = key.trim();
-    if key.is_empty() || key.contains(char::is_whitespace) {
-        bail!("that is not an API key");
+    let saved = change_key(&service, Some(&key));
+    match (server, openai) {
+        (None, _) => {
+            let name = if openai {
+                OPENAI_KEY
+            } else {
+                SECRET_VARIABLES[0]
+            };
+            saved.with_context(|| format!("set {name} instead"))?;
+        }
+        (Some(_), _) => saved?,
     }
-    let variable_name = if openai {
-        OPENAI_KEY
-    } else {
-        SECRET_VARIABLES[0]
-    };
-    let saved = entry(service).and_then(|entry| entry.set_password(key));
-    saved.with_context(|| {
-        format!("cannot save the key in the credential store. Set {variable_name} instead")
-    })?;
     println!("Saved the API key in the system's credential store.");
-    if let Some(name) = variable().filter(|_| !openai) {
+    if let Some(name) = variable().filter(|_| server.is_none() && !openai) {
         println!("Note: {name} is set, and it is used instead of the saved key.");
     }
     Ok(())

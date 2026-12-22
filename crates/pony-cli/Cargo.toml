@@ -24,6 +24,7 @@ futures-util.workspace = true
 keyring.workspace = true
 pony-daemon.workspace = true
 pony-engine.workspace = true
+pony-local.workspace = true
 pony-mcp.workspace = true
 pony-protocol.workspace = true
 pony-providers.workspace = true

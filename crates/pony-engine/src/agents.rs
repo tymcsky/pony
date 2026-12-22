@@ -106,6 +106,7 @@ pub struct Agents {
     copies: bool,
     /// The model of agents whose kind names none. `None` for the one of the parent.
     model: Option<String>,
+    effort: Option<Effort>,
     /// The kinds that the user added.
     roles: Roles,
     /// Copies are made one after the other. The first one also removes old ones.
@@ -147,6 +148,7 @@ impl Agents {
             changing: Semaphore::new(1),
             copies: settings.copies,
             model: settings.model.clone(),
+            effort: settings.effort,
             roles,
             copying: tokio::sync::Mutex::default(),
             user_waits: watch::Sender::new(false),
@@ -490,6 +492,7 @@ impl Agents {
             Some(role) => role.model.as_ref().or(self.model.as_ref()),
             None => self.model.as_ref(),
         };
+        effort = self.effort.unwrap_or(effort);
         if let Some(wanted) = wanted {
             model.clone_from(wanted);
             let own = ModelSettings::find(&self.base().models, wanted);

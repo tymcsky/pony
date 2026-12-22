@@ -21,14 +21,14 @@ const MAX_IN_A_ROW: u32 = 12;
 /// The way to one server. Everyone who uses the server has to share it.
 #[derive(Debug, Default)]
 pub struct Lane {
-    /// The number of requests at the same time that the user set.
-    fixed: Option<usize>,
     state: Mutex<State>,
     changed: Notify,
 }
 
 #[derive(Debug, Default)]
 struct State {
+    /// The number of requests at the same time that the user set.
+    fixed: Option<usize>,
     /// `None` if there is no limit.
     limit: Option<usize>,
     running: usize,
@@ -77,8 +77,8 @@ impl Lane {
     /// `limit` wins over what the server says about itself.
     pub fn new(limit: Option<usize>) -> Self {
         Lane {
-            fixed: limit,
             state: Mutex::new(State {
+                fixed: limit,
                 limit,
                 ..State::default()
             }),
@@ -92,8 +92,20 @@ impl Lane {
 
     /// Takes in how many requests the server works on at once.
     pub fn set_limit(&self, limit: Option<usize>) {
-        self.state().limit = self.fixed.or(limit).map(|limit| limit.max(1));
+        {
+            let mut state = self.state();
+            state.limit = state.fixed.or(limit).map(|limit| limit.max(1));
+        }
         self.changed.notify_waiters();
+    }
+
+    /// Takes in what the user set, after the settings have changed.
+    pub fn fix_limit(&self, limit: Option<usize>) {
+        let changed = std::mem::replace(&mut self.state().fixed, limit) != limit;
+        // What the server said about itself stays.
+        if changed {
+            self.set_limit(limit);
+        }
     }
 
     /// Waits until fewer agents work than the server takes requests. If more of them took turns, each

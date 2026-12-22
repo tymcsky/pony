@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{AgentInfo, Command, Effort, EventEnvelope, Mode, Usage};
 
@@ -83,6 +84,94 @@ pub enum Request {
     /// sessions that are loaded from then on.
     #[serde(rename = "project/trust")]
     Trust { cwd: PathBuf, trusted: bool },
+    /// The user's settings file. The answer is a [`SettingsInfo`].
+    #[serde(rename = "settings/read")]
+    ReadSettings {},
+    /// Changes single settings, and leaves everything else in the file as it is. The answer is the
+    /// new [`SettingsInfo`]. New sessions have the new settings, and so has a session that is opened
+    /// again while it is idle.
+    #[serde(rename = "settings/change")]
+    ChangeSettings {
+        /// The version that the changes are based on.
+        version: String,
+        changes: Vec<SettingChange>,
+    },
+    /// Replaces the text of the settings file. The answer is the new [`SettingsInfo`].
+    #[serde(rename = "settings/write")]
+    WriteSettings { version: String, text: String },
+    /// Which API keys there are. The answer is a list of [`KeyInfo`].
+    #[serde(rename = "settings/keys")]
+    Keys {},
+    /// Saves an API key in the system's credential store, or deletes it. The answer is the new list
+    /// of [`KeyInfo`].
+    #[serde(rename = "settings/save_key")]
+    SaveKey {
+        /// The one of a [`KeyInfo`].
+        service: String,
+        /// `None` deletes it.
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// Asks a server which models it has. The answer is a [`ServerInfo`].
+    #[serde(rename = "settings/check_server")]
+    CheckServer {
+        /// `anthropic` or `openai`, as in the settings.
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        base_url: Option<String>,
+        #[serde(default)]
+        api_key_env: Option<String>,
+    },
+    /// Connects to an MCP server of the settings. The answer is the list of the names of its tools.
+    #[serde(rename = "settings/check_mcp")]
+    CheckMcp { name: String },
+    /// Opens the browser for a sign-in to an MCP server, and waits until it is done.
+    #[serde(rename = "settings/mcp_sign_in")]
+    McpSignIn { name: String },
+    /// Forgets the sign-in to an MCP server.
+    #[serde(rename = "settings/mcp_sign_out")]
+    McpSignOut { name: String },
+    /// The agents that the user or a project describes. The answer is an [`AgentFiles`].
+    #[serde(rename = "settings/agents")]
+    Agents {
+        #[serde(default)]
+        cwd: Option<PathBuf>,
+    },
+    /// Saves an agent of the user. The answer is the new [`AgentFiles`].
+    #[serde(rename = "settings/save_agent")]
+    SaveAgent {
+        /// The file to change. A new one if it is missing.
+        #[serde(default)]
+        file: Option<PathBuf>,
+        agent: AgentText,
+    },
+    #[serde(rename = "settings/delete_agent")]
+    DeleteAgent { file: PathBuf },
+    /// The models that Pony can start on this computer. The answer is a [`LocalStatus`].
+    #[serde(rename = "local/status")]
+    LocalStatus {},
+    /// Starts the server of a model, in place of the one that runs at its address.
+    #[serde(rename = "local/start")]
+    LocalStart { name: String },
+    /// Stops the server at the address of a model.
+    #[serde(rename = "local/stop")]
+    LocalStop { name: String },
+    /// The end of what the server of a model wrote, as text.
+    #[serde(rename = "local/log")]
+    LocalLog { name: String },
+    /// Model files that are probably meant for new models. The answer is a list of [`ModelFile`].
+    #[serde(rename = "local/files")]
+    LocalFiles {},
+    /// Finds the command that starts a server in a script, or in a text. The answer is a
+    /// [`ServerCommand`].
+    #[serde(rename = "local/read_command")]
+    LocalReadCommand {
+        #[serde(default)]
+        script: Option<PathBuf>,
+        #[serde(default)]
+        text: String,
+    },
     /// Stops all sessions and ends the process.
     #[serde(rename = "shutdown")]
     Shutdown {},
@@ -192,4 +281,136 @@ pub struct ModelChoice {
 pub struct SkillChoice {
     pub name: String,
     pub description: String,
+}
+
+/// The user's own settings file.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsInfo {
+    pub path: PathBuf,
+    pub text: String,
+    /// Differs after each change of the file.
+    pub version: String,
+    /// What is set in the file, in its own structure.
+    pub values: Value,
+    /// Why Pony cannot use the file.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SettingChange {
+    /// The names on the way to the setting, such as `agents` and `model`.
+    pub path: Vec<String>,
+    /// `null` removes it, so that the default counts.
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeyInfo {
+    /// `anthropic`, `openai`, or `server` and an address.
+    pub service: String,
+    /// Where the key comes from that is used now.
+    pub source: KeySource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum KeySource {
+    None,
+    /// The system's credential store.
+    Saved,
+    Variable {
+        name: String,
+    },
+}
+
+/// What a server says about itself.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ServerInfo {
+    /// Empty if it has no list.
+    pub models: Vec<String>,
+    /// How many tokens one conversation can have, if it says so.
+    pub context: Option<u64>,
+    /// How many requests it takes at once.
+    pub slots: Option<u64>,
+    /// The file of the model, which only llama-server names.
+    pub model_file: Option<String>,
+}
+
+/// An agent of the user, as its file describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentText {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    /// `None` for the one of all agents.
+    pub model: Option<String>,
+    /// `None` for all tools.
+    pub tools: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentFile {
+    pub file: PathBuf,
+    #[serde(flatten)]
+    pub agent: AgentText,
+    /// Whether it is in Pony's own folder. Pony does not change the files of others.
+    pub editable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AgentFiles {
+    pub agents: Vec<AgentFile>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalState {
+    Stopped,
+    /// The model is being loaded.
+    Starting,
+    Running,
+}
+
+/// A model with a server that Pony can start.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LocalModel {
+    pub name: String,
+    pub url: String,
+    pub state: LocalState,
+    /// How many tokens one conversation can have, while it runs.
+    pub context: Option<u64>,
+    /// How many conversations it works on at once, while it runs.
+    pub slots: Option<u64>,
+    /// What runs at its address instead of it.
+    pub instead: Option<String>,
+    /// Why it ended by itself.
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LocalStatus {
+    pub models: Vec<LocalModel>,
+    pub gpu: Option<Gpu>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Gpu {
+    pub name: String,
+    pub used_mb: u64,
+    pub total_mb: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ModelFile {
+    pub name: String,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+/// A command that starts a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerCommand {
+    pub program: String,
+    pub args: Vec<String>,
 }

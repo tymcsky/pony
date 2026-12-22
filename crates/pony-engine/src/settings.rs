@@ -5,17 +5,22 @@
 //! values and adds to rule lists. A project can always restrict the agent, but it can loosen
 //! nothing until the user trusts the folder.
 
+mod edit;
+
 use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
+use pony_local::{ServerProgram, Startable};
 use pony_mcp::ServerConfig;
 use pony_protocol::{Effort, Usage};
 use pony_providers::{MODELS, Tuning};
 use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
+
+pub use edit::SettingsFile;
 
 use crate::{
     CostLimits,
@@ -115,6 +120,11 @@ pub struct ModelSettings {
     pub top_p: Option<f64>,
     pub top_k: Option<u32>,
     pub min_p: Option<f64>,
+    pub repeat_penalty: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    /// How to start its server, if that is on this computer. This is only read from the user's own
+    /// file too.
+    pub server: Option<ServerProgram>,
 }
 
 impl ModelSettings {
@@ -156,6 +166,8 @@ impl ModelSettings {
             top_p: self.top_p,
             top_k: self.top_k,
             min_p: self.min_p,
+            repeat_penalty: self.repeat_penalty,
+            presence_penalty: self.presence_penalty,
             max_thinking_tokens: self.max_thinking_tokens,
             last_thought: None,
         }
@@ -181,6 +193,7 @@ struct FileAgents {
     max_running: Option<usize>,
     copies: Option<bool>,
     model: Option<String>,
+    effort: Option<Effort>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +206,8 @@ pub struct AgentSettings {
     pub copies: bool,
     /// Their model, unless their kind names one. `None` for the one of the session.
     pub model: Option<String>,
+    /// How hard they work, unless their model has a setting for it. `None` for what the session does.
+    pub effort: Option<Effort>,
 }
 
 impl Default for AgentSettings {
@@ -202,6 +217,7 @@ impl Default for AgentSettings {
             max_running: 4,
             copies: true,
             model: None,
+            effort: None,
         }
     }
 }
@@ -339,11 +355,26 @@ impl Settings {
                 for (name, model) in &mut file.1.models {
                     // The user's server stays, whatever else the project sets for the model.
                     let mine = settings.models.get(name).cloned().unwrap_or_default();
-                    let first = (&mine.provider, &mine.base_url, &mine.api_key_env);
-                    let given = (&model.provider, &model.base_url, &model.api_key_env);
-                    if given != (&None, &None, &None) && given != first {
+                    let of = |model: &ModelSettings| {
+                        let ModelSettings {
+                            provider,
+                            base_url,
+                            api_key_env,
+                            server,
+                            ..
+                        } = model;
+                        (
+                            *provider,
+                            base_url.clone(),
+                            api_key_env.clone(),
+                            server.clone(),
+                        )
+                    };
+                    let given = of(model);
+                    if given != (None, None, None, None) && given != of(&mine) {
                         own.push("the server of a model");
                     }
+                    model.server = mine.server;
                     model.provider = mine.provider;
                     model.base_url = mine.base_url;
                     model.api_key_env = mine.api_key_env;
@@ -360,6 +391,19 @@ impl Settings {
             }
         }
         Ok(settings)
+    }
+
+    /// The models whose servers Pony can start.
+    pub fn startable(&self) -> Vec<Startable> {
+        let models = self.models.iter();
+        let startable = models.filter_map(|(name, own)| {
+            Some(Startable {
+                name: name.clone(),
+                url: own.base_url.clone()?,
+                server: own.server.clone()?,
+            })
+        });
+        startable.collect()
     }
 
     /// The model for an agent that wants `name`, or `None` for the one of the session. Files for
@@ -395,6 +439,12 @@ impl Settings {
             let checked = server.check().map_err(invalid);
             checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
         }
+        for (name, model) in &file.models {
+            if model.server.is_some() && model.base_url.is_none() {
+                let error = format!("the model {name} has a server, so it needs a base_url too");
+                return Err(SettingsError::Invalid(path, error));
+            }
+        }
         for host in &file.sandbox.hosts {
             let checked = pony_tools::check_host(host);
             checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
@@ -419,6 +469,7 @@ impl Settings {
             agents.max_running = file.agents.max_running.unwrap_or(agents.max_running);
             agents.copies = file.agents.copies.unwrap_or(agents.copies);
             agents.model = file.agents.model.or(agents.model.take());
+            agents.effort = file.agents.effort.or(agents.effort);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             self.models.extend(file.models);
@@ -457,6 +508,7 @@ impl Settings {
             || file.agents.max_running.is_some()
             || file.agents.copies.is_some()
             || file.agents.model.is_some()
+            || file.agents.effort.is_some()
             || file.parallel_requests.is_some()
         {
             ignored.push("agent settings");
@@ -496,10 +548,17 @@ fn read(path: &Path) -> Result<Option<(PathBuf, File)>, SettingsError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(SettingsError::Read(path.into(), error)),
     };
-    match toml::from_str(&text) {
-        Ok(file) => Ok(Some((path.into(), file))),
-        Err(error) => Err(SettingsError::Invalid(path.into(), error.to_string())),
-    }
+    Ok(Some((path.into(), parse(path, &text)?)))
+}
+
+fn parse(path: &Path, text: &str) -> Result<File, SettingsError> {
+    toml::from_str(text).map_err(|error| SettingsError::Invalid(path.into(), error.to_string()))
+}
+
+/// Finds everything that would keep Pony from using this text as the user's settings.
+fn check(path: &Path, text: &str) -> Result<(), SettingsError> {
+    let file = parse(path, text)?;
+    Settings::default().add((path.into(), file), true)
 }
 
 #[derive(Default, Deserialize, Serialize)]
