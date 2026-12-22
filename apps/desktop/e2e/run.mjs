@@ -58,7 +58,7 @@ async function open() {
     app = spawn(args[1], [args[2]], { env, stdio: ["ignore", "pipe", "inherit"] });
     const url = await new Promise((resolve) => app.stdout.once("data", (data) => resolve(String(data).trim())));
     browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
-    page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+    page = await browser.newPage({ viewport: { width: Number(process.env.WIDTH ?? 1360), height: 860 } });
     await page.goto(url);
     return;
   }
@@ -195,7 +195,9 @@ try {
     await page.getByLabel("Message", { exact: true }).fill("Let an agent check them");
     await page.keyboard.press("Enter");
     await page.getByText("The agent agrees.").waitFor();
-    await page.getByTitle("Open the conversation of checker").click();
+    // The list beside the chat is hidden in a narrow window, but the menu is always there.
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: /^checker/ }).click();
     await page.getByText("All sums are right.").waitFor();
     await page.getByLabel("Message to checker").fill("Are you sure?");
     await page.keyboard.press("Enter");

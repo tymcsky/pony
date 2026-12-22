@@ -333,7 +333,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
         </IconButton>
       ) : (
         session && (
-          <IconButton className="wide-only" label="Session details" active={rail} onClick={() => useStore.setState({ rail: !rail })}>
+          <IconButton className="wide-only rail-button" label="Session details" active={rail} onClick={() => useStore.setState({ rail: !rail })}>
             <PanelRight size={17} />
           </IconButton>
         )
