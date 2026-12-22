@@ -310,6 +310,10 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .controls { display: flex; align-items: center; gap: 2px; min-width: 0; padding-top: 6px; }
 .control { min-width: 0; padding: 3px 8px; border-color: transparent; background: none; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
 .control.still { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.control.still svg, .control.toggle svg { flex: none; }
+.cut { overflow: hidden; text-overflow: ellipsis; }
+.control.toggle { display: flex; align-items: center; gap: 6px; }
+.control.toggle.on { background: var(--selected); color: var(--ink); }
 .control.mode-plan { color: var(--ribbon); font-weight: 600; }
 .control.mode-accept_edits { color: var(--straw-ink); font-weight: 600; }
 .model-name { overflow: hidden; max-width: 200px; text-overflow: ellipsis; }

@@ -55,6 +55,9 @@ const model = await startModel([
   say("Then I go on without it. All sums are in `sums.txt:2`."),
   // Pony reminds the model of the steps that are still open.
   say("The rest is not needed."),
+  // The session with its own copy of the project.
+  call("write_file", { path: "more.txt", content: "4 + 4 = 8\n" }),
+  say("There is one more now."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -251,6 +254,25 @@ try {
     await file.click();
     await page.locator(".at-line", { hasText: "2 + 2 = 4" }).waitFor();
     await page.keyboard.press("Control+Backslash");
+  });
+  await step("a session in its own copy changes the project only when the user wants it", async () => {
+    await page.keyboard.press("Control+KeyN");
+    await page.getByRole("button", { name: "Own copy" }).click();
+    await shot("9-own-copy");
+    await page.getByLabel("Message", { exact: true }).fill("Write more");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Allow once" }).click();
+    await page.getByText("There is one more now.").waitFor();
+    assert.ok(!existsSync(join(project, "more.txt")));
+    await page.keyboard.press("Control+Shift+D");
+    await page.locator(".panel tr.added", { hasText: "4 + 4 = 8" }).waitFor();
+    await shot("9-copy");
+    await page.locator(".panel").getByRole("button", { name: "Bring into the project" }).click();
+    await page.getByText("Brought the changes into the project").waitFor();
+    assert.equal(readFileSync(join(project, "more.txt"), "utf8").trim(), "4 + 4 = 8");
+    await page.keyboard.press("Control+Backslash");
+    await page.keyboard.press("Control+Shift+Tab");
+    await page.getByText("The rest is not needed.").waitFor();
   });
   const config = () => readFileSync(join(home, "config.toml"), "utf8");
   const saved = async (text) => {

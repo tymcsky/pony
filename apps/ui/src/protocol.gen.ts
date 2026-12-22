@@ -44,6 +44,9 @@ export type Command =
       type: "compact";
     }
   | {
+      type: "bring_back";
+    }
+  | {
       type: "stop_background";
       id: number;
     }
@@ -130,6 +133,18 @@ export type Event =
        */
       conversation: boolean;
       redo: boolean;
+    }
+  | {
+      type: "copy_merged";
+      /**
+       * The files that changed, as paths from the top of the repository.
+       */
+      files: string[];
+      /**
+       * Whether the project changed in the same places of these files. Then only the copy has
+       * both versions, and the project is as before.
+       */
+      conflicts: boolean;
     }
   | {
       type: "turn_started";
@@ -374,7 +389,15 @@ export interface Usage1 {
  */
 export interface SessionInfo {
   session_id: string;
+  /**
+   * The project folder.
+   */
   cwd: string;
+  /**
+   * The folder with the session's own copy of the project. `None` if it works in the project
+   * itself.
+   */
+  copy?: string | null;
   name?: string | null;
   /**
    * The start of the first message.

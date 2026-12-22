@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, Folder, ImagePlus, Plus, Settings2, Slash, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Copy, Folder, ImagePlus, Plus, Settings2, Slash, Square, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Effort, ImageData, Mode } from "../api";
 import type { SessionView } from "../session";
@@ -17,6 +17,8 @@ import {
   setMode,
   slashCommands,
   toast,
+  useFolder,
+  useProject,
   useStore,
 } from "../store";
 import { LocalBar } from "./LocalBar";
@@ -47,9 +49,9 @@ export function Composer({ view }: { view?: SessionView }) {
   const active = useStore((state) => state.active);
   const key = active ?? NEW;
   const draft = useStore((state) => state.drafts[key]) ?? emptyDraft;
-  const session = useStore((state) => (active ? state.sessions[active] : undefined));
-  const folder = useStore((state) => (active ? session?.cwd : state.folder)) ?? null;
-  const project = useStore((state) => (folder ? state.projects[folder] : undefined));
+  const folder = useFolder();
+  const projectFolder = useProject();
+  const project = useStore((state) => (projectFolder ? state.projects[projectFolder] : undefined));
   const connected = useStore((state) => state.connection === "ready");
   const field = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -322,7 +324,7 @@ export function Composer({ view }: { view?: SessionView }) {
           )}
         </div>
       </form>
-      <Controls view={view} folder={folder} />
+      <Controls view={view} folder={projectFolder} />
     </div>
   );
 }
@@ -348,7 +350,7 @@ function useModel(view: SessionView | undefined, folder: string | null): string 
 }
 
 function Controls({ view, folder }: { view?: SessionView; folder: string | null }) {
-  const { active, sessions, projects, newEffort } = useStore();
+  const { active, sessions, projects, newEffort, ownCopy } = useStore();
   const project = folder ? projects[folder] : undefined;
   const session = active ? sessions[active] : undefined;
   const chosenMode = useStore((state) => state.mode);
@@ -387,8 +389,12 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
   return (
     <div className="controls">
       {active ? (
-        <span className="control still" title={folder ?? ""}>
-          <Folder size={14} /> {folder && folderName(folder)}
+        <span className="control still" title={session?.copy ?? folder ?? ""}>
+          <Folder size={14} />
+          <span className="cut">
+            {folder && folderName(folder)}
+            {session?.copy && ", a copy"}
+          </span>
         </span>
       ) : (
         <Menu
@@ -402,6 +408,17 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
           }
           items={folderItems}
         />
+      )}
+      {!active && folder && (
+        <button
+          type="button"
+          className={`control toggle ${ownCopy ? "on" : ""}`}
+          aria-pressed={ownCopy}
+          title="The session works in its own copy of the project, on its own branch. The project changes when you bring the work in"
+          onClick={() => useStore.setState({ ownCopy: !ownCopy })}
+        >
+          <Copy size={14} /> Own copy
+        </button>
       )}
       <Menu
         up

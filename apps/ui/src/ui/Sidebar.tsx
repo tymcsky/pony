@@ -21,6 +21,7 @@ import type { SessionInfo } from "../api";
 import { isActive } from "../session";
 import {
   archive,
+  placeOf,
   attempt,
   branch,
   call,
@@ -267,7 +268,7 @@ export function sessionMenu(session: SessionInfo) {
     {
       label: "Show the folder",
       icon: <FolderOpen size={15} />,
-      onPick: () => void attempt(() => call("app/reveal", { cwd: session.cwd, path: "" })),
+      onPick: () => void attempt(() => call("app/reveal", { cwd: placeOf(session), path: "" })),
     },
     {
       label: session.archived ? "Take out of the archive" : "Archive",

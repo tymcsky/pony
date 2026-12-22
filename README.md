@@ -51,6 +51,17 @@ choose one.
 
 `/branch` goes on in a copy of the session, so you can try something and still return to the old one.
 `pony --continue --branch` does the same at the start. Both sessions share the project's files.
+
+To let several sessions work on one project at the same time, give each its own copy of it: start
+with `pony --copy`, or choose **Own copy** in the app before the first message. Such a copy is a Git
+worktree on a branch of its own, `pony/...`, with your files as they are now, also those that are not
+committed. Nothing changes in the project until you bring the work in with `/merge`, or with **Bring
+into the project** in the app. If the project changed in the same places meanwhile, Pony puts both
+together in the copy first. Files that `.gitignore` names are missing in a copy. List those that it
+needs, such as `.env`, in a file `.worktreeinclude` in the project, in the form of a `.gitignore`.
+The copies are in `~/.pony-worktrees`. Pony removes one when you archive its session in the app, or
+leave the terminal, if the project has all its changes.
+
 `/export` writes the session as Markdown into the project, and `pony export <session>` prints it.
 
 If something does not work, `pony doctor` checks the settings, the model, the sandbox and the rest,

@@ -18,6 +18,7 @@ import type { FileChange, FileContent, FileEntry, Launch, Scope } from "../api";
 import { countLines } from "../diff";
 import {
   attempt,
+  bringBack,
   call,
   closeTerminal,
   describeError,
@@ -77,6 +78,7 @@ function ChangesPane({ cwd }: { cwd: string }) {
   const changes = useStore((state) => state.changes[cwd]);
   const comments = useStore((state) => state.comments[cwd]) ?? NONE;
   const scope = useStore((state) => state.scope);
+  const session = useStore((state) => (state.active ? state.sessions[state.active] : undefined));
   const wanted = useStore((state) => state.openChange);
   const entries = useStore((state) => (state.active ? state.views[state.active]?.entries : undefined));
   const [closed, setClosed] = useState<Record<string, boolean>>({});
@@ -124,6 +126,16 @@ function ChangesPane({ cwd }: { cwd: string }) {
         )}
         {files.length > 0 && <LineCounts {...total} />}
         <span className="space" />
+        {session?.copy && (
+          <button
+            type="button"
+            title="Bring the changes from this copy into the project (/merge)"
+            disabled={session.state !== "idle"}
+            onClick={() => bringBack(session.session_id)}
+          >
+            Bring into the project
+          </button>
+        )}
         <IconButton label="Look again" onClick={() => void refreshChanges(cwd)}>
           <RefreshCw size={15} />
         </IconButton>

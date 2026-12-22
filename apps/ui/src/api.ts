@@ -93,7 +93,7 @@ export interface AgentText {
 export interface Methods {
   "sessions/list": [{ cwd?: string }, SessionInfo[]];
   "sessions/start": [
-    { cwd: string; model?: string | null; effort?: Effort | null; mode?: Mode },
+    { cwd: string; model?: string | null; effort?: Effort | null; mode?: Mode; copy?: boolean },
     SessionInfo,
   ];
   "sessions/open": [{ session_id: string }, SessionInfo];

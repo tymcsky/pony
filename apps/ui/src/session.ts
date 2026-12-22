@@ -29,6 +29,7 @@ export type Entry = { id: string } & (
   | { kind: "notice"; level: NoticeLevel; text: string }
   | { kind: "compacted"; summary: string }
   | { kind: "restored"; files: string[]; conversation: boolean; redo: boolean }
+  | { kind: "merged"; files: string[]; conflicts: boolean }
   | { kind: "turn"; status: TurnStatus; seconds: number; costUsd?: number | null }
 );
 
@@ -141,6 +142,11 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       entries.push({ id, kind: "restored", files, conversation, redo });
       break;
     }
+    case "copy_merged":
+      // From here on, an undo brings no files back.
+      view.canRedo = false;
+      entries.push({ id, kind: "merged", files: event.files, conflicts: event.conflicts });
+      break;
     case "turn_started":
       view.workingSince = at_ms;
       view.activity = "";

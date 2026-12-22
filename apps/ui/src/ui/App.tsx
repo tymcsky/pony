@@ -25,12 +25,15 @@ import {
   openSession,
   openSettings,
   type Pane,
+  placeOf,
   refreshChanges,
   send,
   sendComments,
   sessionTitle,
+  shownFolder,
   togglePane,
   useFolder,
+  useProject,
   useStore,
 } from "../store";
 import { agentsOf, RunningBar } from "./Activity";
@@ -144,7 +147,7 @@ function useKeys(showKeys: () => void) {
         done(() => useStore.setState({ detail: all[(all.indexOf(detail) + 1) % all.length] }));
       } else if (code === "Enter" && pane === "changes" && !(active && views[active]?.approvals.length)) {
         const state = useStore.getState();
-        const cwd = active ? state.sessions[active]?.cwd : state.folder;
+        const cwd = shownFolder(state);
         if (cwd) done(() => void sendComments(cwd));
       }
     };
@@ -171,19 +174,20 @@ export function App() {
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const view = useStore((state) => (active ? (state.views[active] ?? emptyView) : undefined));
   const cwd = useFolder();
+  const project = useProject();
   const keys = useRef<HTMLDialogElement>(null);
   const showKeys = () => keys.current?.showModal();
   useKeys(showKeys);
   useTheme();
   // The user may have changed files elsewhere.
   useEffect(() => {
-    if (!cwd || connection !== "ready") return;
+    if (!cwd || !project || connection !== "ready") return;
     void refreshChanges(cwd);
-    void loadProject(cwd);
+    void loadProject(project);
     const back = () => void refreshChanges(cwd);
     window.addEventListener("focus", back);
     return () => window.removeEventListener("focus", back);
-  }, [cwd, connection]);
+  }, [cwd, project, connection]);
   const title = session ? (view?.name ?? sessionTitle(session)) : "New session";
   useEffect(() => {
     document.title = session ? `${title} – Pony` : "Pony";
@@ -267,7 +271,7 @@ export function App() {
 function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) {
   const { active, agent, pane, paneWide, rail, detail, views, naming } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
-  const changes = useStore((state) => (session ? state.changes[session.cwd] : undefined));
+  const changes = useStore((state) => (session ? state.changes[placeOf(session)] : undefined));
   const agents = agentsOf(session, active ? views[active] : undefined);
   const now = running(agents, session?.background ?? []);
   const atWork = now.agents.length + now.commands.length;
@@ -304,7 +308,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
           {title}
         </h1>
       )}
-      {session && <span className="title-folder">{folderName(session.cwd)}</span>}
+      {session && <span className="title-folder">{folderName(session.cwd)}{session.copy && ", a copy"}</span>}
       <Menu
         label="More"
         className="icon"

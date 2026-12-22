@@ -55,6 +55,8 @@ interface Preferences {
   /** The project of the last new session, and how it was started. */
   folder: string | null;
   mode: Mode;
+  /** Whether a new session gets its own copy of the project. */
+  ownCopy: boolean;
 }
 
 interface State extends Preferences {
@@ -110,6 +112,7 @@ const defaults: Preferences = {
   notify: true,
   folder: null,
   mode: "ask",
+  ownCopy: false,
 };
 
 function loadPreferences(): Preferences {
@@ -293,14 +296,14 @@ function flush() {
     if (!view) continue;
     const own = events.filter((event) => event.thread_id === id);
     views[id] = applyEvents(view, own);
-    const cwd = get().sessions[id]?.cwd;
+    const cwd = placeOf(get().sessions[id]);
     if (!cwd) continue;
     for (const { event } of own) {
       if (event.type === "item_completed" && event.item.kind === "tool_call") {
         foundUrls(cwd, event.item.output);
         if (event.item.diff || event.item.tool === "shell") refreshChangesSoon(cwd);
       }
-      if (["turn_completed", "files_restored"].includes(event.type)) refreshChangesSoon(cwd);
+      if (["turn_completed", "files_restored", "copy_merged"].includes(event.type)) refreshChangesSoon(cwd);
     }
   }
   set({ views });
@@ -338,10 +341,10 @@ export function openSession(id: string | null) {
   if (id) delete unread[id];
   set({ active: id, agent: null, unread, drawer: false, naming: false, openFile: null, openChange: null });
   if (!id) return;
-  const cwd = get().sessions[id]?.cwd;
-  if (cwd) {
-    void refreshChanges(cwd);
-    void loadProject(cwd);
+  const session = get().sessions[id];
+  if (session) {
+    void refreshChanges(placeOf(session));
+    void loadProject(session.cwd);
   }
   if (!get().views[id]) void attempt(() => subscribe(id));
 }
@@ -438,14 +441,14 @@ export function setDraft(key: string, change: Partial<Draft>) {
 export async function sendMessage(text: string, images: ImageData[] = []): Promise<boolean> {
   let id = get().active;
   if (!id) {
-    const { folder: cwd, mode, newModel, newEffort } = get();
+    const { folder: cwd, mode, newModel, newEffort, ownCopy } = get();
     if (!cwd) {
       toast("Choose a project folder first.", true);
       return false;
     }
     const model = newModel ?? undefined;
     const effort = newEffort ?? undefined;
-    const session = await attempt(() => call("sessions/start", { cwd, mode, model, effort }));
+    const session = await attempt(() => call("sessions/start", { cwd, mode, model, effort, copy: ownCopy }));
     if (!session) return false;
     id = session.session_id;
     set((state) => ({
@@ -507,7 +510,15 @@ export async function branch(id: string) {
   toast("This is a copy. The first session stays as it is.");
 }
 
+/** Brings what a session did in its own copy into the project. */
+export function bringBack(id: string) {
+  void send(id, { type: "bring_back" });
+}
+
 export async function archive(id: string, archived: boolean) {
+  const copy = archived && get().sessions[id]?.copy;
+  // An open terminal would keep the copy from being removed.
+  if (copy) for (const { cwd, terminal_id } of get().terminals) if (cwd === copy) closeTerminal(terminal_id);
   const done = await attempt(async () => {
     await call("sessions/archive", { session_id: id, archived });
     return true;
@@ -529,7 +540,22 @@ export function chooseFolder(cwd: string) {
 
 /** The folder that the panes beside the chat show. */
 export function useFolder(): string | null {
+  return useStore(shownFolder);
+}
+export function shownFolder({ active, sessions, folder }: Pick<State, "active" | "sessions" | "folder">): string | null {
+  return active ? placeOf(sessions[active]) : folder;
+}
+
+/** The project that is shown. Its settings count, also for a session in a copy of it. */
+export function useProject(): string | null {
   return useStore(({ active, sessions, folder }) => (active ? (sessions[active]?.cwd ?? null) : folder));
+}
+
+/** The folder that a session works in: its own copy of the project, or the project itself. */
+export function placeOf(session: SessionInfo): string;
+export function placeOf(session?: SessionInfo): string | null;
+export function placeOf(session?: SessionInfo): string | null {
+  return session ? (session.copy ?? session.cwd) : null;
 }
 
 export function sessionTitle(session: Pick<SessionInfo, "name" | "preview">): string {
@@ -542,8 +568,7 @@ export function togglePane(pane: Pane) {
 
 /** Opens a file that a text names. The name can leave out the folders above it. */
 export async function openFile(name: string, line?: number) {
-  const { active, sessions, folder } = get();
-  const cwd = active ? sessions[active]?.cwd : folder;
+  const cwd = shownFolder(get());
   if (!cwd) return;
   let path = name.replace(/\\/g, "/");
   const root = `${cwd.replace(/\\/g, "/").replace(/\/$/, "")}/`;
@@ -659,6 +684,15 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
         description: "Go on in a copy, and keep this session as it is",
         run: () => void branch(active),
       },
+      ...(get().sessions[active]?.copy
+        ? [
+            {
+              name: "merge",
+              description: "Bring the changes from this session's copy into the project",
+              run: () => bringBack(active),
+            },
+          ]
+        : []),
       { name: "new", description: "Start a new session", run: () => openSession(null) },
     );
   }
