@@ -488,7 +488,7 @@ mod tests {
         let branch = store.branch("fix", None).unwrap();
         let (copy, mut other) = store.open(&branch).unwrap();
         assert_eq!(copy.name.as_deref(), Some("fix 2"));
-        assert_eq!(copy.messages, [hello.clone()]);
+        assert_eq!(copy.messages, std::slice::from_ref(&hello));
         assert_eq!(copy.meta.system, meta.system);
         assert!(copy.events.iter().all(|event| event.thread_id == branch));
         let seqs: Vec<_> = copy.events.iter().map(|event| event.seq).collect();
