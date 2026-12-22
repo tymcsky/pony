@@ -26,6 +26,8 @@ pub struct ModelRequest<'a> {
     pub system: &'a str,
     pub tools: &'a [ToolSpec],
     pub messages: &'a [Message],
+    /// How long the reply can be, with what the model thinks. `None` leaves it to the adapter.
+    pub max_output: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

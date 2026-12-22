@@ -898,3 +898,118 @@ async fn notes_reach_the_next_session() {
     let last = f.requests().pop().unwrap();
     assert!(last[0].text().contains("- Use tabs\n</memory>"));
 }
+
+/// The text blocks and results of a message.
+fn texts(message: &Message) -> Vec<&str> {
+    let texts = message.content.iter().filter_map(|block| match block {
+        Block::Text { text } | Block::ToolResult { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+#[tokio::test]
+async fn a_model_that_stops_too_early_goes_on() {
+    let thinking = || Block::Reasoning { text: "Hm.".into() };
+    let f = Fixture::new(vec![
+        Step::Say("Now let me read a.txt:"),
+        Step::Call(vec![("read_file", json!({"path": "a.txt"}))]),
+        Step::Stop(Stop::EndTurn, vec![thinking()]),
+        Step::Stop(Stop::MaxTokens, vec![thinking()]),
+        Step::Stop(Stop::EndTurn, vec![thinking()]),
+        Step::Say("It says one."),
+    ]);
+    let mut client = f.start();
+    client.say("What does a.txt say?");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    // It is asked only twice in a row, and then the user hears of it.
+    let requests = f.requests();
+    assert_eq!(requests.len(), 5);
+    let last = |index: usize| texts(requests[index].last().unwrap()).concat();
+    assert!(last(1).contains("did not do it"));
+    assert!(last(3).contains("no answer and no call"));
+    assert!(last(4).contains("took up all the room"));
+    let told = events.iter().any(|event| {
+        matches!(event, Event::Notice { message, .. } if message.contains("without an answer"))
+    });
+    assert!(told);
+}
+
+#[tokio::test]
+async fn a_model_that_goes_in_circles_is_told_and_then_stopped() {
+    let read = || Step::Call(vec![("read_file", json!({"path": "long.txt"}))]);
+    let f = Fixture::new((0..20).map(|_| read()).collect());
+    let long = "a line of text\n".repeat(50);
+    std::fs::write(f.root.join("long.txt"), &long).unwrap();
+    let mut client = f.start();
+    client.say("Read it.");
+    let (status, _) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { .. }));
+    let requests = f.requests();
+    assert_eq!(requests.len(), 9);
+    let last = |index: usize| texts(requests[index].last().unwrap()).concat();
+    assert!(last(1).contains("a line of text"));
+    assert!(last(2).contains("exactly the same") && !last(2).contains("a line of text"));
+    assert!(!last(2).contains("<note>"));
+    assert!(last(3).contains("You are repeating calls"));
+}
+
+#[tokio::test]
+async fn a_small_model_gets_long_files_in_parts() {
+    let read = |offset| ("read_file", json!({"path": "long.txt", "offset": offset}));
+    let f = Fixture::new(vec![
+        Step::Call(vec![read(1)]),
+        Step::Call(vec![read(1), read(2), read(3), read(4)]),
+        // By now the scripted replies used more than there is, so there is a summary.
+        Step::Say("They read it."),
+        Step::Say("Done."),
+    ]);
+    let long: String = (1..=5000).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(f.root.join("long.txt"), long).unwrap();
+    let config = ThreadConfig {
+        model: "size-50000".into(),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Read it.");
+    let (_, events) = client.turn().await;
+    let results = events.iter().filter_map(|event| match event {
+        Event::ItemCompleted { item } => match &item.kind {
+            ItemKind::ToolCall { output, .. } => Some(output),
+            _ => None,
+        },
+        _ => None,
+    });
+    let results: Vec<_> = results.collect();
+    let first = results[0];
+    assert!(first.len() < 50_000 / 8 * 3 + 300, "{}", first.len());
+    assert!(!first.contains("bytes left out"));
+    assert!(first.contains("of 5000. For more, continue with offset"));
+    let all: usize = results[1..5].iter().map(|text| text.len()).sum();
+    assert!(all < 52_000, "{all}");
+}
+
+#[tokio::test]
+async fn open_tasks_survive_a_summary() {
+    let tasks = json!({"tasks": [
+        {"title": "Read a", "status": "done"},
+        {"title": "Read b", "status": "in_progress"},
+    ]});
+    let (f, mut client) = full_conversation(vec![
+        Step::Say("They read a."),
+        Step::Call(vec![("update_tasks", tasks), read("b.txt")]),
+        // The model is asked about the open task, and by then there is a new summary.
+        Step::Say("Halfway."),
+        Step::Say("They began with b."),
+        Step::Say("That was all."),
+    ]);
+    client.say("first");
+    client.turn().await;
+    client.say("review it");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let last = f.requests().pop().unwrap()[0].text();
+    assert!(last.contains("They began with b."), "{last}");
+    assert!(last.contains("- [in_progress] Read b"), "{last}");
+    assert!(last.contains("at least in part: a.txt, b.txt"), "{last}");
+}

@@ -195,6 +195,9 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
         });
         body["tools"] = tools.collect();
     }
+    if let Some(max) = request.max_output {
+        body["max_tokens"] = max.into();
+    }
     // Other servers can reject optional fields.
     if first_party && is_reasoning_model(request.model) {
         body["reasoning_effort"] = match request.effort {
