@@ -34,8 +34,8 @@ pub struct OpenAi {
     base_url: String,
     key: Option<String>,
     client: reqwest::Client,
-    /// The sizes that the server's list of models gave. That list can be long.
-    sizes: Mutex<HashMap<String, Option<u64>>>,
+    /// What the server's list of models said about some of them. That list can be long.
+    listed: Mutex<HashMap<String, Listed>>,
     /// Whether the server is a llama-server, which has fields of its own.
     is_llama: AtomicBool,
 }
@@ -56,7 +56,7 @@ impl OpenAi {
             base_url: base_url.trim_end_matches('/').into(),
             key,
             client,
-            sizes: Mutex::default(),
+            listed: Mutex::default(),
             is_llama: AtomicBool::new(false),
         })
     }
@@ -89,15 +89,25 @@ impl OpenAi {
         self.get(&format!("{root}/props")).await
     }
 
-    async fn listed_size(&self, model: &str) -> Option<u64> {
-        if let Some(size) = self.sizes.lock().unwrap().get(model) {
-            return *size;
+    async fn listed(&self, model: &str) -> Option<Listed> {
+        if let Some(listed) = self.listed.lock().unwrap().get(model) {
+            return Some(*listed);
         }
         let list = self.get(&format!("{}/models", self.base_url)).await?;
-        let size = model_size(&list, model);
-        self.sizes.lock().unwrap().insert(model.into(), size);
-        size
+        let listed = Listed {
+            size: model_size(&list, model),
+            sees: model_sees(&list, model),
+        };
+        self.listed.lock().unwrap().insert(model.into(), listed);
+        Some(listed)
     }
+}
+
+/// What a list of models says about one of them.
+#[derive(Clone, Copy)]
+struct Listed {
+    size: Option<u64>,
+    sees: Option<bool>,
 }
 
 #[async_trait]
@@ -184,8 +194,21 @@ impl Provider for OpenAi {
         self.is_llama.store(size.is_some(), Ordering::Relaxed);
         match size {
             Some(size) => Some(size),
-            None => self.listed_size(model).await,
+            None => self.listed(model).await?.size,
         }
+    }
+
+    async fn sees_images(&self, model: &str) -> Option<bool> {
+        if self.base_url == BASE_URL {
+            return Some(true);
+        }
+        // llama-server only takes pictures if it was started with the file for them.
+        if let Some(props) = self.props().await
+            && let Some(sees) = props["modalities"]["vision"].as_bool()
+        {
+            return Some(sees);
+        }
+        self.listed(model).await?.sees
     }
 
     async fn parallel_requests(&self) -> Option<usize> {
@@ -209,6 +232,14 @@ fn model_size(list: &Value, model: &str) -> Option<u64> {
         .iter()
         .find_map(|name| model[name].as_u64())
         .filter(|size| *size > 0)
+}
+
+/// Whether a model takes pictures. OpenRouter has a list of what each one takes.
+fn model_sees(list: &Value, model: &str) -> Option<bool> {
+    let models = list["data"].as_array()?;
+    let model = models.iter().find(|entry| entry["id"] == model)?;
+    let takes = model["architecture"]["input_modalities"].as_array()?;
+    Some(takes.iter().any(|kind| kind == "image"))
 }
 
 fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {

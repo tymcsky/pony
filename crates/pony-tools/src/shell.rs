@@ -6,7 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use pony_protocol::model::ToolSpec;
-use pony_sandbox::Sandbox;
+use pony_sandbox::{Guard, Sandbox};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -241,7 +241,7 @@ fn and_then(script: &str) -> Option<String> {
 }
 
 /// Whether the output looks as if the sandbox was in the way.
-fn looks_blocked(output: &str) -> bool {
+pub(crate) fn looks_blocked(output: &str) -> bool {
     let output = output.to_lowercase();
     [
         "permission denied",
@@ -431,36 +431,48 @@ impl Tool for RunCommand {
     }
 }
 
+/// Gets a command ready to run, in the sandbox unless it goes `outside`. The guard has to live as
+/// long as the command.
+pub(crate) async fn command(
+    context: &ToolContext,
+    script: &str,
+    outside: bool,
+) -> Result<(Command, Option<Guard>), String> {
+    let sandbox = context.sandbox.clone().filter(|_| !outside);
+    let guard = match &sandbox {
+        None => None,
+        Some(sandbox) => {
+            let sandbox = sandbox.clone();
+            // This can take a while, and must not be cut off by the time limit.
+            let ready = tokio::task::spawn_blocking(move || sandbox.prepare()).await;
+            let ready = ready.unwrap_or_else(|error| Err(std::io::Error::other(error)));
+            Some(ready.map_err(|error| {
+                format!("The command did not run, because the sandbox cannot be set up: {error}")
+            })?)
+        }
+    };
+    let shell = &context.shell;
+    let mut command = shell.command(script, &context.root, sandbox.as_deref());
+    for name in &context.hidden_env {
+        command.env_remove(name);
+    }
+    // Keep programs from waiting for a person.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true");
+    command.env("PAGER", "cat").env("GIT_PAGER", "cat");
+    Ok((command, guard))
+}
+
 #[async_trait]
 impl Action for Run {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
-        let sandbox = context.sandbox.clone().filter(|_| !self.outside);
-        let guard = match &sandbox {
-            None => None,
-            Some(sandbox) => {
-                let sandbox = sandbox.clone();
-                // This can take a while, and must not be cut off by the time limit.
-                let ready = tokio::task::spawn_blocking(move || sandbox.prepare()).await;
-                match ready.unwrap_or_else(|error| Err(std::io::Error::other(error))) {
-                    Ok(guard) => Some(guard),
-                    Err(error) => {
-                        return ToolOutput::error(format!(
-                            "The command did not run, because the sandbox cannot be set up: {error}"
-                        ));
-                    }
-                }
-            }
+        let sandboxed = context.sandbox.is_some() && !self.outside;
+        let ready = command(context, &self.command, self.outside).await;
+        let (command, guard) = match ready {
+            Ok(ready) => ready,
+            Err(message) => return ToolOutput::error(message),
         };
-        let shell = &context.shell;
-        let mut command = shell.command(&self.command, &context.root, sandbox.as_deref());
-        for name in &context.hidden_env {
-            command.env_remove(name);
-        }
-        // Keep programs from waiting for a person.
-        command
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_EDITOR", "true");
-        command.env("PAGER", "cat").env("GIT_PAGER", "cat");
 
         if let Some(title) = self.background {
             return match context.background.start(command, title, guard) {
@@ -518,7 +530,7 @@ impl Action for Run {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        let hint = match sandbox.is_some() && looks_blocked(&text) {
+        let hint = match sandboxed && looks_blocked(&text) {
             true => {
                 "\n[The sandbox may have caused this. If the command needs more than the sandbox \
                  allows, run it again with outside_sandbox.]"

@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -17,7 +18,7 @@ use pony_providers::{
     ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, cost_usd, model_info,
     shorten_reasoning,
 };
-use pony_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
+use pony_tools::{APP_TOOLS, Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -83,6 +84,8 @@ pub struct Worker {
     pub notes: Vec<String>,
     /// How many tokens the conversation had after the last reply. 0 if that is not known.
     pub used: u64,
+    /// Whether the model can see pictures. `None` if that is not known.
+    pub sees: Option<bool>,
     /// The model whose limit is known.
     pub sized_for: String,
     /// What the user wrote last.
@@ -219,19 +222,26 @@ impl Worker {
     /// Finds out how long a conversation with the current model can be.
     pub async fn find_limit(&mut self) {
         let model = self.shared.model.lock().unwrap().0.clone();
-        let known = match self.config.server(&model) {
+        let (known, sees) = match self.config.server(&model) {
             Ok((Server { provider, lane }, name)) => {
-                let (known, parallel) =
-                    tokio::join!(provider.context_size(name), provider.parallel_requests());
+                let (known, parallel, sees) = tokio::join!(
+                    provider.context_size(name),
+                    provider.parallel_requests(),
+                    provider.sees_images(name)
+                );
                 lane.set_limit(parallel);
-                known
+                (known, sees)
             }
             // The request says why.
-            Err(_) => None,
+            Err(_) => (None, None),
         };
         // The setting is only for models of unknown size, so it does not follow a change of model.
         let own = ModelSettings::find(&self.config.models, &model);
         let own = own.and_then(|settings| settings.context_tokens);
+        self.sees = ModelSettings::find(&self.config.models, &model)
+            .and_then(|settings| settings.images)
+            .or(sees);
+        self.config.context.show_images(self.sees == Some(true));
         let limit = own.or(known).or(self.config.context_tokens);
         *self.shared.limit.lock().unwrap() = limit;
         self.sized_for = model;
@@ -462,6 +472,8 @@ impl Worker {
         let mut hook_rounds = 0;
         let mut results = Vec::new();
         self.steer.start_turn(self.config.agents.is_some());
+        // Agents have only their part, so what they did is checked as a whole later.
+        let can_open = self.tools.contains_key(APP_TOOLS[0]) && self.config.parent.is_none();
         if self.messages.is_empty() {
             let started = self.hooks(HookEvent::SessionStart, None, json!({}), cancel);
             let started = started.await;
@@ -597,7 +609,8 @@ impl Worker {
                     // It may be right to wait for its agents, whose answers start a new turn.
                     let waits = !text.trim().is_empty()
                         && self.config.agents.as_ref().is_some_and(|a| a.any_active());
-                    if !waits && let Some(note) = self.steer.nudge(&text, cut_off) {
+                    let page = can_open && has_page(&self.config.context.root);
+                    if !waits && let Some(note) = self.steer.nudge(&text, cut_off, page) {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
                         continue;
@@ -998,6 +1011,9 @@ impl Worker {
             let Block::ToolResult { text, image, .. } = block else {
                 continue;
             };
+            if *status == ToolStatus::Succeeded {
+                self.steer.follow(&call.name, &call.input);
+            }
             let done = matches!(status, ToolStatus::Succeeded | ToolStatus::Failed);
             let same =
                 done && image.is_none() && self.steer.check_result(&call.name, &call.input, text);
@@ -1019,6 +1035,12 @@ impl Worker {
         if let Some(limit) = *self.shared.limit.lock().unwrap() {
             let max = usize::try_from(limit / 4 * 3).unwrap_or(usize::MAX);
             output.text = clip(&output.text, max.max(2_000));
+        }
+        // Such a server rejects the whole conversation if there is a picture in it.
+        if self.sees == Some(false) && output.image.take().is_some() {
+            output
+                .text
+                .push_str("\n[There is a picture, but you cannot see pictures.]");
         }
         self.shared.hub.emit(Event::ItemCompleted {
             item: item.at(status, output.text.clone()),
@@ -1344,6 +1366,17 @@ impl Streamed {
             shared.hub.emit(Event::ItemCompleted { item });
         }
     }
+}
+
+/// Whether the project looks like something that is opened in a browser.
+fn has_page(root: &Path) -> bool {
+    let files = [
+        "index.html",
+        "public/index.html",
+        "src/index.html",
+        "package.json",
+    ];
+    files.iter().any(|file| root.join(file).is_file())
 }
 
 /// How many bytes the results before the last few steps have, apart from short ones, and with

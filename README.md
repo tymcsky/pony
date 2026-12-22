@@ -228,6 +228,7 @@ temperature = 0.6
 top_p = 0.95
 top_k = 40
 min_p = 0.05                 # llama-server only
+images = false               # whether the model can see pictures, if Pony gets it wrong
 ```
 
 What is not set is left to the server. A model with up to 100K tokens on llama-server may think for a
@@ -284,6 +285,29 @@ service = "searxng"            # or "tavily", "brave", "off"
 url = "http://127.0.0.1:8888"  # only for a server of your own, with json among its search formats
 key_env = "SEARCH_KEY"         # the environment variable with your key; brave needs one
 ```
+
+## Opening what it builds
+
+Pony opens what it has made and uses it before it says that it is done. It gets back what is on the
+screen, the errors, and what changed after each click and key.
+
+| What | How |
+|---|---|
+| Web pages, from a file or a development server | in Chrome, Edge, Chromium or Brave, without a window and without your profile |
+| Programs in a terminal | in a terminal of their own |
+| Windows programs with a window | on your screen, without moving your mouse |
+
+- A page can use this computer and the usual sites for libraries, such as jsDelivr, unpkg and Google
+  Fonts. Everything else is blocked. Pony asks before it opens another site.
+- A Windows program runs outside the sandbox, so Pony asks first. The same is true for a program in a
+  terminal on Windows. A program that reads the keyboard and the mouse directly, as many games do,
+  does not notice the steps of Pony.
+- 3D pages are drawn by the processor, so they run slower than in your own browser.
+- A model that can see gets a picture. The others get it in words: its colours, where something is
+  drawn, and how much of it changed. Pony asks the server whether the model can see. If it is wrong,
+  set `images = true` or `images = false` in the table of the model.
+
+`pony doctor` shows which browser is used. To choose another one, set `PONY_BROWSER` to its path.
 
 ## Sandbox
 
@@ -497,6 +521,7 @@ cargo clippy --all-targets
 | `pony-providers` | model APIs |
 | `pony-tools` | files, search, shell, task list and web pages |
 | `pony-mcp` | tools from MCP servers |
+| `pony-apps` | opens and uses web pages, terminal programs and windows |
 | `pony-sandbox` | limits for commands, one method per system |
 | `pony-engine` | the agent loop, permissions and settings |
 | `pony-daemon` | how the background process and its clients talk to each other |

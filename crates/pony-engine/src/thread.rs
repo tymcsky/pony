@@ -337,6 +337,7 @@ impl Thread {
             told: Mutex::new(Some(told)),
             notes: Vec::new(),
             used,
+            sees: None,
             sized_for: String::new(),
             last_input: String::new(),
             shared: shared.clone(),

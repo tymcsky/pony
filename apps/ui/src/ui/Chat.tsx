@@ -1,4 +1,5 @@
 import {
+  AppWindow,
   ArrowDown,
   Ban,
   Bot,
@@ -264,6 +265,7 @@ function StepIcon({ tool }: { tool: string }) {
   if (["edit_file", "write_file"].includes(tool)) return <FilePenLine size={15} />;
   if (tool === "read_file") return <FileText size={15} />;
   if (["glob", "grep"].includes(tool)) return <Search size={15} />;
+  if (["open_app", "use_app"].includes(tool)) return <AppWindow size={15} />;
   if (tool.startsWith("web_")) return <Globe size={15} />;
   return <Wrench size={15} />;
 }

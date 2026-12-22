@@ -4,6 +4,7 @@
 //! doing it. The engine then asks its permission gate, and only an allowed call reaches
 //! [`Prepared::run`].
 
+mod app;
 mod ask;
 mod background;
 mod edit;
@@ -23,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -34,7 +35,10 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
+use app::Apps;
+pub use app::NAMES as APP_TOOLS;
 pub use background::{Background, JobSummary};
+pub use pony_apps::find_browser;
 pub use pony_sandbox::{Sandbox, check_host};
 pub use read::load_image;
 pub use script::{Finished, run_script};
@@ -51,6 +55,10 @@ pub struct ToolContext {
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
     pub background: Arc<Background>,
+    /// What the model has opened to look at.
+    apps: Apps,
+    /// Whether the model can see pictures.
+    sees: AtomicBool,
     /// How many bytes a result can have, if the model has little room.
     max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
@@ -65,6 +73,8 @@ impl ToolContext {
             hidden_env,
             sandbox: None,
             background: Arc::default(),
+            apps: Apps::default(),
+            sees: AtomicBool::new(false),
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
         }
@@ -84,6 +94,11 @@ impl ToolContext {
     /// The most that a tool returns whose own limit is `bytes`.
     pub fn result_limit(&self, bytes: usize) -> usize {
         self.max_result.load(Ordering::Relaxed).min(bytes)
+    }
+
+    /// Says whether the model can see pictures. Without that, apps are only described in text.
+    pub fn show_images(&self, sees: bool) {
+        self.sees.store(sees, Ordering::Relaxed);
     }
 
     fn mark_seen(&self, path: &Path, bytes: Vec<u8>) {
@@ -272,6 +287,8 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(shell::RunCommand::new(shell, sandbox)),
         Arc::new(background::ReadBackground),
         Arc::new(background::StopBackground),
+        Arc::new(app::OpenApp::new(sandbox)),
+        Arc::new(app::UseApp),
         Arc::new(web::WebFetch),
         Arc::new(tasks::UpdateTasks),
         Arc::new(plan::PresentPlan),
