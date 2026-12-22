@@ -79,7 +79,8 @@ pub fn mode(mode: Mode) -> &'static str {
         }
         Mode::AcceptEdits => {
             "The permission mode is now \"accept edits\": you may change files in the project without \
-             asking. The person still approves commands."
+             asking. The person still approves commands, unless the sandbox keeps them in the \
+             project."
         }
         Mode::Plan => {
             "The permission mode is now \"plan\": change nothing yet. Read what you need, ask the \
