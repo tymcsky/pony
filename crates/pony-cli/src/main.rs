@@ -1,6 +1,7 @@
 //! The `pony` program.
 
 mod auth;
+mod daemon;
 mod doctor;
 mod export;
 mod headless;
@@ -35,7 +36,7 @@ struct Cli {
     options: Options,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct Options {
     /// Answer one prompt and exit. Text from standard input is added to the prompt
     #[arg(short, long, value_name = "PROMPT", num_args = 0..=1, default_missing_value = "")]
@@ -117,6 +118,11 @@ enum Command {
     },
     /// Check that everything Pony needs works here
     Doctor,
+    /// Manage the background process, which holds the sessions of the desktop app
+    Daemon {
+        #[command(subcommand)]
+        action: daemon::Action,
+    },
     /// Manage the API key
     Auth {
         #[command(subcommand)]
@@ -205,6 +211,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             setup::export(&folders, session.as_deref(), output.as_deref())?;
         }
         Some(Command::Doctor) => return doctor::run(&folders).await,
+        Some(Command::Daemon { action }) => return daemon::run(&folders, &action).await,
         Some(Command::Auth { action }) => auth::run(&action)?,
         Some(Command::Trust { remove }) => setup::trust(&folders, !remove)?,
         Some(Command::Sandbox {
