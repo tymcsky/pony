@@ -1,4 +1,5 @@
 import COMMIT from "../../../crates/pony-cli/prompts/commit.md?raw";
+import COORDINATE from "../../../crates/pony-cli/prompts/coordinate.md?raw";
 import INIT from "../../../crates/pony-cli/prompts/init.md?raw";
 import REVIEW from "../../../crates/pony-cli/prompts/review.md?raw";
 import { create } from "zustand";
@@ -63,6 +64,8 @@ interface State extends Preferences {
   views: Record<string, SessionView>;
   /** `null` shows the page for a new session. */
   active: string | null;
+  /** The agent of the active session whose conversation is shown. */
+  agent: string | null;
   drafts: Record<string, Draft>;
   comments: Record<string, Comment[]>;
   projects: Record<string, ProjectInfo>;
@@ -118,6 +121,7 @@ export const useStore = create<State>(() => ({
   sessions: {},
   views: {},
   active: null,
+  agent: null,
   drafts: {},
   comments: {},
   projects: {},
@@ -300,12 +304,17 @@ function foundUrls(cwd: string, text: string) {
 }
 
 async function subscribe(id: string) {
-  const after = get().views[id]?.lastSeq ?? 0;
+  if (agentThreads.has(id)) return follow(id);
   const session = await call("sessions/open", { session_id: id });
   set(({ sessions, views }) => ({
     sessions: { ...sessions, [id]: { ...sessions[id], ...session } },
     views: { ...views, [id]: views[id] ?? emptyView },
   }));
+  await follow(id);
+}
+
+async function follow(id: string) {
+  const after = get().views[id]?.lastSeq ?? 0;
   const { events } = await call("sessions/subscribe", { session_id: id, after });
   // Newer events may have arrived before this answer.
   waiting = [...events, ...waiting.filter((event) => event.thread_id !== id || event.seq > (events.at(-1)?.seq ?? after))];
@@ -315,7 +324,7 @@ async function subscribe(id: string) {
 export function openSession(id: string | null) {
   const unread = { ...get().unread };
   if (id) delete unread[id];
-  set({ active: id, unread, drawer: false, openFile: null, openChange: null });
+  set({ active: id, agent: null, unread, drawer: false, openFile: null, openChange: null });
   if (!id) return;
   const cwd = get().sessions[id]?.cwd;
   if (cwd) {
@@ -323,6 +332,20 @@ export function openSession(id: string | null) {
     void loadProject(cwd);
   }
   if (!get().views[id]) void attempt(() => subscribe(id));
+}
+
+/** Shows the conversation of an agent instead of the one of its session. */
+export function openAgent(id: string | null) {
+  set({ agent: id });
+  if (id && !get().views[id]) void attempt(() => subscribeAgent(id));
+}
+
+const agentThreads = new Set<string>();
+
+async function subscribeAgent(id: string) {
+  agentThreads.add(id);
+  set(({ views }) => ({ views: { ...views, [id]: views[id] ?? emptyView } }));
+  await follow(id);
 }
 
 export async function loadProject(cwd: string) {
@@ -377,7 +400,11 @@ export async function sendMessage(text: string, images: ImageData[] = []): Promi
     }));
     openSession(id);
   }
-  const session = id;
+  return sendTo(id, text, images);
+}
+
+/** Sends a message to a session or an agent. Returns whether it was sent. */
+export async function sendTo(session: string, text: string, images: ImageData[] = []): Promise<boolean> {
   const queue = (change: (queued: string[]) => string[]) =>
     set(({ views }) => {
       const view = views[session] ?? emptyView;
@@ -565,6 +592,15 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       description: "Look for bugs in the current changes, or in what you name",
       takesText: true,
       run: (what) => void sendMessage(`${REVIEW}${what.trim() || UNCOMMITTED}`),
+    },
+    {
+      name: "coordinate",
+      description: "Let several agents work on a goal at the same time",
+      takesText: true,
+      run: (goal) => {
+        if (goal.trim()) prompt(COORDINATE, `The goal: ${goal.trim()}`);
+        else toast("Write the goal after /coordinate.", true);
+      },
     },
     {
       name: "init",

@@ -1,7 +1,7 @@
 import { Check, Circle, CircleDot, GitBranch, GitCommitHorizontal, Square } from "lucide-react";
 import type { SessionInfo } from "../api";
 import type { SessionView } from "../session";
-import { send, slashCommands, useStore } from "../store";
+import { openAgent, send, slashCommands, useStore } from "../store";
 import { LineCounts } from "./Diff";
 import { folderName, IconButton, Meter, shortNumber } from "./parts";
 
@@ -112,10 +112,10 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
             {agents.map((agent) => (
               <li key={agent.name}>
                 <span className={`dot ${agent.state === "working" ? "working" : agent.state}`} />
-                <div>
+                <button type="button" className="agent" title={`Open the conversation of ${agent.name}`} onClick={() => openAgent(agent.id)}>
                   <strong>{agent.name}</strong> <em>{agent.state}</em>
                   <p>{(agent.state === "working" && view.agentActivity[agent.name]) || agent.task}</p>
-                </div>
+                </button>
                 {["working", "waiting"].includes(agent.state) && (
                   <IconButton label={`Stop ${agent.name}`} onClick={() => void send(id, { type: "stop_agent", name: agent.name })}>
                     <Square size={12} />

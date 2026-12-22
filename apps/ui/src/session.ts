@@ -151,7 +151,7 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       let entry: Entry;
       switch (item.kind) {
         case "user_message": {
-          entry = { id: item.id, kind: "user", text: item.text, images: item.images };
+          entry = { id: item.id, kind: "user", text: withoutNote(item.text), images: item.images };
           const queued = view.queued.indexOf(item.text);
           if (done && queued >= 0) view.queued = view.queued.filter((_, index) => index !== queued);
           break;
@@ -323,4 +323,9 @@ export function splitQuestion({ detail, choices = [] }: Approval): { question: s
     end = at;
   }
   return { question: detail.slice(0, end), explanations };
+}
+
+/** An agent finds a note above its task, which says how to answer. The user need not read it. */
+function withoutNote(text: string): string {
+  return text.replace(/^<note>\nAnother agent gave you the task below\.[^]*?\n<\/note>\n+/, "");
 }
