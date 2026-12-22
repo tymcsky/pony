@@ -45,8 +45,6 @@ const model = await startModel([
   say("All sums are right."),
   say("The agent agrees."),
   say("Yes, I counted twice."),
-  // What the agent said also goes to the session.
-  say("It counted twice."),
   [
     ...call("update_tasks", { tasks: [{ title: "Look for more sums", status: "in_progress", agent: "looker" }, { title: "Add them up", status: "pending" }] }),
     ...call("agent", { name: "looker", task: "Look for more sums." }),
@@ -227,7 +225,8 @@ try {
     await page.getByText("The agent agrees.").waitFor();
   });
   await step("the user sees which agent has a task, and can stop it", async () => {
-    await page.getByText("It counted twice.").waitFor();
+    // The talk with the agent did not set the session to work.
+    assert.match(JSON.stringify(model.requests.at(-1).messages.at(-1)), /Are you sure/);
     await page.getByLabel("Message", { exact: true }).fill("Look for more");
     await page.keyboard.press("Enter");
     await page.getByText("1 agent at work").waitFor();
