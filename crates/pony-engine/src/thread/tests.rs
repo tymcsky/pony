@@ -178,7 +178,7 @@ impl Fixture {
             context_tokens: Some(100_000_000),
             models: BTreeMap::new(),
             max_requests: None,
-            max_cost_usd: None,
+            cost_limits: CostLimits::default(),
             lane: Arc::default(),
             agents: None,
             parent: None,
@@ -497,11 +497,26 @@ async fn limits_stop_a_turn() {
 
     let f = Fixture::new(steps());
     let mut config = f.config();
-    config.max_cost_usd = Some(1.0);
+    config.cost_limits.session = Some(1.0);
     let mut client = Client::new(Thread::start(config).unwrap());
     client.say("go");
+    let approval = client.approval().await;
+    assert!(approval.title.contains("$4.00"), "{}", approval.title);
+    client.decide(&approval.id, Decision::Deny { reason: None });
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { message } if message.contains("$4.00")));
+
+    // All sessions of the day count for the other limit.
+    f.script.steps.lock().unwrap().push_back(Step::Say("Done."));
+    let mut config = f.config();
+    config.cost_limits.day = Some(3.0);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let approval = client.approval().await;
+    client.decide(&approval.id, Decision::Allow);
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    client.say("more");
+    assert!(client.approval().await.title.contains("$8.00"));
 }
 
 #[tokio::test]

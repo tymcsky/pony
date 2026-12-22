@@ -6,7 +6,7 @@ use pony_protocol::Mode;
 use pony_tools::Shell;
 use time::{OffsetDateTime, macros::format_description};
 
-use crate::{instructions::Instructions, skills::Skills};
+use crate::{Role, instructions::Instructions, skills::Skills};
 
 /// The system prompt. It is the same for every session, so that providers can cache it. Everything
 /// that differs goes into the first message.
@@ -95,16 +95,47 @@ The permission mode is now \"plan\": change nothing any more. End your work, and
 you have.";
 
 /// The first message for a sub-agent.
-pub fn agent_task(read_only: bool, task: &str) -> String {
+pub fn agent_task(role: Option<&Role>, read_only: bool, task: &str) -> String {
     let limits = match read_only {
         true => "Your task is only to look, so change nothing.",
         false => "Change only what the task needs. Others may be working in the same project.",
+    };
+    let role = match role {
+        Some(role) if !role.instructions.is_empty() => format!(
+            "<role name=\"{}\">\n{}\n</role>\n\n",
+            role.name, role.instructions
+        ),
+        _ => String::new(),
     };
     format!(
         "<note>\nAnother agent gave you the task below. It sees only your last reply, so put \
          everything it needs into that: what you found or changed, with paths and lines, how you \
          checked it, and what you could not do. Nobody answers questions, so decide yourself. \
-         {limits}\n</note>\n\n{task}"
+         {limits}\n</note>\n\n{role}{task}"
+    )
+}
+
+/// What an agent is told in front of its task when it works in a copy of the project.
+pub fn in_copy(project: &Path) -> String {
+    format!(
+        "<note>\nYour project folder is a copy of {}, which others may be changing. When you are \
+         done, your changes to files are merged into it, so do not commit anything or copy files \
+         there. Files that .gitignore names, such as build output and installed packages, are \
+         missing in your copy.\n</note>\n\n",
+        project.display()
+    )
+}
+
+/// What an agent is told when its changes do not fit into the project.
+pub fn conflicts(files: &[String]) -> String {
+    format!(
+        "<note>\nWhile you worked, others changed the same places in the project. Your copy now has \
+         their work too. Look at these files:\n- {}\n\nIn text files, both versions are between \
+         lines that begin with <<<<<<<, ======= and >>>>>>>. Put them together so that the purpose \
+         of both changes is kept, and remove these lines. Any other file here was removed in the \
+         project, or cannot be merged, and is in your version now. Then answer as for your task \
+         before.\n</note>",
+        files.join("\n- ")
     )
 }
 

@@ -52,6 +52,7 @@ const HELP: &str = "\
 /image <file>    attach an image to the next message
 /init            write an AGENTS.md that tells Pony about this project
 /review [what]   look for bugs in the current changes, or in what you name
+/coordinate <goal>  let several agents work on a goal at the same time
 /commit          commit the changes
 /rename <name>   name this session
 /branch [name]   go on in a copy, and keep this session as it is
@@ -66,6 +67,7 @@ Esc stops the current work. Ctrl+C twice leaves.";
 // The desktop app offers the same.
 const COMMIT: &str = include_str!("../prompts/commit.md");
 const INIT: &str = include_str!("../prompts/init.md");
+const COORDINATE: &str = include_str!("../prompts/coordinate.md");
 const REVIEW: &str = include_str!("../prompts/review.md");
 
 const MODES: &str = "\
@@ -899,11 +901,16 @@ impl App {
                 }
             }
             ("agents", "") => {
-                let lines: Vec<_> = thread.agents().iter().map(view::agent_summary).collect();
-                match lines.is_empty() {
-                    true => self.info("No agents were started in this session."),
-                    false => self.info(&lines.join("\n")),
+                let mut lines: Vec<_> = thread.agents().iter().map(view::agent_summary).collect();
+                if lines.is_empty() {
+                    lines.push("No agents were started in this session.".into());
                 }
+                let roles = self.session.roles.all.iter();
+                let roles: Vec<_> = roles.map(|role| role.name.as_str()).collect();
+                if !roles.is_empty() {
+                    lines.push(format!("Your own kinds of agents: {}", roles.join(", ")));
+                }
+                self.info(&lines.join("\n"));
             }
             ("agents", action) => {
                 let mut words = action.splitn(3, char::is_whitespace).map(str::trim);
@@ -995,6 +1002,14 @@ impl App {
             ("review", what) => self.say(&format!("{REVIEW}{what}"), thread),
             ("commit", "") => self.say(COMMIT, thread),
             ("commit", more) => self.say(&format!("{COMMIT}\n\n{more}"), thread),
+            ("coordinate", "") => {
+                self.notice(NoticeLevel::Error, "Use /coordinate <goal>.");
+            }
+            ("coordinate", _) if !self.session.settings.agents.enabled => {
+                let message = "The settings turn agents off, under [agents].";
+                self.notice(NoticeLevel::Error, message);
+            }
+            ("coordinate", goal) => self.say(&format!("{COORDINATE}\n\nThe goal: {goal}"), thread),
             ("branch", _) if self.working_since.is_some() => {
                 self.notice(NoticeLevel::Error, "Stop the current work first.");
             }

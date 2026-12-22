@@ -2186,6 +2186,7 @@ dependencies = [
  "pony-mcp",
  "pony-protocol",
  "pony-providers",
+ "pony-sandbox",
  "pony-store",
  "pony-tools",
  "serde",

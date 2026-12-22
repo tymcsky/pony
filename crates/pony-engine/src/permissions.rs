@@ -208,6 +208,8 @@ pub struct Gate {
     mode: Arc<Mutex<Mode>>,
     /// Nothing may be changed, whatever the mode is.
     read_only: bool,
+    /// The project folder is a copy, so changes to it do not have to ask.
+    free: bool,
 }
 
 impl Gate {
@@ -222,6 +224,7 @@ impl Gate {
             grants: Arc::default(),
             mode: Arc::default(),
             read_only: false,
+            free: false,
         }
     }
 
@@ -236,6 +239,37 @@ impl Gate {
             grants: self.grants.clone(),
             mode: self.mode.clone(),
             read_only: self.read_only || read_only,
+            free: false,
+        }
+    }
+
+    /// The same rules for a copy of the project. The project itself can be read. With `free`,
+    /// changes to files in the copy do not ask.
+    pub fn in_copy(mut self, copy: PathBuf, free: bool) -> Self {
+        let project = std::mem::replace(&mut self.root, copy);
+        self.readable.push(project);
+        self.free = free;
+        self
+    }
+
+    /// Whether these files may be changed. This asks about all of them at once.
+    pub fn check_changes(&self, paths: &[PathBuf]) -> Verdict {
+        let mut question: Option<(String, Option<Grant>)> = None;
+        for path in paths {
+            match self.check_write(path) {
+                Verdict::Allow => {}
+                deny @ Verdict::Deny { .. } => return deny,
+                Verdict::Ask { reason, session } => match &question {
+                    // An answer for the rest of the session has to cover all files.
+                    Some((_, Some(_))) if session.is_none() => question = Some((reason, None)),
+                    Some(_) => {}
+                    None => question = Some((reason, session)),
+                },
+            }
+        }
+        match question {
+            Some((reason, session)) => ask(reason, session),
+            None => Verdict::Allow,
         }
     }
 
@@ -392,10 +426,13 @@ impl Gate {
         if guarded {
             return ask("Changes to Git's and Pony's own files always ask", None);
         }
+        let inside = path.starts_with(&self.root);
+        if self.free && inside {
+            return Verdict::Allow;
+        }
         if let Some(verdict) = restricted {
             return verdict;
         }
-        let inside = path.starts_with(&self.root);
         let accepted = self.mode() == Mode::AcceptEdits || self.has_grant(&Grant::ProjectEdits);
         if self.rules.allow.iter().any(matches) || (inside && accepted) {
             return Verdict::Allow;

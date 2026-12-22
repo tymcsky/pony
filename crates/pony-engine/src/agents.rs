@@ -4,6 +4,7 @@
 //! which only gets the final answer. It follows the parent's permission mode, asks the same user,
 //! and what it uses counts towards the parent's limits. It cannot start agents itself.
 
+mod changes;
 mod tools;
 
 use std::{
@@ -20,13 +21,23 @@ use pony_protocol::{
 use pony_providers::Provider;
 use pony_store::Store;
 use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
-use tokio::sync::{Semaphore, mpsc::UnboundedReceiver, watch};
+use tokio::sync::{
+    OnceCell, Semaphore,
+    mpsc::{UnboundedReceiver, unbounded_channel},
+    watch,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, Gate, Lane, Skills, Thread, ThreadConfig, hooks::Hooks, prompt,
-    settings::ModelSettings, thread::Shared,
+    Approvals, CostLimits, Gate, Lane, Role, Roles, Skills, Thread, ThreadConfig,
+    hooks::Hooks,
+    prompt,
+    settings::{AgentSettings, ModelSettings},
+    thread::Shared,
+    worktree::{self, Worktree},
 };
+
+use changes::Copy;
 
 pub use tools::NAMES as TOOL_NAMES;
 
@@ -54,13 +65,6 @@ impl Kind {
             Kind::Work => "work",
         }
     }
-
-    fn named(name: &str) -> Self {
-        match name {
-            "explore" => Kind::Explore,
-            _ => Kind::Work,
-        }
-    }
 }
 
 /// What agents take over from their parent.
@@ -81,10 +85,12 @@ struct Base {
     context_tokens: Option<u64>,
     models: BTreeMap<String, ModelSettings>,
     max_requests: Option<u32>,
-    max_cost_usd: Option<f64>,
+    cost_limits: CostLimits,
     parent_id: String,
     parent: Weak<Shared>,
 }
+
+type Subscription = (Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>);
 
 /// The sub-agents of one thread.
 pub struct Agents {
@@ -92,8 +98,15 @@ pub struct Agents {
     list: Mutex<Vec<Arc<Agent>>>,
     /// Limits how many work at the same time.
     places: Semaphore,
-    /// Agents that change files share the project's folder, so only one of them works at a time.
+    /// Held while an agent changes the project: by one that has no copy as long as it works, and by
+    /// the others while their changes are merged.
     changing: Semaphore,
+    /// Whether agents that change files get a copy of the project.
+    copies: bool,
+    /// The kinds that the user added.
+    roles: Roles,
+    /// Copies are made one after the other. The first one also removes old ones.
+    copying: tokio::sync::Mutex<bool>,
     /// Whether the user wrote something that the parent has not seen. The parent then stops waiting.
     user_waits: watch::Sender<bool>,
     closing: CancellationToken,
@@ -101,8 +114,13 @@ pub struct Agents {
 
 struct Agent {
     kind: Kind,
+    role: Option<Role>,
     info: Mutex<AgentInfo>,
     thread: Mutex<Option<Thread>>,
+    /// Whether the thread was started or loaded.
+    opened: watch::Sender<bool>,
+    /// `None` if it works in the project itself.
+    copy: OnceCell<Option<Copy>>,
     /// What it answered last. `None` while it is active.
     report: watch::Sender<Option<Report>>,
     /// Whether the parent knows the report.
@@ -118,13 +136,15 @@ struct Report {
 }
 
 impl Agents {
-    /// At most `max_running` agents work at the same time.
-    pub fn new(max_running: usize) -> Self {
+    pub fn new(settings: &AgentSettings, roles: Roles) -> Self {
         Agents {
             base: OnceLock::new(),
             list: Mutex::default(),
-            places: Semaphore::new(max_running.max(1)),
+            places: Semaphore::new(settings.max_running.max(1)),
             changing: Semaphore::new(1),
+            copies: settings.copies,
+            roles,
+            copying: tokio::sync::Mutex::default(),
             user_waits: watch::Sender::new(false),
             closing: CancellationToken::new(),
         }
@@ -171,7 +191,7 @@ impl Agents {
             context_tokens: config.context_tokens,
             models: config.models.clone(),
             max_requests: config.max_requests,
-            max_cost_usd: config.max_cost_usd,
+            cost_limits: config.cost_limits,
             parent_id: id.into(),
             parent: Arc::downgrade(parent),
         };
@@ -180,9 +200,31 @@ impl Agents {
             if info.state.is_active() {
                 info.state = AgentState::Stopped;
             }
-            Arc::new(Agent::new(info))
+            let (kind, role) = self.kind(&info.kind).unwrap_or((Kind::Explore, None));
+            Arc::new(Agent::new(info, kind, role))
         });
         self.list.lock().unwrap().extend(known);
+    }
+
+    /// What the name of a kind stands for.
+    fn kind(&self, name: &str) -> Option<(Kind, Option<Role>)> {
+        for kind in [Kind::Explore, Kind::Work] {
+            if kind.as_str() == name {
+                return Some((kind, None));
+            }
+        }
+        let role = self.roles.find(name)?;
+        let kind = match role.only_reads() {
+            true => Kind::Explore,
+            false => Kind::Work,
+        };
+        Some((kind, Some(role.clone())))
+    }
+
+    fn kinds(&self) -> Vec<&str> {
+        let own = [Kind::Explore, Kind::Work].map(Kind::as_str);
+        let added = self.roles.all.iter().map(|role| role.name.as_str());
+        own.into_iter().chain(added).collect()
     }
 
     fn base(&self) -> &Base {
@@ -275,7 +317,9 @@ impl Agents {
     }
 
     /// Starts an agent. It works until its task is done, whether or not anybody waits for it.
-    fn start(self: &Arc<Self>, name: &str, kind: Kind, task: &str) -> Result<Arc<Agent>, String> {
+    fn start(self: &Arc<Self>, name: &str, kind: &str, task: &str) -> Result<Arc<Agent>, String> {
+        let (does, role) = self.kind(kind).ok_or("There is no such kind of agent.")?;
+        let first = prompt::agent_task(role.as_ref(), does == Kind::Explore, task);
         let agent = {
             let mut list = self.list.lock().unwrap();
             if list.iter().any(|agent| agent.info().name == name) {
@@ -289,21 +333,26 @@ impl Agents {
                     "This session has already started {MAX_AGENTS} agents, which is the limit."
                 ));
             }
-            let first = task.trim().lines().next().unwrap_or_default();
-            let agent = Arc::new(Agent::new(AgentInfo {
-                id: pony_protocol::new_id(),
-                name: name.into(),
-                kind: kind.as_str().into(),
-                task: first.chars().take(200).collect(),
-                state: AgentState::Waiting,
-                usage: Usage::default(),
-                cost_usd: 0.0,
-                cost_incomplete: false,
-            }));
+            let line = task.trim().lines().next().unwrap_or_default();
+            let agent = Arc::new(Agent::new(
+                AgentInfo {
+                    id: pony_protocol::new_id(),
+                    name: name.into(),
+                    kind: kind.into(),
+                    task: line.chars().take(200).collect(),
+                    copy: None,
+                    state: AgentState::Waiting,
+                    usage: Usage::default(),
+                    cost_usd: 0.0,
+                    cost_incomplete: false,
+                },
+                does,
+                role,
+            ));
             list.push(agent.clone());
             agent
         };
-        self.begin(&agent, prompt::agent_task(kind == Kind::Explore, task));
+        self.begin(&agent, first);
         Ok(agent)
     }
 
@@ -331,6 +380,68 @@ impl Agents {
             info.clone()
         };
         self.emit(Event::AgentChanged { agent: info });
+    }
+
+    fn with_id(&self, id: &str) -> Option<Arc<Agent>> {
+        let list = self.list.lock().unwrap();
+        list.iter().find(|agent| agent.info().id == id).cloned()
+    }
+
+    /// Follows the conversation of an agent, like [`Thread::subscribe`]. `None` if there is no agent
+    /// with this identifier.
+    pub(crate) fn subscribe(&self, id: &str, after: u64) -> Option<Subscription> {
+        let agent = self.with_id(id)?;
+        if let Some(thread) = &*agent.thread.lock().unwrap() {
+            return Some(thread.subscribe(after));
+        }
+        // It has not begun, or not since the session was loaded.
+        let saved = self.base().store.read(id);
+        let mut missed = saved.map_or(Vec::new(), |session| session.events);
+        let last = missed.last().map_or(after, |event| event.seq.max(after));
+        missed.retain(|event| event.seq > after);
+        let (sender, receiver) = unbounded_channel();
+        tokio::spawn(async move {
+            let mut opened = agent.opened.subscribe();
+            tokio::select! {
+                () = sender.closed() => return,
+                _ = opened.wait_for(|opened| *opened) => {}
+            }
+            let thread = agent
+                .thread
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|t| t.subscribe(last));
+            let Some((missed, mut later)) = thread else {
+                return;
+            };
+            for event in missed {
+                let _ = sender.send(event);
+            }
+            while let Some(event) = later.recv().await {
+                if sender.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        Some((missed, receiver))
+    }
+
+    /// Passes on what the user does in the conversation of an agent. Returns whether there is one
+    /// with this identifier. The error is a message for the user.
+    pub(crate) fn send(self: &Arc<Self>, id: &str, command: Command) -> Result<bool, String> {
+        let Some(agent) = self.with_id(id) else {
+            return Ok(false);
+        };
+        match command {
+            Command::SendMessage { text, images } if images.is_empty() => {
+                self.tell(&agent, &text)?;
+            }
+            Command::SendMessage { .. } => return Err("Agents cannot get images.".into()),
+            Command::Interrupt => agent.stop.lock().unwrap().cancel(),
+            _ => return Err("That is only possible in the main conversation.".into()),
+        }
+        Ok(true)
     }
 
     /// Tells an agent something. One that is done takes up its work again.
@@ -372,15 +483,19 @@ impl Agents {
         let parent = base.parent.upgrade().ok_or("The session is closed.")?;
         let (model, effort) = parent.model();
         let read_only = agent.kind == Kind::Explore;
-        let tools = base
-            .tools
-            .iter()
-            .filter(|tool| !(read_only && FOR_CHANGES.contains(&tool.spec().name.as_str())));
-        let context = ToolContext::new(
-            base.root.clone(),
-            base.shell.clone(),
-            base.hidden_env.clone(),
-        );
+        let tools = base.tools.iter().filter(|tool| {
+            let name = &tool.spec().name;
+            let role = agent.role.as_ref();
+            role.is_none_or(|role| role.may_use(name))
+                && !(read_only && FOR_CHANGES.contains(&name.as_str()))
+        });
+        let copy = agent.copy.get().and_then(Option::as_ref);
+        let (root, sandbox) = match copy {
+            Some(copy) => (&copy.files.root, &copy.sandbox),
+            None => (&base.root, &base.sandbox),
+        };
+        let gate = base.gate.for_agent(read_only);
+        let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
             provider: base.provider.clone(),
             lane: base.lane.clone(),
@@ -389,8 +504,11 @@ impl Agents {
             model,
             effort,
             tools: tools.cloned().collect(),
-            context: context.with_sandbox(base.sandbox.clone()),
-            gate: Arc::new(base.gate.for_agent(read_only)),
+            context: context.with_sandbox(sandbox.clone()),
+            gate: Arc::new(match copy {
+                Some(copy) => gate.in_copy(copy.files.root.clone(), copy.is_closed()),
+                None => gate,
+            }),
             // The files of the parent's turn are saved, which covers these changes.
             checkpoints: None,
             hooks: base.hooks.clone(),
@@ -400,7 +518,7 @@ impl Agents {
             context_tokens: base.context_tokens,
             models: base.models.clone(),
             max_requests: base.max_requests,
-            max_cost_usd: base.max_cost_usd,
+            cost_limits: base.cost_limits,
             agents: None,
             parent: Some(crate::thread::Parent {
                 id: base.parent_id.clone(),
@@ -425,23 +543,34 @@ impl Agents {
             return Report::failed("Plan mode is on, so only agents of the kind explore can work.");
         }
         let places = async {
+            let copy = self.copy_for(agent).await;
             // In this order, an agent that waits for the folder does not take a place.
-            let changing = match agent.kind {
-                Kind::Work => Some(self.changing.acquire().await),
-                Kind::Explore => None,
+            let changing = match (agent.kind, copy) {
+                (Kind::Work, None) => Some(self.changing.acquire().await),
+                _ => None,
             };
-            (changing, self.places.acquire().await)
+            (changing, self.places.acquire().await, copy)
         };
-        let _places = tokio::select! {
+        let (_changing, _place, copy) = tokio::select! {
             biased;
             () = stop.cancelled() => return stopped(),
             places = places => places,
+        };
+        let text = match copy {
+            Some(copy) => match copy.update().await {
+                Ok(()) => copy.task(&self.base().root, &text),
+                Err(error) => return Report::failed(&error),
+            },
+            None => text,
         };
         let mut events = {
             let mut slot = agent.thread.lock().unwrap();
             if slot.is_none() {
                 match self.open(agent) {
-                    Ok(thread) => *slot = Some(thread),
+                    Ok(thread) => {
+                        *slot = Some(thread);
+                        agent.opened.send_replace(true);
+                    }
                     Err(error) => return Report::failed(&error),
                 }
             }
@@ -455,7 +584,39 @@ impl Agents {
             events
         };
         self.set_state(agent, AgentState::Working);
-        self.follow(agent, &mut events, stop).await
+        let mut rounds = 0;
+        loop {
+            let mut report = self.follow(agent, &mut events, stop).await;
+            let more = || {
+                let thread = agent.thread.lock().unwrap();
+                thread.as_ref().is_some_and(Thread::has_input) && !stop.is_cancelled()
+            };
+            if more() {
+                continue;
+            }
+            if let Some(copy) = copy {
+                rounds += 1;
+                match self.bring_back(agent, copy, report, rounds, stop).await {
+                    Ok(done) => report = done,
+                    Err(conflicts) => {
+                        if let Some(thread) = &*agent.thread.lock().unwrap() {
+                            thread.send(Command::SendMessage {
+                                text: conflicts,
+                                images: Vec::new(),
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
+            let mut info = agent.info.lock().unwrap();
+            if more() {
+                continue;
+            }
+            // From here on, a message starts new work.
+            info.state = report.state;
+            return report;
+        }
     }
 
     /// Passes on what the user needs to see of an agent's work, until it is done.
@@ -541,14 +702,6 @@ impl Agents {
                             decision: Decision::Deny { reason: None },
                         });
                     }
-                    let mut info = agent.info.lock().unwrap();
-                    let more = {
-                        let thread = agent.thread.lock().unwrap();
-                        thread.as_ref().is_some_and(Thread::has_input)
-                    };
-                    if more && !stop.is_cancelled() {
-                        continue;
-                    }
                     let (text, state) = match status {
                         TurnStatus::Completed => (answer, AgentState::Done),
                         TurnStatus::Interrupted => (answer, AgentState::Stopped),
@@ -560,8 +713,6 @@ impl Agents {
                             (format!("{message}{said}"), AgentState::Failed)
                         }
                     };
-                    // From here on, a message starts new work.
-                    info.state = state;
                     return Report { text, state };
                 }
                 _ => {}
@@ -581,6 +732,9 @@ impl Agents {
             if let Some(thread) = thread {
                 Box::pin(thread.close()).await;
             }
+            if let Some(Some(copy)) = agent.copy.get() {
+                copy.files.close().await;
+            }
         }
     }
 
@@ -591,15 +745,18 @@ impl Agents {
 }
 
 impl Agent {
-    fn new(info: AgentInfo) -> Self {
+    fn new(info: AgentInfo, kind: Kind, role: Option<Role>) -> Self {
         let report = (!matches!(info.state, AgentState::Waiting)).then(|| Report {
             text: String::new(),
             state: info.state,
         });
         Agent {
-            kind: Kind::named(&info.kind),
+            kind,
+            role,
             info: Mutex::new(info),
             thread: Mutex::default(),
+            opened: watch::Sender::new(false),
+            copy: OnceCell::new(),
             report: watch::Sender::new(report),
             reported: Mutex::new(true),
             stop: Mutex::default(),
