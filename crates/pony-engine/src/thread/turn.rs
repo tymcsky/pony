@@ -777,6 +777,7 @@ impl Worker {
     ) -> Result<(), String> {
         if let Some(input) = inputs.last() {
             self.last_input.clone_from(&input.text);
+            self.steer.asked(&input.text);
         }
         if !blocks.is_empty() || !inputs.is_empty() {
             blocks.extend(self.take_notes());
