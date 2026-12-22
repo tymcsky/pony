@@ -7,12 +7,12 @@ mod turn;
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 use pony_protocol::{
-    Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode, NoticeLevel,
-    TurnStatus, Usage,
+    AgentInfo, Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode,
+    NoticeLevel, TurnStatus, Usage,
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
@@ -26,7 +26,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Checkpoints, Gate, Memory, Skills,
+    Agents, Checkpoints, Gate, Lane, Memory, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
@@ -50,8 +50,16 @@ pub enum Approvals {
     Decline,
 }
 
+/// The thread that a sub-agent works for.
+pub struct Parent {
+    pub(crate) id: String,
+    pub(crate) shared: Weak<Shared>,
+}
+
 pub struct ThreadConfig {
     pub provider: Arc<dyn Provider>,
+    /// Shared by everyone who uses the same server.
+    pub lane: Arc<Lane>,
     pub store: Store,
     /// Pony's own folder, for the user's instruction files.
     pub home: PathBuf,
@@ -71,11 +79,21 @@ pub struct ThreadConfig {
     pub context_tokens: Option<u64>,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
-    /// The most the whole session may cost.
+    /// The most the whole session may cost, with its sub-agents.
     pub max_cost_usd: Option<f64>,
+    /// `None` if the model cannot start other agents.
+    pub agents: Option<Arc<Agents>>,
+    /// Set for a sub-agent.
+    pub parent: Option<Parent>,
 }
 
 impl ThreadConfig {
+    fn add_agent_tools(&mut self) {
+        if let Some(agents) = &self.agents {
+            self.tools.extend(agents.tools());
+        }
+    }
+
     /// What goes in front of the first message.
     fn opening(&self, instructions: &Instructions) -> String {
         let ToolContext { root, shell, .. } = &self.context;
@@ -120,7 +138,7 @@ enum Job {
 }
 
 /// What the client side and the working task share.
-struct Shared {
+pub(crate) struct Shared {
     hub: Hub,
     inputs: Mutex<VecDeque<Input>>,
     jobs: Mutex<VecDeque<Job>>,
@@ -135,11 +153,31 @@ struct Shared {
     limit: Mutex<Option<u64>>,
 }
 
+impl Shared {
+    pub(crate) fn emit(&self, event: Event) {
+        self.hub.emit(event);
+    }
+
+    /// Lets an idle thread look for something to do.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn model(&self) -> (String, Effort) {
+        self.model.lock().unwrap().clone()
+    }
+
+    fn add_usage(&self, usage: Usage, cost: Option<f64>) {
+        self.totals.lock().unwrap().add(usage, cost);
+    }
+}
+
 /// A handle to a thread. Dropping it stops the work.
 pub struct Thread {
     id: String,
     shared: Arc<Shared>,
     background: Arc<Background>,
+    agents: Option<Arc<Agents>>,
     closing: CancellationToken,
     task: Option<JoinHandle<()>>,
 }
@@ -147,8 +185,13 @@ pub struct Thread {
 impl Thread {
     /// Starts a new session. It must be called inside a Tokio runtime.
     pub fn start(config: ThreadConfig) -> Result<Self, EngineError> {
+        Self::start_as(config, new_id())
+    }
+
+    pub(crate) fn start_as(mut config: ThreadConfig, id: String) -> Result<Self, EngineError> {
+        config.add_agent_tools();
         let meta = SessionMeta {
-            id: new_id(),
+            id,
             created_ms: now_ms(),
             cwd: config.context.root.clone(),
             model: config.model.clone(),
@@ -156,6 +199,7 @@ impl Thread {
             system: prompt::SYSTEM.into(),
             tools: config.tools.iter().map(|tool| tool.spec()).collect(),
             pony_version: env!("CARGO_PKG_VERSION").into(),
+            parent: config.parent.as_ref().map(|parent| parent.id.clone()),
         };
         let writer = config.store.create(meta.clone())?;
         let instructions = instructions::load(&config.home, &config.context.root);
@@ -170,7 +214,8 @@ impl Thread {
 
     /// Continues a saved session. The model and effort of `config` are only used if they are
     /// changed with [`Command::Configure`] afterwards; the session keeps its own.
-    pub fn resume(config: ThreadConfig, id: &str) -> Result<Self, EngineError> {
+    pub fn resume(mut config: ThreadConfig, id: &str) -> Result<Self, EngineError> {
+        config.add_agent_tools();
         let (session, writer) = config.store.open(id)?;
         let Session {
             meta,
@@ -198,6 +243,7 @@ impl Thread {
         let mut history = History::default();
         let mut told = Mode::default();
         let mut used = 0;
+        let mut agents: Vec<AgentInfo> = Vec::new();
         hub.for_each(|event| match event {
             Event::UsageUpdated {
                 usage, cost_usd, ..
@@ -206,6 +252,10 @@ impl Thread {
                 used = usage.context() + usage.output;
             }
             Event::ModeChanged { mode } => told = *mode,
+            Event::AgentChanged { agent } => match agents.iter_mut().find(|a| a.id == agent.id) {
+                Some(known) => known.clone_from(agent),
+                None => agents.push(agent.clone()),
+            },
             event => {
                 if matches!(event, Event::Compacted { .. }) {
                     used = 0;
@@ -213,6 +263,10 @@ impl Thread {
                 history.follow(event);
             }
         });
+        for agent in &agents {
+            totals.add(agent.usage, Some(agent.cost_usd));
+            totals.cost_incomplete |= agent.cost_incomplete;
+        }
         let shared = Arc::new(Shared {
             hub,
             inputs: Mutex::default(),
@@ -238,6 +292,10 @@ impl Thread {
                 shared.hub.notice(NoticeLevel::Info, message);
             }
         });
+        if let Some(own) = &config.agents {
+            own.bind(&config, &meta.id, &shared, agents);
+        }
+        let own_agents = config.agents.clone();
         let mode = shared.gate.mode();
         if mode != told {
             shared.hub.emit(Event::ModeChanged { mode });
@@ -265,6 +323,7 @@ impl Thread {
             id: meta.id,
             shared,
             background,
+            agents: own_agents,
             closing,
             task: Some(task),
         }
@@ -295,6 +354,9 @@ impl Thread {
             Command::SendMessage { text, images } => {
                 let input = Input { text, images };
                 shared.inputs.lock().unwrap().push_back(input);
+                if let Some(agents) = &self.agents {
+                    agents.user_waits(true);
+                }
                 shared.wake.notify_one();
             }
             Command::Interrupt => {
@@ -308,8 +370,10 @@ impl Thread {
             } => {
                 // An approval that is gone was already answered, or its turn was stopped.
                 let waiting = shared.approvals.lock().unwrap().remove(&approval_id);
-                if let Some(waiting) = waiting {
-                    let _ = waiting.send(decision);
+                match (waiting, &self.agents) {
+                    (Some(waiting), _) => drop(waiting.send(decision)),
+                    (None, Some(agents)) => agents.resolve(&approval_id, &decision),
+                    (None, None) => {}
                 }
             }
             Command::Configure { model, effort } => {
@@ -338,12 +402,43 @@ impl Thread {
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
             Command::Redo => self.between_turns(Job::Redo),
             Command::Compact => self.between_turns(Job::Compact),
+            Command::MessageAgent { name, text } => {
+                self.with_agents(|agents| agents.message(&name, &text));
+            }
+            Command::StopAgent { name } => self.with_agents(|agents| agents.stop(&name)),
         }
+    }
+
+    fn with_agents(&self, act: impl FnOnce(&Arc<Agents>) -> Result<(), String>) {
+        let result = match &self.agents {
+            Some(agents) => act(agents),
+            None => Err("This session has no agents.".into()),
+        };
+        if let Err(message) = result {
+            self.shared.hub.notice(NoticeLevel::Error, message);
+        }
+    }
+
+    /// Whether there are messages that the model has not received.
+    pub(crate) fn has_input(&self) -> bool {
+        !self.shared.inputs.lock().unwrap().is_empty()
+    }
+
+    /// The sub-agents of this session.
+    pub fn agents(&self) -> Vec<AgentInfo> {
+        self.agents
+            .as_ref()
+            .map(|agents| agents.list())
+            .unwrap_or_default()
     }
 
     fn between_turns(&self, job: Job) {
         let shared = &self.shared;
-        let busy = shared.turn.lock().unwrap().is_some();
+        let busy = shared.turn.lock().unwrap().is_some()
+            || self
+                .agents
+                .as_ref()
+                .is_some_and(|agents| agents.any_active());
         if busy || !shared.inputs.lock().unwrap().is_empty() {
             let message = "Stop the current work first.";
             shared.hub.notice(NoticeLevel::Error, message);
@@ -372,6 +467,9 @@ impl Thread {
     pub async fn close(mut self) {
         self.closing.cancel();
         self.background.stop_all();
+        if let Some(agents) = &self.agents {
+            agents.close().await;
+        }
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -382,6 +480,9 @@ impl Drop for Thread {
     fn drop(&mut self) {
         self.closing.cancel();
         self.background.stop_all();
+        if let Some(agents) = &self.agents {
+            agents.cancel();
+        }
     }
 }
 
@@ -427,7 +528,7 @@ impl History {
 async fn work(mut worker: Worker, closing: CancellationToken) {
     let shared = worker.shared.clone();
     loop {
-        while shared.inputs.lock().unwrap().is_empty() {
+        while shared.inputs.lock().unwrap().is_empty() && !worker.has_news() {
             let job = shared.jobs.lock().unwrap().pop_front();
             if let Some(job) = job {
                 if let Job::Compact = job {
@@ -494,5 +595,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
     }
 }
 
+#[cfg(test)]
+mod agent_tests;
 #[cfg(test)]
 mod tests;

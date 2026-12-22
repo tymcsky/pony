@@ -54,6 +54,9 @@ struct File {
     context_tokens: Option<u64>,
     checkpoints: Option<bool>,
     memory: Option<bool>,
+    parallel_requests: Option<usize>,
+    #[serde(default)]
+    agents: FileAgents,
     #[serde(default)]
     sandbox: FileSandbox,
     #[serde(default)]
@@ -89,6 +92,30 @@ pub struct SearchSettings {
     pub url: Option<String>,
     /// The environment variable with the key.
     pub key_env: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileAgents {
+    enabled: Option<bool>,
+    max_running: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSettings {
+    /// Whether the model can start other agents.
+    pub enabled: bool,
+    /// How many of them work at the same time.
+    pub max_running: usize,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        AgentSettings {
+            enabled: true,
+            max_running: 4,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -160,6 +187,9 @@ pub struct Settings {
     pub checkpoints: bool,
     /// Whether the model can keep notes for later sessions.
     pub memory: bool,
+    /// How many requests the model's server takes at once, if Pony cannot find that out.
+    pub parallel_requests: Option<usize>,
+    pub agents: AgentSettings,
     pub sandbox: SandboxSettings,
     pub rules: Rules,
     pub mcp: BTreeMap<String, ServerConfig>,
@@ -183,6 +213,8 @@ impl Default for Settings {
             context_tokens: None,
             checkpoints: true,
             memory: true,
+            parallel_requests: None,
+            agents: AgentSettings::default(),
             sandbox: SandboxSettings::default(),
             rules: Rules::default(),
             mcp: BTreeMap::new(),
@@ -256,6 +288,10 @@ impl Settings {
             self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
             self.memory = file.memory.unwrap_or(self.memory);
+            self.parallel_requests = file.parallel_requests.or(self.parallel_requests);
+            let agents = &mut self.agents;
+            agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
+            agents.max_running = file.agents.max_running.unwrap_or(agents.max_running);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             let sandbox = &mut self.sandbox;
@@ -284,6 +320,12 @@ impl Settings {
         }
         if file.memory.is_some() {
             ignored.push("memory setting");
+        }
+        if file.agents.enabled.is_some()
+            || file.agents.max_running.is_some()
+            || file.parallel_requests.is_some()
+        {
+            ignored.push("agent settings");
         }
         if !file.mcp.is_empty() {
             ignored.push("MCP servers");

@@ -68,6 +68,15 @@ pub enum Command {
     Redo,
     /// Replaces the conversation with a summary, to make room. It only works between turns.
     Compact,
+    /// Tells a sub-agent something, while it works or afterwards.
+    MessageAgent {
+        name: String,
+        text: String,
+    },
+    /// Stops the current work of a sub-agent.
+    StopAgent {
+        name: String,
+    },
 }
 
 /// What the agent may do without asking.
@@ -202,6 +211,15 @@ pub enum Event {
         approval_id: String,
         decision: Decision,
     },
+    /// A sub-agent was started, or its state changed.
+    AgentChanged {
+        agent: AgentInfo,
+    },
+    /// What a sub-agent is doing.
+    AgentActivity {
+        name: String,
+        message: String,
+    },
     /// The usage of one model request.
     UsageUpdated {
         model: String,
@@ -233,7 +251,56 @@ pub struct Checkpoint {
 impl Event {
     /// Whether the event is worth keeping once it has been shown.
     pub fn is_durable(&self) -> bool {
-        !matches!(self, Event::ItemDelta { .. } | Event::Activity { .. })
+        !matches!(
+            self,
+            Event::ItemDelta { .. } | Event::Activity { .. } | Event::AgentActivity { .. }
+        )
+    }
+}
+
+/// A sub-agent. It is a thread of its own that reports to the thread which started it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentInfo {
+    /// The identifier of its thread.
+    pub id: String,
+    /// What the other agent and the user call it. No two agents of a thread have the same name.
+    pub name: String,
+    pub kind: String,
+    /// The first line of its task.
+    pub task: String,
+    pub state: AgentState,
+    /// Everything it has used so far.
+    pub usage: Usage,
+    pub cost_usd: f64,
+    /// Whether a model without a known price was used, so that the cost is too low.
+    pub cost_incomplete: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// It starts once fewer others are working.
+    Waiting,
+    Working,
+    Done,
+    Failed,
+    Stopped,
+}
+
+impl AgentState {
+    /// Whether it still has something to do.
+    pub fn is_active(self) -> bool {
+        matches!(self, AgentState::Waiting | AgentState::Working)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentState::Waiting => "waiting",
+            AgentState::Working => "working",
+            AgentState::Done => "done",
+            AgentState::Failed => "failed",
+            AgentState::Stopped => "stopped",
+        }
     }
 }
 
@@ -313,6 +380,9 @@ pub struct Approval {
     /// The call is a question to the user, who can pick one of these with [`Decision::Answer`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// The sub-agent that made the call. `None` if it was the thread itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// The JSON Schema of everything that crosses the protocol.

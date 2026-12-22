@@ -89,6 +89,25 @@ pub fn mode(mode: Mode) -> &'static str {
     }
 }
 
+/// What a sub-agent is told instead when plan mode begins.
+pub const AGENT_PLAN_MODE: &str = "\
+The permission mode is now \"plan\": change nothing any more. End your work, and answer with what \
+you have.";
+
+/// The first message for a sub-agent.
+pub fn agent_task(read_only: bool, task: &str) -> String {
+    let limits = match read_only {
+        true => "Your task is only to look, so change nothing.",
+        false => "Change only what the task needs. Others may be working in the same project.",
+    };
+    format!(
+        "<note>\nAnother agent gave you the task below. It sees only your last reply, so put \
+         everything it needs into that: what you found or changed, with paths and lines, how you \
+         checked it, and what you could not do. Nobody answers questions, so decide yourself. \
+         {limits}\n</note>\n\n{task}"
+    )
+}
+
 /// The facts and instructions that go in front of the first message.
 pub fn opening(
     root: &Path,

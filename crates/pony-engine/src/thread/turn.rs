@@ -205,7 +205,10 @@ impl Worker {
     /// Finds out how long a conversation with the current model can be.
     pub async fn find_limit(&mut self) {
         let model = self.shared.model.lock().unwrap().0.clone();
-        let known = self.config.provider.context_size(&model).await;
+        let provider = &self.config.provider;
+        let (known, parallel) =
+            tokio::join!(provider.context_size(&model), provider.parallel_requests());
+        self.config.lane.set_limit(parallel);
         // The setting is only for models of unknown size, so it does not follow a change of model.
         *self.shared.limit.lock().unwrap() = known.or(self.config.context_tokens);
         self.sized_for = model;
@@ -314,6 +317,9 @@ impl Worker {
             text.push_str(&format!("\nThe person's last message was:\n{last}\n"));
         }
         text.push_str(&self.steer.state());
+        if let Some(agents) = &self.config.agents {
+            text.push_str(&agents.state());
+        }
         let message = Message::user(vec![Block::Text { text }]);
         let saved = self.shared.hub.compact(&message);
         saved.map_err(|error| error.to_string())?;
@@ -326,11 +332,31 @@ impl Worker {
         Ok(TurnStatus::Completed)
     }
 
+    /// Whether a sub-agent finished in the background. That starts a turn of its own.
+    pub fn has_news(&self) -> bool {
+        let agents = self.config.agents.as_ref();
+        agents.is_some_and(|agents| agents.has_news())
+    }
+
+    /// The answers of sub-agents that finished in the background.
+    fn take_news(&self) -> Option<Block> {
+        let limit = *self.shared.limit.lock().unwrap();
+        let max = limit.map_or(usize::MAX, |limit| {
+            usize::try_from(limit / 8 * 3).unwrap_or(usize::MAX)
+        });
+        let news = self.config.agents.as_ref()?.take_news(max);
+        let text = format!("<note>\n{}\n</note>", news.join("\n\n"));
+        (!news.is_empty()).then_some(Block::Text { text })
+    }
+
     /// Tells the model what changed, in front of or after what it gets anyway.
     fn take_notes(&mut self) -> Option<Block> {
         let mode = self.shared.gate.mode();
         if self.told.lock().unwrap().replace(mode) != Some(mode) {
-            self.notes.push(prompt::mode(mode).into());
+            self.notes.push(match (&self.config.parent, mode) {
+                (Some(_), Mode::Plan) => prompt::AGENT_PLAN_MODE.into(),
+                _ => prompt::mode(mode).into(),
+            });
         }
         self.notes
             .extend(self.config.context.background.take_ended());
@@ -378,6 +404,7 @@ impl Worker {
             self.notes.extend(started.output);
         }
         loop {
+            results.extend(self.take_news());
             if self.shared.model.lock().unwrap().0 != self.sized_for {
                 self.find_limit().await;
             }
@@ -498,10 +525,13 @@ impl Worker {
                     if !reply.message.content.is_empty() {
                         self.push(reply.message)?;
                     }
-                    if !self.shared.inputs.lock().unwrap().is_empty() {
+                    if !self.shared.inputs.lock().unwrap().is_empty() || self.has_news() {
                         continue;
                     }
-                    if let Some(note) = self.steer.nudge(&text, cut_off) {
+                    // It may be right to wait for its agents, whose answers start a new turn.
+                    let waits = !text.trim().is_empty()
+                        && self.config.agents.as_ref().is_some_and(|a| a.any_active());
+                    if !waits && let Some(note) = self.steer.nudge(&text, cut_off) {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
                         continue;
@@ -550,7 +580,11 @@ impl Worker {
                 "Stopped after {requests} model requests, the limit."
             ));
         }
-        let cost = self.shared.totals.lock().unwrap().cost_usd;
+        // What a sub-agent uses counts for the whole session.
+        let parent = self.config.parent.as_ref();
+        let parent = parent.and_then(|parent| parent.shared.upgrade());
+        let totals = &parent.as_ref().unwrap_or(&self.shared).totals;
+        let cost = totals.lock().unwrap().cost_usd;
         match self.config.max_cost_usd {
             Some(max) if cost >= max => Err(format!(
                 "Stopped because the session has cost ${cost:.2} and the limit is ${max:.2}."
@@ -596,6 +630,9 @@ impl Worker {
     /// Takes what the user wrote, without what a hook holds back. Also returns whether one did.
     async fn take_inputs(&mut self, cancel: &CancellationToken) -> (Vec<Input>, bool) {
         let inputs: Vec<_> = self.shared.inputs.lock().unwrap().drain(..).collect();
+        if let Some(agents) = &self.config.agents {
+            agents.user_waits(false);
+        }
         let mut kept = Vec::new();
         let mut held_back = false;
         for input in inputs {
@@ -678,6 +715,16 @@ impl Worker {
                 messages,
                 max_output: self.max_output(&model, purpose),
             };
+            let is_main = self.config.parent.is_none();
+            let on_wait = || {
+                let message = "Waiting until the model is free".to_owned();
+                hub.emit(Event::Activity { message });
+            };
+            let permit = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(None),
+                permit = self.config.lane.enter(&self.session_id, is_main, on_wait) => permit,
+            };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
             let send = self.config.provider.send(request, &sender);
@@ -701,6 +748,9 @@ impl Worker {
             let error = match outcome {
                 None => return Ok(None),
                 Some(Ok(reply)) => {
+                    if reply.stop == Stop::ToolUse {
+                        permit.keep();
+                    }
                     self.record_usage(&reply);
                     return Ok(Some(reply));
                 }
@@ -717,6 +767,7 @@ impl Worker {
                     too_long: error.too_long,
                 });
             }
+            drop(permit);
             let delay = Duration::from_secs(1 << retries);
             retries += 1;
             let seconds = delay.as_secs();
@@ -740,7 +791,11 @@ impl Worker {
 
     fn record_usage(&self, reply: &ModelReply) {
         let cost = cost_usd(&reply.model, &reply.usage);
-        self.shared.totals.lock().unwrap().add(reply.usage, cost);
+        self.shared.add_usage(reply.usage, cost);
+        let parent = self.config.parent.as_ref();
+        if let Some(parent) = parent.and_then(|parent| parent.shared.upgrade()) {
+            parent.add_usage(reply.usage, cost);
+        }
         self.shared.hub.emit(Event::UsageUpdated {
             model: reply.model.clone(),
             usage: reply.usage,
@@ -993,6 +1048,7 @@ impl Worker {
                 reason,
                 session_scope: session.as_ref().map(|grant| grant.describe(root)),
                 choices,
+                agent: None,
             },
         });
         let input = json!({ "title": item.title, "input": item.input });
