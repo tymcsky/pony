@@ -36,31 +36,17 @@ jobs:
           mkdir C:\probe | Out-Null; cd C:\probe
           function probe($c) { Write-Host "=== $c"; $t = Measure-Command { & $pony sandbox -- $c 2>&1 | select -First 12 | Out-Host }; Write-Host "--- exit $LASTEXITCODE $($t.TotalSeconds)s" }
           $tls = 'curl.exe -sS -m 10 https://example.com -o NUL -w "%{http_code}"'
-          $smb = 'Get-Content \\localhost\leak\x.txt'
-          $bash = 'bash -c "echo hi; ls | head -3"'
-          $watch = Start-Job { 1..80 | % { netstat -ano | Select-String '1\.1\.1\.1:'; Start-Sleep -Milliseconds 150 } }
-          probe 'net use \\1.1.1.1\share secret /user:a'
-          probe 'net use \\localhost\leak secret /user:a'
-          Receive-Job $watch -Wait | select -Unique | Out-Host
-          probe $bash
-          probe 'whoami /all'
-          probe 'Get-Location | % Path; cargo init --name x; cargo build; git status --short'
-          Write-Host "##### network = true"
-          Set-Content "$env:PONY_HOME\config.toml" "[sandbox]`nnetwork = true"
-          $watch = Start-Job { 1..80 | % { netstat -ano | Select-String '1\.1\.1\.1:'; Start-Sleep -Milliseconds 150 } }
-          probe 'net use \\1.1.1.1\share secret /user:a'
-          Receive-Job $watch -Wait | select -Unique | Out-Host
-          probe $tls; probe $smb; probe $bash
-          Write-Host "##### hosts"
           Set-Content "$env:PONY_HOME\config.toml" "[sandbox]`nhosts = ['example.com','index.crates.io','static.crates.io','github.com','registry.npmjs.org','pypi.org','files.pythonhosted.org']"
+          $env:PONY_PROBE_USER = 1
           probe $tls
-          Write-Host "##### hosts with a profile"
-          $env:PONY_PROBE_PROFILE = 1
-          probe $tls; probe $bash
+          probe 'bash -c "echo hi; ls | head -3"'
           probe 'git ls-remote https://github.com/rust-lang/log HEAD'
           probe 'Invoke-WebRequest https://example.com | % StatusCode'
-          $env:PONY_PROBE_PROFILE = $null
-          probe 'git -c http.sslBackend=openssl ls-remote https://github.com/rust-lang/log HEAD'
-          probe 'pip download --no-deps six'
-          probe '$env:CARGO_HOME = "C:\probe\home"; cargo add log; cargo fetch'
+          probe 'cargo init --name x; $env:CARGO_HOME = "C:\probe\home"; cargo add log; cargo build'
+          $watch = Start-Job { 1..60 | % { netstat -ano | Select-String '1\.1\.1\.1:'; Start-Sleep -Milliseconds 150 } }
+          probe 'net use \\1.1.1.1\share secret /user:a'
+          probe 'Get-Content \\localhost\leak\x.txt'
+          Receive-Job $watch -Wait | select -Unique | Out-Host
+          $env:PONY_PROBE_PROFILE = 1
+          probe $tls
           exit 0

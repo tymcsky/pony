@@ -723,6 +723,9 @@ fn token(identity: &str) -> io::Result<Token> {
     }
     allowed.extend(COMMON.map(String::from));
     allowed.push(reader());
+    if env::var_os("PONY_PROBE_USER").is_some() {
+        allowed.push(user.clone());
+    }
     let mut descriptor = null_mut();
     // SAFETY: the text ends with a zero, and `Local` frees the result.
     check(unsafe {
