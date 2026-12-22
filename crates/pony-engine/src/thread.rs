@@ -460,6 +460,33 @@ impl Thread {
             .unwrap_or_default()
     }
 
+    /// Follows the conversation of a sub-agent, like [`Thread::subscribe`]. `None` if this session
+    /// has no agent with this identifier.
+    pub fn subscribe_agent(
+        &self,
+        id: &str,
+        after: u64,
+    ) -> Option<(Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>)> {
+        self.agents.as_ref()?.subscribe(id, after)
+    }
+
+    /// Passes on what the user does in the conversation of a sub-agent. Returns whether this
+    /// session has it. The error is a message for the user.
+    pub fn send_to_agent(&self, id: &str, command: Command) -> Result<bool, String> {
+        let Some(agents) = &self.agents else {
+            return Ok(false);
+        };
+        if !agents.list().iter().any(|agent| agent.id == id) {
+            return Ok(false);
+        }
+        // All questions are in one place.
+        if let Command::ResolveApproval { .. } = command {
+            self.send(command);
+            return Ok(true);
+        }
+        agents.send(id, command)
+    }
+
     fn between_turns(&self, job: Job) {
         let shared = &self.shared;
         let busy = shared.turn.lock().unwrap().is_some()

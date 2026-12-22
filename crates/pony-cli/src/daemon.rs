@@ -32,6 +32,8 @@ use crate::{
 /// How long the process stays when nobody uses it.
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
+const NOT_OPEN: &str = "This session is not open.";
+
 #[derive(Subcommand)]
 pub enum Action {
     /// Show whether it runs, and its sessions
@@ -162,7 +164,11 @@ impl Daemon {
 
     fn find(&self, id: &str) -> Result<Arc<Loaded>, String> {
         let loaded = self.loaded.lock().unwrap().get(id).cloned();
-        loaded.ok_or_else(|| "This session is not open.".into())
+        loaded.ok_or_else(|| NOT_OPEN.into())
+    }
+
+    fn all(&self) -> Vec<Arc<Loaded>> {
+        self.loaded.lock().unwrap().values().cloned().collect()
     }
 
     fn list(&self, cwd: Option<PathBuf>) -> Result<Vec<SessionInfo>, String> {
@@ -409,11 +415,20 @@ impl Service for Daemon {
                 session_id,
                 command,
             } => {
-                let loaded = self.find(&session_id)?;
-                let thread = loaded.thread.lock().unwrap();
-                let thread = thread.as_ref().ok_or("This session was just closed.")?;
-                thread.send(command);
-                Value::Null
+                if let Ok(loaded) = self.find(&session_id) {
+                    let thread = loaded.thread.lock().unwrap();
+                    let thread = thread.as_ref().ok_or("This session was just closed.")?;
+                    thread.send(command);
+                    return Ok(Value::Null);
+                }
+                for loaded in self.all() {
+                    if let Some(thread) = &*loaded.thread.lock().unwrap()
+                        && thread.send_to_agent(&session_id, command.clone())?
+                    {
+                        return Ok(Value::Null);
+                    }
+                }
+                return Err(NOT_OPEN.into());
             }
             Request::Branch { session_id, name } => {
                 let id = self.store.branch(&session_id, name.as_deref());
@@ -443,10 +458,16 @@ impl Service for Daemon {
         session_id: &str,
         after: u64,
     ) -> Result<(Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>), String> {
-        let loaded = self.find(session_id)?;
-        let thread = loaded.thread.lock().unwrap();
-        let thread = thread.as_ref().ok_or("This session was just closed.")?;
-        Ok(thread.subscribe(after))
+        if let Ok(loaded) = self.find(session_id) {
+            let thread = loaded.thread.lock().unwrap();
+            let thread = thread.as_ref().ok_or("This session was just closed.")?;
+            return Ok(thread.subscribe(after));
+        }
+        let of_agent = self.all().into_iter().find_map(|loaded| {
+            let thread = loaded.thread.lock().unwrap();
+            thread.as_ref()?.subscribe_agent(session_id, after)
+        });
+        of_agent.ok_or_else(|| NOT_OPEN.into())
     }
 
     fn changes(&self) -> broadcast::Receiver<SessionInfo> {

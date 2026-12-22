@@ -52,6 +52,7 @@ const HELP: &str = "\
 /image <file>    attach an image to the next message
 /init            write an AGENTS.md that tells Pony about this project
 /review [what]   look for bugs in the current changes, or in what you name
+/coordinate <goal>  let several agents work on a goal at the same time
 /commit          commit the changes
 /rename <name>   name this session
 /branch [name]   go on in a copy, and keep this session as it is
@@ -85,6 +86,15 @@ input or a state that leads to it.
 Leave out matters of taste. If there is nothing, say so.
 
 What to review: ";
+
+const COORDINATE: &str = "Reach the goal below as a coordinator. First look at the project only as \
+much as you need to split the work into parts that do not depend on each other and change \
+different files. Then give each part to an agent of its own, all in one reply and with background \
+set. Tell each one everything it needs: the goal, its part, the files, what the others do, and how \
+to check the result. Do not do their work yourself. When an agent is done, look at what it changed \
+and send it back with message_agent if something is missing. Start what depends on a part only \
+after that part is done. At the end, check everything together, and report what was done and what \
+is open. If the goal is too small to split, just do it.\n\nThe goal: ";
 
 const MODES: &str = "\
 ask           asks about each change and each command
@@ -1018,6 +1028,14 @@ impl App {
             ("review", what) => self.say(&format!("{REVIEW}{what}"), thread),
             ("commit", "") => self.say(COMMIT, thread),
             ("commit", more) => self.say(&format!("{COMMIT}\n\n{more}"), thread),
+            ("coordinate", "") => {
+                self.notice(NoticeLevel::Error, "Use /coordinate <goal>.");
+            }
+            ("coordinate", _) if !self.session.settings.agents.enabled => {
+                let message = "The settings turn agents off, under [agents].";
+                self.notice(NoticeLevel::Error, message);
+            }
+            ("coordinate", goal) => self.say(&format!("{COORDINATE}{goal}"), thread),
             ("branch", _) if self.working_since.is_some() => {
                 self.notice(NoticeLevel::Error, "Stop the current work first.");
             }

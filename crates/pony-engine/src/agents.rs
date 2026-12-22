@@ -21,7 +21,11 @@ use pony_protocol::{
 use pony_providers::Provider;
 use pony_store::Store;
 use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
-use tokio::sync::{OnceCell, Semaphore, mpsc::UnboundedReceiver, watch};
+use tokio::sync::{
+    OnceCell, Semaphore,
+    mpsc::{UnboundedReceiver, unbounded_channel},
+    watch,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -86,6 +90,8 @@ struct Base {
     parent: Weak<Shared>,
 }
 
+type Subscription = (Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>);
+
 /// The sub-agents of one thread.
 pub struct Agents {
     base: OnceLock<Base>,
@@ -111,6 +117,8 @@ struct Agent {
     role: Option<Role>,
     info: Mutex<AgentInfo>,
     thread: Mutex<Option<Thread>>,
+    /// Whether the thread was started or loaded.
+    opened: watch::Sender<bool>,
     /// `None` if it works in the project itself.
     copy: OnceCell<Option<Copy>>,
     /// What it answered last. `None` while it is active.
@@ -374,6 +382,68 @@ impl Agents {
         self.emit(Event::AgentChanged { agent: info });
     }
 
+    fn with_id(&self, id: &str) -> Option<Arc<Agent>> {
+        let list = self.list.lock().unwrap();
+        list.iter().find(|agent| agent.info().id == id).cloned()
+    }
+
+    /// Follows the conversation of an agent, like [`Thread::subscribe`]. `None` if there is no agent
+    /// with this identifier.
+    pub(crate) fn subscribe(&self, id: &str, after: u64) -> Option<Subscription> {
+        let agent = self.with_id(id)?;
+        if let Some(thread) = &*agent.thread.lock().unwrap() {
+            return Some(thread.subscribe(after));
+        }
+        // It has not begun, or not since the session was loaded.
+        let saved = self.base().store.read(id);
+        let mut missed = saved.map_or(Vec::new(), |session| session.events);
+        let last = missed.last().map_or(after, |event| event.seq.max(after));
+        missed.retain(|event| event.seq > after);
+        let (sender, receiver) = unbounded_channel();
+        tokio::spawn(async move {
+            let mut opened = agent.opened.subscribe();
+            tokio::select! {
+                () = sender.closed() => return,
+                _ = opened.wait_for(|opened| *opened) => {}
+            }
+            let thread = agent
+                .thread
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|t| t.subscribe(last));
+            let Some((missed, mut later)) = thread else {
+                return;
+            };
+            for event in missed {
+                let _ = sender.send(event);
+            }
+            while let Some(event) = later.recv().await {
+                if sender.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        Some((missed, receiver))
+    }
+
+    /// Passes on what the user does in the conversation of an agent. Returns whether there is one
+    /// with this identifier. The error is a message for the user.
+    pub(crate) fn send(self: &Arc<Self>, id: &str, command: Command) -> Result<bool, String> {
+        let Some(agent) = self.with_id(id) else {
+            return Ok(false);
+        };
+        match command {
+            Command::SendMessage { text, images } if images.is_empty() => {
+                self.tell(&agent, &text)?;
+            }
+            Command::SendMessage { .. } => return Err("Agents cannot get images.".into()),
+            Command::Interrupt => agent.stop.lock().unwrap().cancel(),
+            _ => return Err("That is only possible in the main conversation.".into()),
+        }
+        Ok(true)
+    }
+
     /// Tells an agent something. One that is done takes up its work again.
     pub fn message(self: &Arc<Self>, name: &str, text: &str) -> Result<(), String> {
         let agent = self.find(name)?;
@@ -497,7 +567,10 @@ impl Agents {
             let mut slot = agent.thread.lock().unwrap();
             if slot.is_none() {
                 match self.open(agent) {
-                    Ok(thread) => *slot = Some(thread),
+                    Ok(thread) => {
+                        *slot = Some(thread);
+                        agent.opened.send_replace(true);
+                    }
                     Err(error) => return Report::failed(&error),
                 }
             }
@@ -682,6 +755,7 @@ impl Agent {
             role,
             info: Mutex::new(info),
             thread: Mutex::default(),
+            opened: watch::Sender::new(false),
             copy: OnceCell::new(),
             report: watch::Sender::new(report),
             reported: Mutex::new(true),

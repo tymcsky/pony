@@ -464,3 +464,57 @@ async fn an_agent_of_the_users_own_kind_has_only_its_tools() {
     assert!(answers[1].1.contains("explore, work, reviewer"));
     assert_eq!(client.thread.agents()[0].kind, "reviewer");
 }
+
+#[tokio::test]
+async fn the_user_can_open_the_conversation_of_an_agent() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![agent("one", "TASK-1", "explore")]),
+            Step::Say("Done."),
+            Step::Say("I see."),
+        ],
+        vec![(
+            "TASK-1",
+            vec![Step::Say("first"), Step::Say("second"), Step::Say("third")],
+        )],
+        None,
+    );
+    let mut client = start(&f);
+    client.say("go");
+    client.turn().await;
+    let id = client.thread.agents()[0].id.clone();
+    let said = |events: &[EventEnvelope], text: &str| {
+        let has = |e: &EventEnvelope| matches!(&e.event, Event::ItemCompleted { item } if matches!(&item.kind, pony_protocol::ItemKind::AgentMessage { text: found } if found == text));
+        events.iter().any(has)
+    };
+    let message = |text: &str| Command::SendMessage {
+        text: text.into(),
+        images: vec![],
+    };
+    let (missed, mut later) = client.thread.subscribe_agent(&id, 0).unwrap();
+    assert!(said(&missed, "first"));
+    assert!(client.thread.subscribe_agent("other", 0).is_none());
+    assert!(client.thread.send_to_agent(&id, message("more")).unwrap());
+    while !said(&[later.recv().await.unwrap()], "second") {}
+    // The main conversation hears about it.
+    client.turn().await;
+    assert!(
+        main_requests(&f)
+            .last()
+            .unwrap()
+            .last()
+            .unwrap()
+            .text()
+            .contains("second")
+    );
+
+    // After a restart the agent is only loaded when it gets a message.
+    let session = client.thread.id().to_owned();
+    client.thread.close().await;
+    f.script.steps.lock().unwrap().push_back(Step::Say("Yes."));
+    let client = Client::new(Thread::resume(with_agents(&f), &session).unwrap());
+    let (missed, mut later) = client.thread.subscribe_agent(&id, 0).unwrap();
+    assert!(said(&missed, "second"));
+    client.thread.send_to_agent(&id, message("again")).unwrap();
+    while !said(&[later.recv().await.unwrap()], "third") {}
+}
