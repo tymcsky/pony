@@ -201,6 +201,7 @@ impl Fixture {
             max_requests: None,
             cost_limits: CostLimits::default(),
             agents: None,
+            copy: None,
             parent: None,
         }
     }

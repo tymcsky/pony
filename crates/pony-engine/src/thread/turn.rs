@@ -137,7 +137,7 @@ impl Worker {
         self.emit(Event::CheckpointSaved { checkpoint });
     }
 
-    fn emit(&mut self, event: Event) {
+    pub fn emit(&mut self, event: Event) {
         self.history.follow(&event);
         self.shared.hub.emit(event);
     }
@@ -148,7 +148,7 @@ impl Worker {
                 let last = self.history.checkpoints.last().cloned();
                 let last = last.ok_or("There is nothing to undo.")?;
                 if last.files.is_none() && !conversation {
-                    return Err("The files were not saved before the last turn.".into());
+                    return Err("The files from before the last turn are not kept.".into());
                 }
                 let reachable = self.history.checkpoints.len() > self.history.summarized;
                 if conversation && !reachable {
@@ -160,6 +160,7 @@ impl Worker {
                 (last.files, conversation.then_some(last.messages), false)
             }
             Job::Compact => return Ok(()),
+            Job::BringBack => return self.bring_back().await,
             Job::Redo => {
                 let tree = self.history.undone.clone();
                 (Some(tree.ok_or("There is nothing to redo.")?), None, true)

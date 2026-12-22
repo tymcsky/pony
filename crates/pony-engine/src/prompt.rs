@@ -170,6 +170,30 @@ pub fn in_copy(project: &Path) -> String {
     )
 }
 
+/// What a chat is told that works in a copy of the project.
+fn chat_copy(project: &Path) -> String {
+    format!(
+        "\n<note>\nYour project folder is a copy of {}, made for this chat, so that others can work \
+         there meanwhile. Work only in the copy. The person brings your changes into the project \
+         when they want to, so do not copy files there. Files that .gitignore names, such as build \
+         output and installed packages, may be missing. If you need them, build or install them \
+         again.\n</note>\n",
+        project.display()
+    )
+}
+
+/// What a chat gets to do when its changes do not fit into the project.
+pub fn chat_conflicts(files: &[String]) -> String {
+    format!(
+        "The project changed in the same places as this chat. Your copy now has both versions in \
+         these files:\n- {}\n\nIn text files, they are between lines that begin with <<<<<<<, \
+         ======= and >>>>>>>. Put them together so that the purpose of both changes is kept, and \
+         remove these lines. Any other file here was removed in the project, or cannot be merged, \
+         and is in your version now. Then check that everything works.",
+        files.join("\n- ")
+    )
+}
+
 /// What an agent is told when its changes do not fit into the project.
 pub fn conflicts(files: &[String]) -> String {
     format!(
@@ -186,6 +210,7 @@ pub fn conflicts(files: &[String]) -> String {
 /// The facts and instructions that go in front of the first message.
 pub fn opening(
     root: &Path,
+    project: Option<&Path>,
     shell: &Shell,
     instructions: &Instructions,
     skills: &Skills,
@@ -208,6 +233,9 @@ pub fn opening(
         writeln!(text, "Git branch: {branch}").unwrap();
     }
     text.push_str("</environment>\n");
+    if let Some(project) = project {
+        text.push_str(&chat_copy(project));
+    }
     if !instructions.files.is_empty() {
         text.push_str("\nFollow these instruction files. Later ones win where they disagree.\n");
     }

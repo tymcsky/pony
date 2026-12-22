@@ -58,6 +58,10 @@ pub struct Options {
     #[arg(long)]
     branch: bool,
 
+    /// Work in a new copy of the project, so that nothing changes there until you use /merge
+    #[arg(long, conflicts_with_all = ["continue_latest", "resume"])]
+    copy: bool,
+
     /// The model to use
     #[arg(short, long)]
     model: Option<String>,

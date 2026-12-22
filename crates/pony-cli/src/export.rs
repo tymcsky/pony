@@ -159,6 +159,7 @@ mod tests {
                 pony_version: String::new(),
                 id: "x".into(),
                 cwd: "/x".into(),
+                copy: None,
                 created_ms: 0,
                 model: "m".into(),
                 effort: Effort::default(),

@@ -557,6 +557,7 @@ impl Agents {
             max_requests: base.max_requests,
             cost_limits: base.cost_limits,
             agents: None,
+            copy: None,
             parent: Some(crate::thread::Parent {
                 id: base.parent_id.clone(),
                 shared: base.parent.clone(),

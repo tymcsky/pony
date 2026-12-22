@@ -41,6 +41,7 @@ const HELP: &str = "\
 /undo            take back the last turn, with its changes to files
 /undo files      take back only the changes to files
 /redo            bring back the files that the last undo changed
+/merge           bring the changes into the project, if you started with pony --copy
 /compact         replace the conversation with a summary, to make room
 /tasks           what goes on: the steps, the agents that work and the commands in the
                  background. /tasks stop <name or number> ends an agent or a command
@@ -93,6 +94,12 @@ pub async fn run(session: Session, images: Vec<ImageData>) -> anyhow::Result<Exi
     drop(app.screen.take());
     app.session.mcp.close().await;
     let id = result?;
+    if app.session.leave_copy(&id).await {
+        println!(
+            "Its files are in {}. /merge brings the changes into the project.",
+            app.session.root().display()
+        );
+    }
     println!("Continue with: pony --resume {id}");
     Ok(ExitCode::SUCCESS)
 }
@@ -350,6 +357,20 @@ impl App {
                     false => message.push_str(&format!(" Files:\n  {}", files.join("\n  "))),
                 }
                 self.info(&message);
+            }
+            Event::CopyMerged { files, conflicts } => {
+                let files = files.join("\n  ");
+                self.info(&match conflicts {
+                    false => format!(
+                        "Brought the changes into the project. /undo no longer changes files from \
+                         before this. Files:\n  {files}"
+                    ),
+                    true => format!(
+                        "The project changed in the same places, so nothing changed there yet. \
+                         Pony now puts both versions together here. Then use /merge again. \
+                         Files:\n  {files}"
+                    ),
+                });
             }
             Event::ThreadStarted { .. }
             | Event::ModeChanged { .. }
@@ -640,7 +661,13 @@ impl App {
         let quitting = self.quit_asked.is_some_and(|at| at.elapsed() < QUIT_WINDOW);
         match quitting {
             true => parts = vec!["Press Ctrl+C again to leave".into()],
-            false => parts.push(self.session.folders.root.display().to_string()),
+            false => {
+                let what = match &self.session.copy {
+                    Some(_) => "a copy of ",
+                    None => "",
+                };
+                parts.push(format!("{what}{}", self.session.folders.root.display()));
+            }
         }
         Line::new(text::shorten(&parts.join("  ·  "), width), dim())
     }
@@ -895,6 +922,7 @@ impl App {
             }),
             ("undo", _) => self.notice(NoticeLevel::Error, "Use /undo or /undo files."),
             ("compact", _) => thread.send(Command::Compact),
+            ("merge", _) => thread.send(Command::BringBack),
             ("tasks", "") => {
                 let line = |job: &JobSummary| {
                     let state = job.end.as_deref().unwrap_or("running");

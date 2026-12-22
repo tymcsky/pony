@@ -71,6 +71,9 @@ pub enum Command {
     Redo,
     /// Replaces the conversation with a summary, to make room. It only works between turns.
     Compact,
+    /// Merges what a session did in its own copy of the project into the project. It only works
+    /// between turns.
+    BringBack,
     /// Ends a command that runs in the background.
     StopBackground {
         id: usize,
@@ -194,6 +197,14 @@ pub enum Event {
         /// Whether the last turn was also taken out of the conversation.
         conversation: bool,
         redo: bool,
+    },
+    /// The changes from the session's own copy of the project were merged into the project.
+    CopyMerged {
+        /// The files that changed, as paths from the top of the repository.
+        files: Vec<String>,
+        /// Whether the project changed in the same places of these files. Then only the copy has
+        /// both versions, and the project is as before.
+        conflicts: bool,
     },
     TurnStarted {
         turn_id: String,

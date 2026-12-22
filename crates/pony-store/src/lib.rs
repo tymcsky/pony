@@ -49,7 +49,11 @@ pub enum StoreError {
 pub struct SessionMeta {
     pub id: String,
     pub created_ms: u64,
+    /// The project folder.
     pub cwd: PathBuf,
+    /// The session's own copy of the project, if it works in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<CopyMeta>,
     pub model: String,
     pub effort: Effort,
     pub system: String,
@@ -60,6 +64,12 @@ pub struct SessionMeta {
     /// The session that this one works for, if it belongs to a sub-agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyMeta {
+    pub id: String,
+    pub folder: PathBuf,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -317,6 +327,7 @@ pub fn info(session: &Session) -> SessionInfo {
     let mut info = SessionInfo {
         session_id: session.meta.id.clone(),
         cwd: session.meta.cwd.clone(),
+        copy: session.meta.copy.as_ref().map(|copy| copy.folder.clone()),
         name: session.name.clone(),
         preview: String::new(),
         created_ms: session.meta.created_ms,
@@ -560,6 +571,7 @@ mod tests {
             id: new_id(),
             created_ms: now_ms(),
             cwd: "/work".into(),
+            copy: None,
             model: "m1".into(),
             effort: Effort::Medium,
             system: "prompt".into(),

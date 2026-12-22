@@ -1,5 +1,6 @@
 //! A thread: one conversation, and the task that works on it.
 
+mod bring;
 mod hub;
 mod steer;
 mod turn;
@@ -16,7 +17,7 @@ use pony_protocol::{
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
-use pony_store::{Session, SessionMeta, Store, StoreError};
+use pony_store::{CopyMeta, Session, SessionMeta, Store, StoreError};
 use pony_tools::{Background, Tool, ToolContext};
 use tokio::{
     sync::{Notify, mpsc::UnboundedReceiver, oneshot},
@@ -25,7 +26,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agents, Checkpoints, CostLimits, Gate, Memory, Skills,
+    Agents, Checkpoints, CostLimits, Gate, Memory, ProjectCopy, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
@@ -87,6 +88,8 @@ pub struct ThreadConfig {
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
     pub agents: Option<Arc<Agents>>,
+    /// The copy of the project that this session works in. The folder of `context` is then in it.
+    pub copy: Option<Arc<ProjectCopy>>,
     /// Set for a sub-agent.
     pub parent: Option<Parent>,
 }
@@ -108,7 +111,8 @@ impl ThreadConfig {
         let ToolContext { root, shell, .. } = &self.context;
         let notes = self.memory.as_ref().map(|memory| memory.notes());
         let notes = notes.unwrap_or_default();
-        prompt::opening(root, shell, instructions, &self.skills, &notes)
+        let project = self.copy.as_ref().map(|copy| &*copy.project);
+        prompt::opening(root, project, shell, instructions, &self.skills, &notes)
     }
 }
 
@@ -144,6 +148,7 @@ enum Job {
     Undo { conversation: bool },
     Redo,
     Compact,
+    BringBack,
 }
 
 /// What the client side and the working task share.
@@ -212,10 +217,16 @@ impl Thread {
 
     pub(crate) fn start_as(mut config: ThreadConfig, id: String) -> Result<Self, EngineError> {
         config.add_agent_tools();
+        let copy = config.copy.as_ref();
+        let root = &config.context.root;
         let meta = SessionMeta {
             id,
             created_ms: now_ms(),
-            cwd: config.context.root.clone(),
+            cwd: copy.map_or(root, |copy| &copy.project).clone(),
+            copy: copy.map(|copy| CopyMeta {
+                id: copy.id.clone(),
+                folder: root.clone(),
+            }),
             model: config.model.clone(),
             effort: config.effort,
             system: prompt::system(config.agents.is_some()),
@@ -426,6 +437,7 @@ impl Thread {
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
             Command::Redo => self.between_turns(Job::Redo),
             Command::Compact => self.between_turns(Job::Compact),
+            Command::BringBack => self.between_turns(Job::BringBack),
             Command::StopBackground { id } => {
                 if let Err(message) = self.background.stop(id) {
                     shared.hub.notice(NoticeLevel::Error, message);
@@ -575,6 +587,14 @@ impl History {
                 self.undone = None;
             }
             Event::Compacted { .. } => self.summarized = self.checkpoints.len(),
+            // An undo would also take back what came from the project, and the next time that would
+            // be taken for a change of this chat.
+            Event::CopyMerged { .. } => {
+                for checkpoint in &mut self.checkpoints {
+                    checkpoint.files = None;
+                }
+                self.undone = None;
+            }
             Event::FilesRestored { redo: true, .. } => self.undone = None,
             Event::FilesRestored { before, .. } => {
                 self.checkpoints.pop();
@@ -658,5 +678,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod copy_tests;
 #[cfg(test)]
 mod tests;

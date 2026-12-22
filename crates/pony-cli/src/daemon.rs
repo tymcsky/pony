@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use clap::Subcommand;
 use pony_daemon::{Client, Listener, Service, build_of, serve};
-use pony_engine::{Approvals, Settings, Skills, Thread, settings};
+use pony_engine::{Approvals, ProjectCopy, Settings, Skills, Thread, settings};
 use pony_protocol::{
     Effort, Event, EventEnvelope,
     daemon::{
@@ -253,11 +253,26 @@ impl Daemon {
             if let Some(thread) = &*loaded.thread.lock().unwrap() {
                 thread.archive(archived);
             }
-            return Ok(());
+            // Its files can only go away once nothing uses them.
+            if !archived || loaded.session.copy.is_none() || loaded.is_busy() {
+                return Ok(());
+            }
+            self.unload(id).await?;
+        } else {
+            self.store.archive(id, archived).map_err(text)?;
         }
-        self.store.archive(id, archived).map_err(text)?;
         let saved = self.store.read(id).map_err(text)?;
-        let _ = self.changes.send(pony_store::info(&saved));
+        let info = pony_store::info(&saved);
+        let _ = self.changes.send(info.clone());
+        if let (true, Some(folder), Some(copy)) = (archived, &info.copy, &saved.meta.copy)
+            && folder.is_dir()
+            && !setup::is_copy_needed(&self.list(None)?, id, folder)
+            && let Ok(root) = setup::folder(&info.cwd)
+            && let Ok(copy) = ProjectCopy::open(&self.home, &root, &copy.id).await
+        {
+            // It stays if it has changes that the project does not have.
+            copy.files.close().await;
+        }
         Ok(())
     }
 
@@ -398,11 +413,13 @@ impl Service for Daemon {
                 model,
                 effort,
                 mode,
+                copy,
             } => {
                 let options = Options {
                     model,
                     effort,
                     mode,
+                    copy,
                     ..Options::default()
                 };
                 json!(self.load(cwd, options).await?)

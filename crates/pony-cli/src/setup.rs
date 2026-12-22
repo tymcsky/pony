@@ -11,16 +11,16 @@ use std::{
 
 use anyhow::{Context, bail};
 use pony_engine::{
-    Agents, Approvals, Checkpoints, Gate, Lane, Memory, OtherServers, Remember, Roles, Server,
-    Settings, Skills, Thread, ThreadConfig, UseSkill,
+    Agents, Approvals, Checkpoints, Gate, Lane, Memory, OtherServers, ProjectCopy, Remember, Roles,
+    Server, Settings, Skills, Thread, ThreadConfig, UseSkill,
     hooks::Hooks,
     settings::{self, Api, ModelSettings, SandboxSettings, SearchSettings},
 };
 use pony_mcp::{Secrets, ServerConfig, Servers};
-use pony_protocol::{Command, Effort, now_ms};
+use pony_protocol::{Command, Effort, daemon::SessionInfo, new_id, now_ms};
 use pony_providers::MODELS;
 use pony_sandbox::{Options as SandboxOptions, Sandbox};
-use pony_store::{SessionSummary, Store};
+use pony_store::{KnownInfos, SessionSummary, Store};
 use pony_tools::{Shell, ToolContext, WebSearch, builtin, paths};
 
 use crate::{Options, auth, export, secrets::CredentialStore, text};
@@ -113,6 +113,8 @@ pub struct Session {
     server: Server,
     other_servers: OtherServers,
     resume: Option<String>,
+    /// The copy of the project that the threads work in, if they do not work in the project itself.
+    pub copy: Option<Arc<ProjectCopy>>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
     pub skills: Arc<Skills>,
@@ -139,10 +141,12 @@ impl Session {
                 Some(query) => Some(store.resolve(query)?),
             }
         };
+        let mut copy = options.copy.then(new_id);
         if let Some(id) = &resume {
             // The conversation is about the files in its own folder.
-            let cwd = store.read(id)?.meta.cwd;
-            let own = folder(&cwd).context("the folder of the session is gone")?;
+            let meta = store.read(id)?.meta;
+            copy = meta.copy.map(|copy| copy.id);
+            let own = folder(&meta.cwd).context("the folder of the session is gone")?;
             if options.cwd.is_some() && own != folders.root {
                 bail!("the session belongs to {}", own.display());
             }
@@ -175,9 +179,21 @@ impl Session {
                 "The sandbox setting `hosts` only works on Windows. Commands have no network.";
             settings.warnings.push(text.into());
         }
+        let copy = match copy {
+            None => None,
+            Some(id) => {
+                let copy = ProjectCopy::open(&folders.home, &folders.root, &id).await;
+                let copy = copy.map_err(anyhow::Error::msg);
+                Some(Arc::new(copy.context("cannot make a copy of the project")?))
+            }
+        };
         let sandbox = match settings.sandbox.enabled && !options.no_sandbox {
             false => None,
-            true => match open_sandbox(&folders, &settings, &skills) {
+            true => match open_sandbox(&folders, &settings, &skills).and_then(|sandbox| match &copy
+            {
+                None => Ok(sandbox),
+                Some(copy) => sandbox.for_copy(copy.files.root.clone(), copy.project.clone()),
+            }) {
                 Ok(sandbox) => Some(Arc::new(sandbox)),
                 Err(reason) => {
                     settings.warnings.push(format!(
@@ -193,7 +209,14 @@ impl Session {
             settings.warnings.push(warning);
             None
         });
-        let mcp = connect(&folders, &settings).await;
+        let place = Folders {
+            home: folders.home.clone(),
+            root: match &copy {
+                Some(copy) => copy.files.root.clone(),
+                None => folders.root.clone(),
+            },
+        };
+        let mcp = connect(&place, &settings).await;
         for server in mcp.status() {
             if let Err(error) = &server.tools {
                 let name = &server.name;
@@ -213,19 +236,44 @@ impl Session {
             settings,
             options,
             resume,
+            copy,
         })
+    }
+
+    /// The folder that the threads work in.
+    pub fn root(&self) -> &Path {
+        match &self.copy {
+            Some(copy) => &copy.files.root,
+            None => &self.folders.root,
+        }
+    }
+
+    /// Removes the copy of the project, unless it has changes that the project does not have, or
+    /// another session needs it. Returns whether it is still there.
+    pub async fn leave_copy(&self, id: &str) -> bool {
+        let Some(copy) = &self.copy else {
+            return false;
+        };
+        let infos = self.folders.store().infos(&mut KnownInfos::default());
+        let is_needed = infos.is_ok_and(|infos| is_copy_needed(&infos, id, &copy.files.root));
+        is_needed || !copy.files.close().await
     }
 
     fn config(&self, approvals: Approvals, model: String, effort: Effort) -> ThreadConfig {
         let shell = shell(&self.settings);
         let sandbox = self.sandbox.as_deref();
-        let Folders { home, root } = &self.folders;
+        let home = &self.folders.home;
+        let root = self.root();
         let rules = self.settings.rules.clone();
         let contained = sandbox.is_some_and(Sandbox::keeps_in_project);
-        let gate = Gate::new(root.clone(), home.clone(), shell.kind, rules);
+        let gate = Gate::new(self.folders.root.clone(), home.clone(), shell.kind, rules);
         let gate = gate.with_contained(contained);
         let skills = self.skills.all.iter();
         let gate = gate.with_readable(skills.map(|skill| skill.folder.clone()).collect());
+        let gate = match &self.copy {
+            Some(copy) => gate.in_copy(copy.files.root.clone(), false),
+            None => gate,
+        };
         let mut tools = builtin(&shell, sandbox);
         if let Some(search) = &self.search {
             tools.push(Arc::new(search.clone()));
@@ -259,7 +307,7 @@ impl Session {
             memory,
             gate: Arc::new(gate),
             checkpoints,
-            context: ToolContext::new(root.clone(), shell, hidden)
+            context: ToolContext::new(root.to_owned(), shell, hidden)
                 .with_sandbox(self.sandbox.clone()),
             approvals,
             context_tokens: self.settings.context_tokens,
@@ -269,6 +317,7 @@ impl Session {
             agents: agents
                 .enabled
                 .then(|| Arc::new(Agents::new(agents, self.roles.clone()))),
+            copy: self.copy.clone(),
             parent: None,
         }
     }
@@ -323,6 +372,13 @@ impl Session {
     ) -> anyhow::Result<Thread> {
         Ok(Thread::start(self.config(approvals, model, effort))?)
     }
+}
+
+/// Whether another session than this one still needs the copy of the project in this folder.
+pub fn is_copy_needed(infos: &[SessionInfo], id: &str, copy: &Path) -> bool {
+    infos
+        .iter()
+        .any(|info| info.session_id != id && !info.archived && info.copy.as_deref() == Some(copy))
 }
 
 fn web_search(settings: &Settings) -> Result<Option<WebSearch>, String> {
