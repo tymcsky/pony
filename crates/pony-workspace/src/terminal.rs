@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 /// How much output is kept for a client that connects later.
 const MAX_KEPT: usize = 256 * 1024;
 
+/// Windows asks this before it starts anything in a terminal, and waits for the answer. Nobody may be
+/// looking at the terminal yet.
+const WHERE_IS_THE_CURSOR: &str = "\x1b[6n";
+
 /// A program with its arguments, instead of the user's shell.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
@@ -129,9 +133,16 @@ impl Terminals {
         let output = thread::spawn(move || {
             let mut buffer = vec![0; 32 * 1024];
             let mut rest = Vec::new();
+            let mut asked = !cfg!(windows);
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 rest.extend_from_slice(&buffer[..count]);
-                let text = take_text(&mut rest);
+                let mut text = take_text(&mut rest);
+                if !asked && text.contains(WHERE_IS_THE_CURSOR) {
+                    asked = true;
+                    text = text.replacen(WHERE_IS_THE_CURSOR, "", 1);
+                    let mut writer = reading.writer.lock().unwrap();
+                    let _ = writer.write_all(b"\x1b[1;1R").and_then(|()| writer.flush());
+                }
                 if text.is_empty() {
                     continue;
                 }

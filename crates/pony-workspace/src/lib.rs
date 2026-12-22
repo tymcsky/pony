@@ -37,7 +37,7 @@ impl Workspace {
     }
 
     /// Finds the file that a path in the project means, and refuses the ones outside.
-    fn resolve(&self, path: &str) -> Result<PathBuf, String> {
+    pub fn resolve(&self, path: &str) -> Result<PathBuf, String> {
         let path = if path.is_empty() { "." } else { path };
         let full = paths::resolve(&self.root, path)?;
         match full.starts_with(&self.root) {
