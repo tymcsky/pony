@@ -5,14 +5,16 @@
 //! is dropped.
 
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use pony_protocol::{
-    Effort, Event, EventEnvelope, ItemKind,
+    AgentInfo, Effort, Event, EventEnvelope, ItemKind, Mode, Usage,
+    daemon::{SessionInfo, SessionState},
     model::{Block, Message, Role, ToolSpec},
     new_id, now_ms,
 };
@@ -232,6 +234,52 @@ impl Store {
         Ok(sessions)
     }
 
+    /// What a list shows about each session, most recently used first. Damaged files and the
+    /// sessions of sub-agents are left out. `known` makes it faster to ask again.
+    pub fn infos(&self, known: &mut KnownInfos) -> Result<Vec<SessionInfo>, StoreError> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut found = HashMap::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_none_or(|e| e != "jsonl") {
+                continue;
+            }
+            // Windows only updates the entry of a folder when the file is closed.
+            let Ok(file) = fs::metadata(&path) else {
+                continue;
+            };
+            let state = (file.modified()?, file.len());
+            let info = match known.0.remove(&path) {
+                Some((known, info)) if known == state => info,
+                _ => read(&path).ok().and_then(|(session, _)| {
+                    let is_main = session.meta.parent.is_none();
+                    is_main.then(|| info(&session))
+                }),
+            };
+            found.insert(path, (state, info));
+        }
+        known.0 = found;
+        let infos = known.0.values().filter_map(|(_, info)| info.clone());
+        let mut infos: Vec<_> = infos.collect();
+        infos.sort_by_key(|info| std::cmp::Reverse(info.updated_ms));
+        Ok(infos)
+    }
+
+    /// Marks a session that is not open as one that lists can leave out, or takes the mark away.
+    pub fn archive(&self, id: &str, archived: bool) -> Result<(), StoreError> {
+        let (session, mut writer) = self.open(id)?;
+        writer.event(&EventEnvelope {
+            thread_id: session.meta.id,
+            seq: session.events.last().map_or(0, |event| event.seq) + 1,
+            at_ms: now_ms(),
+            event: Event::ThreadArchived { archived },
+        })
+    }
+
     /// The most recent session that was started in `cwd`.
     pub fn latest_in(&self, cwd: &Path) -> Result<Option<String>, StoreError> {
         Ok(self
@@ -260,6 +308,95 @@ impl Store {
     }
 }
 
+/// What [`Store::infos`] found, and the state of the files at that time.
+#[derive(Debug, Default)]
+pub struct KnownInfos(HashMap<PathBuf, ((SystemTime, u64), Option<SessionInfo>)>);
+
+/// What a list shows about a session that is not loaded.
+pub fn info(session: &Session) -> SessionInfo {
+    let mut info = SessionInfo {
+        session_id: session.meta.id.clone(),
+        cwd: session.meta.cwd.clone(),
+        name: session.name.clone(),
+        preview: String::new(),
+        created_ms: session.meta.created_ms,
+        updated_ms: session.meta.created_ms,
+        loaded: false,
+        archived: false,
+        state: SessionState::Idle,
+        model: session.meta.model.clone(),
+        effort: session.meta.effort,
+        mode: Mode::default(),
+        usage: Usage::default(),
+        cost_usd: 0.0,
+        cost_incomplete: false,
+        context_tokens: 0,
+        context_limit: None,
+        agents: Vec::new(),
+        background: Vec::new(),
+    };
+    for envelope in &session.events {
+        follow(&mut info, envelope);
+    }
+    for AgentInfo {
+        usage,
+        cost_usd,
+        cost_incomplete,
+        ..
+    } in &info.agents
+    {
+        info.usage += *usage;
+        info.cost_usd += cost_usd;
+        info.cost_incomplete |= cost_incomplete;
+    }
+    info
+}
+
+/// Takes in an event, except for what a loaded session knows better: whether it works, and what its
+/// agents used.
+pub fn follow(info: &mut SessionInfo, envelope: &EventEnvelope) {
+    match &envelope.event {
+        Event::ThreadRenamed { name } => info.name = Some(name.clone()),
+        Event::ThreadArchived { archived } => {
+            info.archived = *archived;
+            // That is not a use of the session.
+            return;
+        }
+        // The session was only opened.
+        Event::ThreadStarted { .. } => return,
+        Event::ModeChanged { mode } => info.mode = *mode,
+        Event::Compacted { .. } => info.context_tokens = 0,
+        Event::UsageUpdated {
+            usage, cost_usd, ..
+        } => {
+            info.usage += *usage;
+            info.cost_usd += cost_usd.unwrap_or(0.0);
+            info.cost_incomplete |= cost_usd.is_none();
+            info.context_tokens = usage.context() + usage.output;
+        }
+        Event::AgentChanged { agent } => {
+            match info.agents.iter_mut().find(|known| known.id == agent.id) {
+                Some(known) => known.clone_from(agent),
+                None => info.agents.push(agent.clone()),
+            }
+        }
+        Event::ItemCompleted { item } => {
+            if let ItemKind::UserMessage { text, .. } = &item.kind
+                && info.preview.is_empty()
+            {
+                info.preview = preview(text);
+            }
+        }
+        _ => {}
+    }
+    info.updated_ms = envelope.at_ms;
+}
+
+/// The start of a message, for a list.
+fn preview(text: &str) -> String {
+    text.lines().next().unwrap_or("").chars().take(80).collect()
+}
+
 /// The header as it was written, before later changes of the model.
 fn first_meta(text: &[u8]) -> Option<SessionMeta> {
     let line = text.split(|byte| *byte == b'\n').next()?;
@@ -278,16 +415,9 @@ fn summarize(session: Session) -> SessionSummary {
         },
         _ => None,
     });
-    let preview = typed.unwrap_or_default();
     SessionSummary {
         updated_ms: (session.events.last()).map_or(session.meta.created_ms, |e| e.at_ms),
-        preview: preview
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(80)
-            .collect(),
+        preview: preview(&typed.unwrap_or_default()),
         id: session.meta.id,
         cwd: session.meta.cwd,
         model: session.meta.model,
@@ -479,7 +609,8 @@ mod tests {
             .unwrap();
         drop(writer);
 
-        let (session, _writer) = store.open("fix").unwrap();
+        let (session, writer) = store.open("fix").unwrap();
+        drop(writer);
         assert_eq!(session.messages, [hello]);
         assert_eq!(session.meta.model, "m2");
         assert_eq!(session.meta.effort, Effort::High);
@@ -498,6 +629,17 @@ mod tests {
         drop(store.create(child).unwrap());
         assert_eq!(store.list().unwrap().len(), 2);
         assert_eq!(store.latest_in(Path::new("/work")).unwrap(), latest);
+
+        let mut known = KnownInfos::default();
+        let infos = store.infos(&mut known).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].preview, "hi");
+        assert_eq!(infos[0].name.as_deref(), Some("fix"));
+        assert!(!infos[0].archived);
+        store.archive(&infos[0].session_id, true).unwrap();
+        let archived = &store.infos(&mut known).unwrap()[0];
+        assert!(archived.archived);
+        assert_eq!(archived.updated_ms, infos[0].updated_ms);
     }
 
     #[test]

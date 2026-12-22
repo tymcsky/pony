@@ -100,6 +100,19 @@ enabled = true
 max_running = 4          # how many work at the same time
 ```
 
+## Background process
+
+`pony daemon` is for the desktop app. This process holds the sessions, so that their work goes on
+when a window closes, and several windows can show the same one. An app starts it when it needs it.
+It ends 15 minutes after the last app has left and all work is done.
+
+`pony daemon status` lists what it holds, and `pony daemon stop` ends it with everything it works
+on. The sessions stay saved. The process sees the environment variables from when it was started, so
+stop it after you change one, such as an API key.
+
+Only your own user can connect to it, and commands in the sandbox cannot. `pony` in the terminal
+does not use it yet. A session is open in one of the two at a time.
+
 ## Undo
 
 Pony saves the project's files before each turn. `/undo` takes back the last turn: its changes to
@@ -411,6 +424,7 @@ cargo clippy --all-targets
 | `pony-mcp` | tools from MCP servers |
 | `pony-sandbox` | limits for commands, one method per system |
 | `pony-engine` | the agent loop, permissions and settings |
+| `pony-daemon` | how the background process and its clients talk to each other |
 | `pony-workspace` | changes, files, terminals and dev servers, for the desktop app |
 | `pony-cli` | the `pony` program |
 
