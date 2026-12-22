@@ -161,9 +161,10 @@ fn prepared(
         .context_radius(3)
         .header(if before.is_some() { &name } else { "/dev/null" }, &name)
         .to_string();
+    let verb = if before.is_some() { "Edit" } else { "Create" };
     Prepared {
         access: Access::Write(path.clone()),
-        title: name,
+        title: format!("{verb} {name}"),
         diff: Some(diff),
         action: Box::new(Change {
             path,
