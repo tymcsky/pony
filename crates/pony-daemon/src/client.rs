@@ -255,6 +255,7 @@ impl Client {
             model,
             effort,
             mode,
+            copy: false,
         })
         .await
     }

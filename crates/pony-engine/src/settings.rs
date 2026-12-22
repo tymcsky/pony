@@ -66,6 +66,8 @@ struct File {
     #[serde(default)]
     agents: FileAgents,
     #[serde(default)]
+    auto: FileAuto,
+    #[serde(default)]
     sandbox: FileSandbox,
     #[serde(default)]
     permissions: FileRules,
@@ -226,6 +228,23 @@ impl Default for AgentSettings {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FileAuto {
+    model: Option<String>,
+    #[serde(default)]
+    notes: Vec<String>,
+}
+
+/// How calls are checked in auto mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoSettings {
+    /// The model that checks them. `None` for the one of the session.
+    pub model: Option<String>,
+    /// What it should know, in the user's words, such as which servers are their own.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FileSandbox {
     enabled: Option<bool>,
     network: Option<bool>,
@@ -296,6 +315,7 @@ pub struct Settings {
     /// How many requests the model's server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
     pub agents: AgentSettings,
+    pub auto: AutoSettings,
     pub sandbox: SandboxSettings,
     pub rules: Rules,
     pub mcp: BTreeMap<String, ServerConfig>,
@@ -323,6 +343,7 @@ impl Default for Settings {
             memory: true,
             parallel_requests: None,
             agents: AgentSettings::default(),
+            auto: AutoSettings::default(),
             sandbox: SandboxSettings::default(),
             rules: Rules::default(),
             mcp: BTreeMap::new(),
@@ -472,6 +493,8 @@ impl Settings {
             agents.copies = file.agents.copies.unwrap_or(agents.copies);
             agents.model = file.agents.model.or(agents.model.take());
             agents.effort = file.agents.effort.or(agents.effort);
+            self.auto.model = file.auto.model.or(self.auto.model.take());
+            self.auto.notes.extend(file.auto.notes);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             self.models.extend(file.models);
@@ -514,6 +537,9 @@ impl Settings {
             || file.parallel_requests.is_some()
         {
             ignored.push("agent settings");
+        }
+        if file.auto.model.is_some() || !file.auto.notes.is_empty() {
+            ignored.push("auto mode settings");
         }
         if !file.mcp.is_empty() {
             ignored.push("MCP servers");

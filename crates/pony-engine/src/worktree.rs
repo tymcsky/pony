@@ -3,6 +3,9 @@
 //! In a Git repository a copy is a worktree of it, so `git diff` and `git log` work there. It
 //! starts with the project's files as they are now, also those that were never committed. What an
 //! agent changed is merged into the project once it is done.
+//!
+//! A chat can have such a copy too. It keeps it until the chat is archived, has a branch of its own
+//! in it, and its changes get into the project when the user wants that.
 
 use std::{
     env, fs, io,
@@ -18,6 +21,11 @@ use crate::{Checkpoints, checkpoints::run};
 
 /// Copies with changes that never reached the project are kept this long.
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// In the folder of a copy, this says that it belongs to a chat.
+const OF_CHAT: &str = "chat";
+/// In a project, this names files that a chat needs in its copy although Git ignores them. It has
+/// the form of a `.gitignore`, and other tools read it too.
+const INCLUDE: &str = ".worktreeinclude";
 
 pub struct Worktree {
     /// Holds the copy, and a file that names what it started from.
@@ -51,6 +59,25 @@ pub struct Changes {
     after: String,
 }
 
+/// The copy of the project that a chat works in.
+pub struct ProjectCopy {
+    /// Names the copy. A session keeps it, and a branch of the session works in the same copy.
+    pub id: String,
+    pub project: PathBuf,
+    pub files: Worktree,
+}
+
+impl ProjectCopy {
+    /// Opens the copy with this identifier, or makes it. `project` must have its links resolved.
+    pub async fn open(home: &Path, project: &Path, id: &str) -> Result<Self, String> {
+        Ok(ProjectCopy {
+            id: id.into(),
+            project: project.into(),
+            files: Worktree::open_for_chat(home, project, id).await?,
+        })
+    }
+}
+
 /// The folder for the copies. It is not in Pony's own folder, which agents must not change.
 fn all(home: &Path) -> PathBuf {
     let mut name = home.file_name().unwrap_or_default().to_owned();
@@ -62,13 +89,24 @@ impl Worktree {
     /// Opens the copy of the agent with this identifier, or makes it. `root` must have its links
     /// resolved.
     pub async fn open(home: &Path, root: &Path, id: &str) -> Result<Self, String> {
+        Self::open_as(home, root, id, false).await
+    }
+
+    /// The same for a chat.
+    pub async fn open_for_chat(home: &Path, root: &Path, id: &str) -> Result<Self, String> {
+        Self::open_as(home, root, id, true).await
+    }
+
+    async fn open_as(home: &Path, root: &Path, id: &str, chat: bool) -> Result<Self, String> {
         // Otherwise the permission check would not find the agent's files in its copy.
         let home = &paths::canonical(home).map_err(text)?;
         let project = Checkpoints::new(home, root);
         let project = project.ok_or("this folder is not one project")?.whole();
         let id: String = id.chars().filter(|c| *c != '-').collect();
         // Windows does not like long paths.
-        let folder = all(home).join(&id[id.len().saturating_sub(12)..]);
+        let short = &id[id.len().saturating_sub(12)..];
+        let folder = all(home).join(short);
+        let branch = chat.then(|| format!("pony/{short}"));
         let top = folder.join(project.top().file_name().unwrap_or_default());
         let copy = project.at(&top);
         let sub = root.strip_prefix(project.top()).unwrap_or(Path::new(""));
@@ -80,11 +118,22 @@ impl Worktree {
         let base = match fs::read_to_string(&name) {
             Ok(base) if root.is_dir() => base,
             _ => {
-                // A copy without the file was never finished.
+                // A copy without the file was never finished, or not completely removed.
+                if folder.exists() {
+                    delete(&folder, &top, project.top()).await;
+                    if folder.exists() {
+                        let folder = folder.display();
+                        return Err(format!("something still uses the old files in {folder}"));
+                    }
+                }
                 let made = async {
                     let base = project.save().await?;
-                    create(&folder, &top, project.top()).await?;
+                    create(&folder, &top, project.top(), branch.as_deref()).await?;
                     copy.fill(&base).await?;
+                    if chat {
+                        include(project.top(), &top, &folder).await?;
+                        fs::write(folder.join(OF_CHAT), "").map_err(text)?;
+                    }
                     fs::create_dir_all(&root).map_err(text)?;
                     fs::write(&name, &base).map_err(text)?;
                     Ok(base)
@@ -108,7 +157,9 @@ impl Worktree {
     }
 
     fn base(&self) -> String {
-        self.base.lock().unwrap().clone()
+        // Another session can work in the same copy.
+        let saved = fs::read_to_string(self.folder.join("base"));
+        saved.unwrap_or_else(|_| self.base.lock().unwrap().clone())
     }
 
     fn set_base(&self, tree: &str) -> Result<(), String> {
@@ -175,11 +226,14 @@ impl Worktree {
         self.set_base(&changes.after)
     }
 
-    /// Removes the copy, unless it has changes that the project does not have.
-    pub async fn close(&self) {
-        if self.copy.save().await.is_ok_and(|now| now == self.base()) {
-            delete(&self.folder, self.copy.top(), self.project.top()).await;
+    /// Removes the copy, unless it has changes that the project does not have. Returns whether it
+    /// is gone.
+    pub async fn close(&self) -> bool {
+        if !self.copy.save().await.is_ok_and(|now| now == self.base()) {
+            return false;
         }
+        delete(&self.folder, self.copy.top(), self.project.top()).await;
+        true
     }
 }
 
@@ -189,6 +243,9 @@ pub async fn clean_up(home: &Path) {
         return;
     };
     for folder in folders.flatten().map(|entry| entry.path()) {
+        if folder.join(OF_CHAT).exists() {
+            continue;
+        }
         let changed = fs::metadata(folder.join("base")).or_else(|_| fs::metadata(&folder));
         let age = changed.and_then(|file| file.modified());
         let age = age.map(|time| SystemTime::now().duration_since(time).unwrap_or_default());
@@ -203,7 +260,12 @@ fn text(error: io::Error) -> String {
     error.to_string()
 }
 
-async fn create(folder: &Path, top: &Path, project: &Path) -> Result<(), String> {
+async fn create(
+    folder: &Path,
+    top: &Path,
+    project: &Path,
+    branch: Option<&str>,
+) -> Result<(), String> {
     let parent = folder.parent().unwrap_or(folder);
     fs::create_dir_all(folder).map_err(text)?;
     #[cfg(unix)]
@@ -213,9 +275,22 @@ async fn create(folder: &Path, top: &Path, project: &Path) -> Result<(), String>
     }
     if project.join(".git").exists() {
         let mut add = git(project, parent);
-        add.args(["worktree", "add", "--quiet", "--detach", "--no-checkout"]);
+        add.args(["worktree", "add", "--quiet", "--no-checkout"]);
+        match branch {
+            None => add.arg("--detach").arg(top),
+            // The branch is still there if the chat had a copy before, and made commits in it.
+            Some(branch) => {
+                let name = format!("refs/heads/{branch}");
+                let mut find = git(project, parent);
+                find.args(["rev-parse", "--verify", "--quiet", &name]);
+                match run(find, None).await {
+                    Ok(_) => add.arg(top).arg(branch),
+                    Err(_) => add.args(["-b", branch]).arg(top),
+                }
+            }
+        };
         // This fails before the first commit, and then the copy has no history either.
-        if run(add.arg(top), None).await.is_ok() {
+        if run(add, None).await.is_ok() {
             let mut read = git(top, parent);
             run(read.args(["read-tree", "HEAD"]), None).await?;
         }
@@ -223,11 +298,50 @@ async fn create(folder: &Path, top: &Path, project: &Path) -> Result<(), String>
     fs::create_dir_all(top).map_err(text)
 }
 
+/// Copies the files that the project names for this.
+async fn include(project: &Path, top: &Path, folder: &Path) -> Result<(), String> {
+    if !project.join(".git").exists() || !project.join(INCLUDE).is_file() {
+        return Ok(());
+    }
+    let mut list = git(project, folder);
+    list.args(["ls-files", "--others", "--ignored", "-z"]);
+    let files = run(list.arg(format!("--exclude-from={INCLUDE}")), None).await?;
+    let files = String::from_utf8_lossy(&files).into_owned();
+    let (project, top) = (project.to_owned(), top.to_owned());
+    let copy = move || {
+        for file in files.split('\0').filter(|file| !file.is_empty()) {
+            let (from, to) = (project.join(file), top.join(file));
+            // A link could lead anywhere.
+            if !fs::symlink_metadata(&from).is_ok_and(|file| file.is_file()) {
+                continue;
+            }
+            fs::create_dir_all(to.parent().unwrap_or(&top)).map_err(text)?;
+            fs::copy(&from, &to).map_err(|error| format!("cannot copy {file}: {error}"))?;
+        }
+        Ok(())
+    };
+    let copied = tokio::task::spawn_blocking(copy).await;
+    copied.map_err(|error| error.to_string())?
+}
+
 async fn delete(folder: &Path, top: &Path, project: &Path) {
+    // What is left without this file is not taken for a copy.
+    let _ = fs::remove_file(folder.join("base"));
     if top.join(".git").exists() {
-        let mut remove = git(project, folder);
+        let parent = folder.parent().unwrap_or(folder);
+        let mut name = git(top, parent);
+        name.args(["symbolic-ref", "--short", "HEAD"]);
+        let branch = run(name, None).await.unwrap_or_default();
+        let mut remove = git(project, parent);
         remove.args(["worktree", "remove", "--force", "--force"]);
         let _ = run(remove.arg(top), None).await;
+        let branch = String::from_utf8_lossy(&branch).trim().to_owned();
+        if branch.starts_with("pony/") {
+            // Git keeps it if it has commits of its own.
+            let mut forget = git(project, parent);
+            forget.args(["branch", "--quiet", "-d", &branch]);
+            let _ = run(forget, None).await;
+        }
     }
     // Windows keeps files that are still in use. They go away with the old copies.
     let _ = fs::remove_dir_all(folder);
@@ -357,6 +471,51 @@ mod tests {
             assert!(!copy.folder.exists());
         }
         assert_eq!(f.git(&["worktree", "list"]).lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_chat_has_a_branch_and_the_files_that_it_needs() {
+        let f = Fixture::new();
+        f.git(&["init", "-q"]);
+        fs::write(f.root.join(".gitignore"), ".env\ntarget\n").unwrap();
+        fs::write(f.root.join(".worktreeinclude"), ".env\n").unwrap();
+        f.git(&["add", "."]);
+        f.git(&["commit", "-qm", "first"]);
+        fs::write(f.root.join(".env"), "KEY=1").unwrap();
+        fs::write(f.root.join("target"), "x").unwrap();
+        let open = async || {
+            Worktree::open_for_chat(&f.home, &f.root, "chat")
+                .await
+                .unwrap()
+        };
+
+        let copy = open().await;
+        assert_eq!(read(&copy.root, ".env"), "KEY=1");
+        assert!(!copy.root.join("target").exists());
+        assert!(f.git(&["branch"]).contains("pony/chat"));
+        // It is not old, whatever its age.
+        assert!(copy.folder.join(OF_CHAT).exists());
+        fs::write(copy.root.join("b.txt"), "chat\n").unwrap();
+        assert!(!copy.close().await);
+        let changes = ready(&copy).await;
+        copy.apply(&changes).await.unwrap();
+        assert!(copy.close().await && !copy.folder.exists());
+        assert!(!f.git(&["branch"]).contains("pony/chat"));
+
+        // The chat can go on later, and commits outlive its copy.
+        let copy = open().await;
+        assert_eq!(read(&copy.root, "b.txt"), "chat\n");
+        let mut commit = process::Command::new("git");
+        commit.args(["-c", "user.name=a", "-c", "user.email=a@b"]);
+        commit.args(["commit", "-qam", "second"]);
+        assert!(commit.current_dir(&copy.root).status().unwrap().success());
+        assert!(copy.close().await);
+        assert!(
+            f.git(&["log", "-1", "--format=%s", "pony/chat"])
+                .contains("second")
+        );
+        open().await;
+        assert!(f.git(&["worktree", "list"]).contains("[pony/chat]"));
     }
 
     #[tokio::test]

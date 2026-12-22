@@ -1,6 +1,7 @@
 // Turns the events of a session into what the chat shows.
 import type {
   AgentInfo,
+  Aside,
   BackgroundCommand,
   Approval,
   Effort,
@@ -29,6 +30,7 @@ export type Entry = { id: string } & (
   | { kind: "notice"; level: NoticeLevel; text: string }
   | { kind: "compacted"; summary: string }
   | { kind: "restored"; files: string[]; conversation: boolean; redo: boolean }
+  | { kind: "merged"; files: string[]; conflicts: boolean }
   | { kind: "turn"; status: TurnStatus; seconds: number; costUsd?: number | null }
 );
 
@@ -59,6 +61,8 @@ export interface SessionView {
   contextUsed: number;
   costUsd: number;
   costKnown: boolean;
+  /** The side chat, since the app was opened. */
+  asides: Aside[];
   /** Messages that the model has not received yet. */
   queued: string[];
   /** Where each turn that can be undone begins in `entries`. */
@@ -83,6 +87,7 @@ export const emptyView: SessionView = {
   contextUsed: 0,
   costUsd: 0,
   costKnown: true,
+  asides: [],
   queued: [],
   turns: [],
   canRedo: false,
@@ -141,6 +146,11 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       entries.push({ id, kind: "restored", files, conversation, redo });
       break;
     }
+    case "copy_merged":
+      // From here on, an undo brings no files back.
+      view.canRedo = false;
+      entries.push({ id, kind: "merged", files: event.files, conflicts: event.conflicts });
+      break;
     case "turn_started":
       view.workingSince = at_ms;
       view.activity = "";
@@ -218,10 +228,23 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       view.agentActivity[event.name] = event.message;
       break;
     case "usage_updated":
-      view.contextUsed =
-        event.usage.input + event.usage.cache_read + event.usage.cache_write + event.usage.output;
+      if (!event.aside)
+        view.contextUsed =
+          event.usage.input + event.usage.cache_read + event.usage.cache_write + event.usage.output;
       view.costUsd += event.cost_usd ?? 0;
       view.costKnown &&= event.cost_usd != null;
+      break;
+    case "aside_changed": {
+      const { aside } = event;
+      const known = view.asides.find(({ id }) => id === aside.id);
+      if (!known && aside.state === "working") view.asides = [...view.asides, aside];
+      // What was written before it was stopped can still help.
+      const shown = { ...aside, answer: aside.answer || (known?.answer ?? "") };
+      view.asides = view.asides.map((one) => (one === known ? shown : one));
+      break;
+    }
+    case "aside_delta":
+      view.asides = view.asides.map((one) => (one.id === event.id ? { ...one, answer: one.answer + event.text } : one));
       break;
     case "notice":
       entries.push({ id, kind: "notice", level: event.level, text: event.message });

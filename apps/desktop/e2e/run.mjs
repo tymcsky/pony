@@ -55,6 +55,16 @@ const model = await startModel([
   say("Then I go on without it. All sums are in `sums.txt:2`."),
   // Pony reminds the model of the steps that are still open.
   say("The rest is not needed."),
+  // The session with its own copy of the project.
+  call("write_file", { path: "more.txt", content: "4 + 4 = 8\n" }),
+  say("There is one more now."),
+  // The side chat, and then auto mode.
+  say("Because you wanted **more**."),
+  call("shell", { command: "sort sums.txt > sorted.txt" }),
+  say("ALLOW"),
+  call("shell", { command: "echo sums > ../elsewhere.txt" }),
+  say("ASK: writes a file outside the project"),
+  say("The sums are sorted."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -251,6 +261,45 @@ try {
     await file.click();
     await page.locator(".at-line", { hasText: "2 + 2 = 4" }).waitFor();
     await page.keyboard.press("Control+Backslash");
+  });
+  await step("a session in its own copy changes the project only when the user wants it", async () => {
+    await page.keyboard.press("Control+KeyN");
+    await page.getByRole("button", { name: "Own copy" }).click();
+    await shot("9-own-copy");
+    await page.getByLabel("Message", { exact: true }).fill("Write more");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Allow once" }).click();
+    await page.getByText("There is one more now.").waitFor();
+    assert.ok(!existsSync(join(project, "more.txt")));
+    await page.keyboard.press("Control+Shift+D");
+    await page.locator(".panel tr.added", { hasText: "4 + 4 = 8" }).waitFor();
+    await shot("9-copy");
+    await page.locator(".panel").getByRole("button", { name: "Bring into the project" }).click();
+    await page.getByText("Brought the changes into the project").waitFor();
+    assert.equal(readFileSync(join(project, "more.txt"), "utf8").trim(), "4 + 4 = 8");
+  });
+  await step("a question on the side does not reach the session", async () => {
+    await page.keyboard.press("Control+Semicolon");
+    await page.getByLabel("Question on the side").fill("Why this file?");
+    await page.keyboard.press("Enter");
+    await page.locator(".aside-chat strong", { hasText: "more" }).waitFor();
+    await shot("9-aside");
+    await page.keyboard.press("Escape");
+  });
+  await step("auto mode only asks about unusual calls", async () => {
+    await page.getByRole("button", { name: /Permission mode/ }).click();
+    await page.getByRole("menuitemradio", { name: /^Auto/ }).click();
+    await page.locator(".mode-auto").waitFor();
+    await page.getByLabel("Message", { exact: true }).fill("Sort them");
+    await page.keyboard.press("Enter");
+    await page.getByText("Writes a file outside the project").waitFor();
+    await shot("9-auto");
+    await page.getByRole("button", { name: "Decline", exact: true }).click();
+    await page.getByLabel("What Pony should do instead").press("Enter");
+    await page.getByText("The sums are sorted.").waitFor();
+    assert.doesNotMatch(JSON.stringify(model.requests.at(-1).messages), /Why this file/);
+    await page.keyboard.press("Control+Shift+Tab");
+    await page.getByText("The rest is not needed.").waitFor();
   });
   const config = () => readFileSync(join(home, "config.toml"), "utf8");
   const saved = async (text) => {

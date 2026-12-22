@@ -75,6 +75,18 @@ pub struct Restored {
     pub before: String,
 }
 
+/// The folder with what all worktrees of a repository share. In a worktree, `.git` is a file that
+/// names a folder in it.
+fn common_folder(git: &Path) -> PathBuf {
+    let shared = || {
+        let text = fs::read_to_string(git).ok()?;
+        let own = git.parent()?.join(text.strip_prefix("gitdir:")?.trim());
+        let shared = fs::read_to_string(own.join("commondir")).ok()?;
+        Some(own.join(shared.trim()))
+    };
+    shared().unwrap_or_else(|| git.to_owned())
+}
+
 impl Checkpoints {
     /// `root` and `home` must have their links resolved. `None` if the folder is not one project,
     /// but holds all files of a user or of a disk.
@@ -99,7 +111,9 @@ impl Checkpoints {
             root: root.into(),
             top: top.into(),
             index: new_index(&store),
-            exclude: top.join(".git").join("info").join("exclude"),
+            exclude: common_folder(&top.join(".git"))
+                .join("info")
+                .join("exclude"),
             store,
         })
     }

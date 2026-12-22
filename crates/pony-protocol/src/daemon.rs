@@ -42,6 +42,9 @@ pub enum Request {
         effort: Option<Effort>,
         #[serde(default)]
         mode: Option<Mode>,
+        /// Whether the session gets its own copy of the project.
+        #[serde(default)]
+        copy: bool,
     },
     /// Loads a saved session, if it is not loaded yet. The answer is its [`SessionInfo`].
     #[serde(rename = "sessions/open")]
@@ -220,7 +223,12 @@ pub enum SessionState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionInfo {
     pub session_id: String,
+    /// The project folder.
     pub cwd: PathBuf,
+    /// The folder with the session's own copy of the project. `None` if it works in the project
+    /// itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<PathBuf>,
     pub name: Option<String>,
     /// The start of the first message.
     pub preview: String,

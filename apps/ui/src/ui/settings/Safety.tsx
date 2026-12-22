@@ -1,6 +1,8 @@
-import { ListSetting, Section, SwitchSetting } from "./fields";
+import { useSetting } from "../../settingsStore";
+import { ListSetting, ModelSelect, Row, Section, SwitchSetting } from "./fields";
 
 export function SafetyPage() {
+  const [model, putModel] = useSetting("auto", "model");
   return (
     <>
       <Section
@@ -14,6 +16,15 @@ export function SafetyPage() {
         <ListSetting path={["permissions", "allow"]} label="Allow" hint="These calls need no approval." placeholder="shell(npm test *)" />
         <ListSetting path={["permissions", "ask"]} label="Ask" hint="These always ask." placeholder="shell(git push *)" />
         <ListSetting path={["permissions", "deny"]} label="Never" hint="These never happen." placeholder="read(secrets/**)" />
+      </Section>
+      <Section
+        title="Auto mode"
+        hint="In this mode, a model looks at each call that would ask, and you only hear of those that are not a normal part of the work. Your rules still come first."
+      >
+        <Row label="Model that checks the calls" hint="A small, fast one is enough.">
+          {(id) => <ModelSelect id={id} value={model ?? ""} normal="Same as the session" onChange={putModel} />}
+        </Row>
+        <ListSetting path={["auto", "notes"]} label="What it should know" hint="In your own words, one thing in each line." placeholder="Pushing to branches of my own repositories is fine" />
       </Section>
       <Section title="Sandbox" hint="It limits what commands can do to your computer, also the ones that you allowed.">
         <SwitchSetting path={["sandbox", "enabled"]} normal label="Run commands in a sandbox" />

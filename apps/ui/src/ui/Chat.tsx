@@ -8,6 +8,7 @@ import {
   Copy,
   FilePenLine,
   FileText,
+  FolderInput,
   FoldVertical,
   Globe,
   Info,
@@ -186,6 +187,18 @@ const RowView = memo(
               <FoldVertical size={15} /> Summarized the conversation to make room
             </summary>
             <Markdown text={row.summary} />
+          </details>
+        );
+      case "merged":
+        return (
+          <details className="event">
+            <summary>
+              <FolderInput size={15} />
+              {row.conflicts
+                ? "The project changed in the same places. Pony puts both together here first, and then you can bring them in"
+                : "Brought the changes into the project"}
+            </summary>
+            <pre>{row.files.join("\n")}</pre>
           </details>
         );
       case "restored":

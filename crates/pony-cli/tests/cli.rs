@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{Arc, Mutex},
     thread,
@@ -225,6 +225,31 @@ fn a_bug_is_fixed_when_the_rules_allow_it() {
     assert_eq!(text, "1 + 1 = 2\n");
     let last = server.requests()[3]["messages"].to_string();
     assert!(last.contains("checked"), "{last}");
+}
+
+#[test]
+fn a_session_in_a_copy_leaves_the_project_alone() {
+    let server = Server::start(vec![
+        say("Nothing to do."),
+        call("write_file", json!({"path": "new.txt", "content": "x"})),
+        say("Written."),
+    ]);
+    let project = Project::new();
+    let args = ["--copy", "-p", "Go", "--allow", "edit(*.txt)"];
+    let unchanged = project.pony(&server, &args, "");
+    assert!(!String::from_utf8_lossy(&unchanged.stderr).contains("/merge"));
+    let output = project.pony(&server, &args, "");
+    assert_eq!(stdout(&output), "Written.\n");
+    assert!(!project.path("new.txt").exists());
+    let told = String::from_utf8_lossy(&output.stderr).into_owned();
+    let folder = told.strip_prefix("The changes are in ").unwrap();
+    let folder = Path::new(folder.split(". To bring").next().unwrap());
+    assert!(folder.join("new.txt").exists() && folder.join("bug.txt").exists());
+    // The first copy is gone, and the sessions belong to the project.
+    let copies = folder.parent().unwrap().parent().unwrap();
+    assert_eq!(fs::read_dir(copies).unwrap().count(), 1);
+    let sessions = stdout(&project.pony(&server, &["sessions"], ""));
+    assert_eq!(sessions.lines().count(), 2, "{sessions}");
 }
 
 #[test]
@@ -570,6 +595,27 @@ async fn the_background_process_holds_sessions_for_all_clients() {
     let copy: SessionInfo = other.call(&branch).await.unwrap();
     assert_eq!(copy.name.as_deref(), Some("copy"));
     assert_eq!(other.list(None).await.unwrap().len(), 2);
+
+    // A session with its own copy of the project loses it when nobody needs it any more.
+    let start = Request::Start {
+        cwd: project.path(""),
+        model: None,
+        effort: None,
+        mode: None,
+        copy: true,
+    };
+    let session: SessionInfo = other.call(&start).await.unwrap();
+    let folder = session.copy.unwrap();
+    assert!(folder.join("bug.txt").exists());
+    let archive = |archived| Request::Archive {
+        session_id: session.session_id.clone(),
+        archived,
+    };
+    other.call::<()>(&archive(true)).await.unwrap();
+    assert!(!folder.exists());
+    other.call::<()>(&archive(false)).await.unwrap();
+    other.open(&session.session_id).await.unwrap();
+    assert!(folder.join("bug.txt").exists());
 
     let status = stdout(&project.pony(&server, &["daemon", "status"], ""));
     assert!(

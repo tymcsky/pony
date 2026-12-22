@@ -19,8 +19,8 @@ use crossterm::{
 use futures_util::StreamExt;
 use pony_engine::{Approvals, Skill, Thread, settings};
 use pony_protocol::{
-    AgentInfo, AgentState, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData,
-    Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
+    AgentInfo, AgentState, Approval, Aside, AsideState, Command, Decision, Effort, Event,
+    EventEnvelope, ImageData, Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
 };
 use pony_providers::{MODELS, model_info};
 use pony_tools::{JobSummary, load_image};
@@ -37,10 +37,13 @@ use screen::{Line, Live, Screen, color, dim, plain};
 const HELP: &str = "\
 /model [name]    show the models, or switch to one
 /effort <level>  low, medium, high, xhigh or max
-/mode [name]     what is allowed without asking: ask, accept-edits or plan
+/mode [name]     what is allowed without asking: ask, accept-edits, plan or auto
+/btw <question>  ask something on the side, also while Pony works. It does not hear of it.
+                 /btw alone forgets these questions
 /undo            take back the last turn, with its changes to files
 /undo files      take back only the changes to files
 /redo            bring back the files that the last undo changed
+/merge           bring the changes into the project, if you started with pony --copy
 /compact         replace the conversation with a summary, to make room
 /tasks           what goes on: the steps, the agents that work and the commands in the
                  background. /tasks stop <name or number> ends an agent or a command
@@ -77,7 +80,9 @@ const MODES: &str = "\
 ask           asks about each change and each command
 accept-edits  changes files in the project without asking, and asks about commands that the
               sandbox does not keep in the project
-plan          changes nothing, and asks you to approve a plan first";
+plan          changes nothing, and asks you to approve a plan first
+auto          like accept-edits, but the model first checks what would ask, and you only
+              hear of what is not a normal part of the work";
 
 /// An answer only counts after this long without a key press. Otherwise a question that appears
 /// while the user writes a message would take the next letter as the answer.
@@ -95,6 +100,12 @@ pub async fn run(session: Session, images: Vec<ImageData>) -> anyhow::Result<Exi
     drop(app.screen.take());
     app.session.mcp.close().await;
     let id = result?;
+    if app.session.leave_copy(&id).await {
+        println!(
+            "Its files are in {}. /merge brings the changes into the project.",
+            app.session.root().display()
+        );
+    }
     println!("Continue with: pony --resume {id}");
     Ok(ExitCode::SUCCESS)
 }
@@ -131,6 +142,8 @@ struct App {
     tasks: String,
     /// The agents that work now, and what each of them does.
     agents: Vec<(AgentInfo, String, Instant)>,
+    /// The question of the side chat that is being answered.
+    aside: Option<Aside>,
     approvals: VecDeque<Approval>,
     /// The approval that was printed last, so that it is not printed again.
     printed: Option<String>,
@@ -160,6 +173,7 @@ impl App {
             reasoning: String::new(),
             running: Vec::new(),
             agents: Vec::new(),
+            aside: None,
             approvals: VecDeque::new(),
             printed: None,
             seen: Vec::new(),
@@ -254,6 +268,7 @@ impl App {
         self.reasoning.clear();
         self.running.clear();
         self.agents.clear();
+        self.aside = None;
         self.approvals.clear();
         self.queued.clear();
         self.declining = false;
@@ -333,7 +348,17 @@ impl App {
                     agent.1 = message;
                 }
             }
-            Event::UsageUpdated { usage, .. } => self.context = usage.context() + usage.output,
+            Event::UsageUpdated { usage, aside, .. } => {
+                if !aside {
+                    self.context = usage.context() + usage.output;
+                }
+            }
+            Event::AsideChanged { aside } => self.aside_changed(aside),
+            Event::AsideDelta { id, text } => {
+                if let Some(aside) = self.aside.as_mut().filter(|aside| aside.id == id) {
+                    aside.answer.push_str(&text);
+                }
+            }
             Event::Notice { level, message } => self.notice(level, &message),
             Event::Compacted { .. } => {
                 self.context = 0;
@@ -356,6 +381,20 @@ impl App {
                 }
                 self.info(&message);
             }
+            Event::CopyMerged { files, conflicts } => {
+                let files = files.join("\n  ");
+                self.info(&match conflicts {
+                    false => format!(
+                        "Brought the changes into the project. /undo no longer changes files from \
+                         before this. Files:\n  {files}"
+                    ),
+                    true => format!(
+                        "The project changed in the same places, so nothing changed there yet. \
+                         Pony now puts both versions together here. Then use /merge again. \
+                         Files:\n  {files}"
+                    ),
+                });
+            }
             Event::ThreadStarted { .. }
             | Event::ModeChanged { .. }
             | Event::CheckpointSaved { .. }
@@ -363,6 +402,27 @@ impl App {
             | Event::ThreadArchived { .. }
             | Event::ThreadConfigured { .. } => {}
         }
+    }
+
+    /// Shows a question of the side chat with its answer, once that is complete.
+    fn aside_changed(&mut self, aside: Aside) {
+        self.aside = None;
+        let end = match aside.state {
+            AsideState::Working => {
+                self.aside = Some(aside);
+                return;
+            }
+            AsideState::Done => aside.answer,
+            AsideState::Failed => format!("No answer: {}", aside.answer),
+            AsideState::Stopped => "Stopped.".into(),
+        };
+        let width = self.width().saturating_sub(2);
+        let mut lines = vec![Line::new("On the side: ", color(Color::Magenta)).add(
+            text::shorten(&text::printable(&aside.question), width.saturating_sub(13)),
+            plain(),
+        )];
+        lines.extend(view::agent(&end, width));
+        self.print(view::beside(lines));
     }
 
     fn agent_changed(&mut self, agent: AgentInfo) {
@@ -521,6 +581,21 @@ impl App {
         for call in calls {
             above.extend(view::running(&call.tool, &call.title, &call.output, width));
         }
+        if let Some(aside) = &self.aside {
+            let text = match aside.answer.is_empty() {
+                true => format!("{} …", aside.question),
+                false => aside.answer.replace('\n', " "),
+            };
+            // The end is what is new.
+            let text = text::printable(&text);
+            let room = width.saturating_sub(17);
+            let skip = text.chars().count().saturating_sub(room);
+            let text: String = text.chars().skip(skip).collect();
+            above.push(Line::new(
+                format!("  On the side: {text}"),
+                color(Color::Magenta),
+            ));
+        }
         for message in &self.queued {
             let message = text::shorten(&text::printable(message), width.saturating_sub(10));
             above.push(Line::new(format!("  Queued: {message}"), dim()));
@@ -623,6 +698,7 @@ impl App {
             Mode::Ask => {}
             Mode::AcceptEdits => parts.insert(0, "accept edits".into()),
             Mode::Plan => parts.insert(0, "plan mode".into()),
+            Mode::Auto => parts.insert(0, "auto mode".into()),
         }
         if self.session.sandbox.is_none() {
             parts.push("no sandbox".into());
@@ -645,7 +721,13 @@ impl App {
         let quitting = self.quit_asked.is_some_and(|at| at.elapsed() < QUIT_WINDOW);
         match quitting {
             true => parts = vec!["Press Ctrl+C again to leave".into()],
-            false => parts.push(self.session.folders.root.display().to_string()),
+            false => {
+                let what = match &self.session.copy {
+                    Some(_) => "a copy of ",
+                    None => "",
+                };
+                parts.push(format!("{what}{}", self.session.folders.root.display()));
+            }
         }
         Line::new(text::shorten(&parts.join("  ·  "), width), dim())
     }
@@ -706,11 +788,7 @@ impl App {
         self.quit_asked = None;
 
         if key.code == KeyCode::BackTab {
-            let mode = match thread.mode() {
-                Mode::Ask => Mode::AcceptEdits,
-                Mode::AcceptEdits => Mode::Plan,
-                Mode::Plan => Mode::Ask,
-            };
+            let mode = thread.mode().next();
             thread.send(Command::SetMode { mode });
             return Ok(Next::Go);
         }
@@ -918,7 +996,15 @@ impl App {
                 conversation: false,
             }),
             ("undo", _) => self.notice(NoticeLevel::Error, "Use /undo or /undo files."),
+            ("btw", "") => {
+                thread.send(Command::EndAside);
+                self.info("Forgot the questions on the side. /btw <question> asks a new one.");
+            }
+            ("btw", question) => thread.send(Command::AskAside {
+                text: question.into(),
+            }),
             ("compact", _) => thread.send(Command::Compact),
+            ("merge", _) => thread.send(Command::BringBack),
             ("tasks", "") => {
                 let line = |job: &JobSummary| {
                     let state = job.end.as_deref().unwrap_or("running");

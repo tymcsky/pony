@@ -44,6 +44,16 @@ export type Command =
       type: "compact";
     }
   | {
+      type: "ask_aside";
+      text: string;
+    }
+  | {
+      type: "end_aside";
+    }
+  | {
+      type: "bring_back";
+    }
+  | {
       type: "stop_background";
       id: number;
     }
@@ -81,7 +91,7 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 /**
  * What the agent may do without asking.
  */
-export type Mode = "ask" | "accept_edits" | "plan";
+export type Mode = "ask" | "accept_edits" | "plan" | "auto";
 export type Event =
   | {
       type: "thread_started";
@@ -132,6 +142,18 @@ export type Event =
       redo: boolean;
     }
   | {
+      type: "copy_merged";
+      /**
+       * The files that changed, as paths from the top of the repository.
+       */
+      files: string[];
+      /**
+       * Whether the project changed in the same places of these files. Then only the copy has
+       * both versions, and the project is as before.
+       */
+      conflicts: boolean;
+    }
+  | {
       type: "turn_started";
       turn_id: string;
     }
@@ -178,6 +200,19 @@ export type Event =
        * `None` if the price of the model is not known.
        */
       cost_usd?: number | null;
+      /**
+       * Whether the request was not a step of the conversation, such as one of the side chat.
+       */
+      aside?: boolean;
+    }
+  | {
+      type: "aside_changed";
+      aside: Aside;
+    }
+  | {
+      type: "aside_delta";
+      id: string;
+      text: string;
     }
   | {
       type: "notice";
@@ -225,6 +260,7 @@ export type Item1 =
     };
 export type ToolStatus = "running" | "succeeded" | "failed" | "denied" | "cancelled";
 export type AgentState = ("working" | "done" | "failed" | "stopped") | "waiting";
+export type AsideState = "working" | "done" | "failed" | "stopped";
 export type NoticeLevel = "info" | "warning" | "error";
 export type TurnStatus =
   | {
@@ -370,11 +406,31 @@ export interface Usage1 {
   cache_write: number;
 }
 /**
+ * A question in the side chat.
+ */
+export interface Aside {
+  id: string;
+  question: string;
+  /**
+   * The whole answer, or what went wrong. Empty while it is being written.
+   */
+  answer: string;
+  state: AsideState;
+}
+/**
  * A session, as a list shows it.
  */
 export interface SessionInfo {
   session_id: string;
+  /**
+   * The project folder.
+   */
   cwd: string;
+  /**
+   * The folder with the session's own copy of the project. `None` if it works in the project
+   * itself.
+   */
+  copy?: string | null;
   name?: string | null;
   /**
    * The start of the first message.

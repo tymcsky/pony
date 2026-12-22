@@ -1,7 +1,7 @@
 import { ClipboardPaste, Copy, ExternalLink, FileText, FolderOpen, Link, MessageSquarePlus, Scissors, TextSelect } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
 import { create } from "zustand";
-import { attempt, call, copy, emptyDraft, NEW, openFile, setDraft, toast, useStore } from "../store";
+import { attempt, call, copy, emptyDraft, NEW, openFile, setDraft, shownFolder, toast, useStore } from "../store";
 import { openUrl } from "./Markdown";
 import { type MenuItem, MenuList } from "./parts";
 
@@ -102,7 +102,7 @@ async function paste(field: HTMLElement, insert: (text: string) => void) {
 
 function fileItems(path: string): MenuItem[] {
   const { active, sessions, folder, drafts } = useStore.getState();
-  const cwd = (active ? sessions[active]?.cwd : folder) ?? "";
+  const cwd = shownFolder({ active, sessions, folder }) ?? "";
   const separator = cwd.includes("\\") ? "\\" : "/";
   const isWhole = /^(?:[a-z]:)?[\\/]/i.test(path);
   const whole = isWhole ? path : `${cwd}${separator}${path.replace(/\//g, separator)}`;

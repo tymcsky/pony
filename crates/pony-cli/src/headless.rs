@@ -109,7 +109,14 @@ pub async fn run(
         }))?)?,
         OutputFormat::StreamJson => {}
     }
+    let id = thread.id().to_owned();
     thread.close().await;
+    if session.leave_copy(&id).await {
+        eprintln!(
+            "The changes are in {}. To bring them into the project, use /merge in: pony --resume {id}",
+            session.root().display()
+        );
+    }
     session.mcp.close().await;
     Ok(match status {
         TurnStatus::Completed => ExitCode::SUCCESS,

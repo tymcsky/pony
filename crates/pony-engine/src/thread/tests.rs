@@ -199,8 +199,10 @@ impl Fixture {
             context_tokens: Some(100_000_000),
             models: BTreeMap::new(),
             max_requests: None,
+            auto: AutoSettings::default(),
             cost_limits: CostLimits::default(),
             agents: None,
+            copy: None,
             parent: None,
         }
     }
