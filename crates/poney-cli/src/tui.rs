@@ -27,6 +27,7 @@ use poney_tools::{JobSummary, load_image};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
 use crate::{
+    export,
     setup::{self, Session},
     text,
 };
@@ -49,6 +50,9 @@ const HELP: &str = "\
 /image <file>    attach an image to the next message
 /commit          commit the changes
 /rename <name>   name this session
+/branch [name]   go on in a copy, and keep this session as it is
+/export [file]   write this session as Markdown
+/memory          what Poney noted about this project
 /new, /clear     start a new session
 /quit            leave
 
@@ -87,6 +91,8 @@ pub async fn run(session: Session, images: Vec<ImageData>) -> anyhow::Result<Exi
 enum Next {
     Go,
     NewSession,
+    /// Goes on in a copy, which may have a name.
+    Branch(Option<String>),
     Quit,
 }
 
@@ -184,6 +190,25 @@ impl App {
                     match self.input(next?, &mut input, &thread).await? {
                         Next::Go => {}
                         Next::Quit => break,
+                        Next::Branch(name) => {
+                            let store = self.session.folders.store();
+                            match store.branch(thread.id(), name.as_deref()) {
+                                Err(error) => {
+                                    self.notice(NoticeLevel::Error, &error.to_string());
+                                }
+                                Ok(id) => {
+                                    let mode = thread.mode();
+                                    let old = thread.id().to_owned();
+                                    thread.close().await;
+                                    thread = self.session.resume(Approvals::Ask, &id)?;
+                                    thread.send(Command::SetMode { mode });
+                                    events = thread.subscribe(0).1;
+                                    self.info(&format!(
+                                        "This is a copy now. The session before is {old}."
+                                    ));
+                                }
+                            }
+                        }
                         Next::NewSession => {
                             let (model, effort) = thread.model();
                             let mode = thread.mode();
@@ -834,6 +859,40 @@ impl App {
             }
             ("commit", "") => self.say(COMMIT, thread),
             ("commit", more) => self.say(&format!("{COMMIT}\n\n{more}"), thread),
+            ("branch", _) if self.working_since.is_some() => {
+                self.notice(NoticeLevel::Error, "Stop the current work first.");
+            }
+            ("branch", name) => {
+                return Next::Branch((!name.is_empty()).then(|| name.to_owned()));
+            }
+            ("export", file) => {
+                let folders = &self.session.folders;
+                let file = match file.trim_matches('"') {
+                    "" => export::default_name(thread.id()),
+                    file => file.to_owned(),
+                };
+                let path = folders.root.join(file);
+                let session = folders.store().read(thread.id());
+                let written = session
+                    .map_err(anyhow::Error::from)
+                    .and_then(|session| export::write(&session, &path));
+                match written {
+                    Ok(()) => self.info(&format!("Wrote {}.", path.display())),
+                    Err(error) => self.notice(NoticeLevel::Error, &format!("{error:#}")),
+                }
+            }
+            ("memory", _) => {
+                let message = match self.session.memory() {
+                    None => "The settings turn this off.".to_owned(),
+                    Some(memory) => match memory.notes() {
+                        notes if notes.is_empty() => {
+                            "There are no notes about this project.".into()
+                        }
+                        notes => format!("{notes}\n\nYou can edit {}.", memory.path().display()),
+                    },
+                };
+                self.info(&message);
+            }
             ("rename", "") => self.notice(NoticeLevel::Error, "Which name? /rename <name>"),
             ("rename", name) => {
                 thread.send(Command::Rename { name: name.into() });

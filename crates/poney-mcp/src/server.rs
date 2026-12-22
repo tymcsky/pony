@@ -2,17 +2,18 @@
 
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
-use http::{HeaderName, HeaderValue};
+use http::{HeaderName, HeaderValue, header::AUTHORIZATION};
 use poney_tools::ToolOutput;
+use reqwest::redirect::Policy;
 use rmcp::{
-    ClientServiceExt, Peer, RoleClient,
+    ClientServiceExt, Peer, RoleClient, ServiceError,
     model::{
         CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
         Implementation, JsonObject, ProtocolVersion, ResourceContents, Tool,
     },
     service::{ClientLifecycleMode, RunningService},
     transport::{
-        StreamableHttpClientTransport, TokioChildProcess,
+        StreamableHttpClientTransport, TokioChildProcess, auth::AuthClient,
         streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
@@ -23,7 +24,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{ServerConfig, expand};
+use crate::{Secrets, ServerConfig, expand, oauth};
 
 /// Programs such as npx may have to download the server first.
 const START_LIMIT: Duration = Duration::from_secs(60);
@@ -36,22 +37,31 @@ pub struct Server {
     config: ServerConfig,
     root: PathBuf,
     hidden_env: Vec<String>,
-    service: Mutex<Option<Service>>,
+    secrets: Arc<dyn Secrets>,
+    /// The connection, and how many there were before it.
+    service: Mutex<(u64, Option<Service>)>,
 }
 
 impl Server {
-    pub fn new(name: &str, config: ServerConfig, root: PathBuf, hidden_env: Vec<String>) -> Self {
+    pub fn new(
+        name: &str,
+        config: ServerConfig,
+        root: PathBuf,
+        hidden_env: Vec<String>,
+        secrets: Arc<dyn Secrets>,
+    ) -> Self {
         Server {
             name: name.into(),
             config,
             root,
             hidden_env,
+            secrets,
             service: Mutex::default(),
         }
     }
 
     pub async fn list_tools(&self) -> Result<Vec<Tool>, String> {
-        let peer = self.peer().await?;
+        let (_, peer) = self.peer().await?;
         let tools = timeout(START_LIMIT, peer.list_all_tools()).await;
         let tools = tools.map_err(|_| "it does not answer".to_owned())?;
         let mut tools = tools.map_err(|error| error.to_string())?;
@@ -69,8 +79,8 @@ impl Server {
 
     /// Dropping the future cancels the call.
     pub async fn call(&self, tool: &str, input: JsonObject) -> ToolOutput {
-        let peer = match self.peer().await {
-            Ok(peer) => peer,
+        let (number, peer) = match self.peer().await {
+            Ok(found) => found,
             Err(error) => {
                 let name = &self.name;
                 return ToolOutput::error(format!("The MCP server {name} is not there: {error}."));
@@ -80,25 +90,35 @@ impl Server {
         let limit = self.config.timeout();
         match timeout(limit, peer.call_tool(params)).await {
             Ok(Ok(result)) => output(result),
-            Ok(Err(error)) => ToolOutput::error(format!("The call failed: {error}")),
+            Ok(Err(error)) => {
+                if let ServiceError::TransportClosed = error {
+                    // The library may take a moment to notice this itself.
+                    let mut service = self.service.lock().await;
+                    if service.0 == number {
+                        service.1 = None;
+                    }
+                }
+                ToolOutput::error(format!("The call failed: {error}"))
+            }
             Err(_) => ToolOutput::error(format!("Stopped after {} seconds.", limit.as_secs())),
         }
     }
 
     pub async fn close(&self) {
-        if let Some(service) = self.service.lock().await.take() {
+        if let Some(service) = self.service.lock().await.1.take() {
             let _ = timeout(Duration::from_secs(5), service.cancel()).await;
         }
     }
 
     /// The connection, which is made again if the server went away.
-    async fn peer(&self) -> Result<Peer<RoleClient>, String> {
-        let mut service = self.service.lock().await;
+    async fn peer(&self) -> Result<(u64, Peer<RoleClient>), String> {
+        let mut guard = self.service.lock().await;
+        let (number, service) = &mut *guard;
         if let Some(service) = &*service
             && !service.is_closed()
             && !service.peer().is_transport_closed()
         {
-            return Ok(service.peer().clone());
+            return Ok((*number, service.peer().clone()));
         }
         *service = None;
         let new = match &self.config.url {
@@ -107,7 +127,8 @@ impl Server {
         };
         let peer = new.peer().clone();
         *service = Some(new);
-        Ok(peer)
+        *number += 1;
+        Ok((*number, peer))
     }
 
     async fn launch(&self) -> Result<Service, String> {
@@ -166,22 +187,39 @@ impl Server {
             value.set_sensitive(true);
             config.custom_headers.insert(header, value);
         }
-        let transport = StreamableHttpClientTransport::from_config(config);
-        let service = client().serve_with_lifecycle(transport, lifecycle());
+        // A token in the settings wins over a sign-in.
+        let signed_in = match config.custom_headers.contains_key(&AUTHORIZATION) {
+            true => None,
+            false => oauth::saved(&self.config, &self.secrets).await?,
+        };
+        let service = async {
+            match signed_in {
+                Some(manager) => {
+                    // The library sees to it that a token only goes to this server.
+                    let http = reqwest::Client::builder().redirect(Policy::none()).build();
+                    let http = http.expect("the client has no settings that can fail");
+                    let http = AuthClient::new(http, manager);
+                    let transport = StreamableHttpClientTransport::with_client(http, config);
+                    client().serve_with_lifecycle(transport, lifecycle()).await
+                }
+                None => {
+                    let transport = StreamableHttpClientTransport::from_config(config);
+                    client().serve_with_lifecycle(transport, lifecycle()).await
+                }
+            }
+        };
         match timeout(START_LIMIT, service).await {
             Ok(Ok(service)) => Ok(service),
-            Ok(Err(error)) if error.is_authorization_required() => Err(
-                "it needs a sign-in, which Poney cannot do yet. If it accepts a token, set it \
-                 under headers"
-                    .into(),
-            ),
+            Ok(Err(error)) if error.is_authorization_required() => {
+                Err(format!("it needs a sign-in: poney mcp login {}", self.name))
+            }
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err("it does not answer".into()),
         }
     }
 }
 
-fn variable(name: &str) -> Option<String> {
+pub fn variable(name: &str) -> Option<String> {
     env::var(name).ok()
 }
 

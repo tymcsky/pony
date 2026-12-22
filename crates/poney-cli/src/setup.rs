@@ -10,18 +10,19 @@ use std::{
 
 use anyhow::{Context, bail};
 use poney_engine::{
-    Approvals, Checkpoints, Gate, Settings, Skills, Thread, ThreadConfig, UseSkill,
+    Approvals, Checkpoints, Gate, Memory, Remember, Settings, Skills, Thread, ThreadConfig,
+    UseSkill,
     hooks::Hooks,
     settings::{self, Api, SandboxSettings},
 };
-use poney_mcp::Servers;
+use poney_mcp::{Secrets, ServerConfig, Servers};
 use poney_protocol::{Command, Effort, now_ms};
 use poney_providers::{MODELS, Provider};
 use poney_sandbox::{Options as SandboxOptions, Sandbox};
 use poney_store::{SessionSummary, Store};
 use poney_tools::{Shell, ToolContext, builtin, paths};
 
-use crate::{Options, auth, text};
+use crate::{Options, auth, export, secrets::CredentialStore, text};
 
 pub struct Folders {
     /// Poney's own folder.
@@ -76,7 +77,7 @@ pub struct Session {
 impl Session {
     pub async fn prepare(mut folders: Folders, options: Options) -> anyhow::Result<Self> {
         let store = folders.store();
-        let resume = if options.continue_latest {
+        let mut resume = if options.continue_latest {
             let latest = store.latest_in(&folders.root)?;
             Some(latest.context("there is no session to continue in this folder")?)
         } else {
@@ -94,6 +95,10 @@ impl Session {
                 bail!("the session belongs to {}", own.display());
             }
             folders.root = own;
+        }
+        if options.branch {
+            let id = resume.context("--branch needs --continue or --resume")?;
+            resume = Some(store.branch(&id, None)?);
         }
         let mut settings = Settings::load(&folders.home, &folders.root)?;
         settings.rules.allow.extend(options.allow.iter().cloned());
@@ -148,6 +153,10 @@ impl Session {
         if !self.skills.all.is_empty() {
             tools.push(Arc::new(UseSkill(self.skills.clone())));
         }
+        let memory = self.memory().map(Arc::new);
+        if let Some(memory) = &memory {
+            tools.push(Arc::new(Remember(memory.clone())));
+        }
         tools.extend(self.mcp.tools());
         gate.set_mode(self.options.mode.unwrap_or_default());
         let checkpoints = self
@@ -165,6 +174,7 @@ impl Session {
             tools,
             hooks: Hooks(self.settings.hooks.clone().into()),
             skills: self.skills.clone(),
+            memory,
             gate: Arc::new(gate),
             checkpoints,
             context: ToolContext::new(root.clone(), shell, hidden)
@@ -174,6 +184,19 @@ impl Session {
             max_requests: self.options.max_turns,
             max_cost_usd: self.settings.max_cost_usd,
         }
+    }
+
+    /// `None` if the model keeps no notes.
+    pub fn memory(&self) -> Option<Memory> {
+        let Folders { home, root } = &self.folders;
+        self.settings.memory.then(|| Memory::new(home, root))
+    }
+
+    /// Goes on with a saved session.
+    pub fn resume(&self, approvals: Approvals, id: &str) -> anyhow::Result<Thread> {
+        // The session has its own model.
+        let config = self.config(approvals, String::new(), Effort::default());
+        Ok(Thread::resume(config, id)?)
     }
 
     /// Starts the session that the options ask for.
@@ -193,8 +216,7 @@ impl Session {
             return self.start_new(approvals, model, effort);
         };
         // A session goes on with the model it last used, unless the user names another one.
-        let config = self.config(approvals, String::new(), Effort::default());
-        let thread = Thread::resume(config, id)?;
+        let thread = self.resume(approvals, id)?;
         if model.is_some() || effort.is_some() {
             thread.send(Command::Configure {
                 model: model.clone(),
@@ -225,13 +247,70 @@ fn hidden_variables(settings: &Settings) -> Vec<String> {
     hidden
 }
 
-async fn connect(folders: &Folders, settings: &Settings) -> Servers {
+pub async fn connect(folders: &Folders, settings: &Settings) -> Servers {
     let count = settings.mcp.values().filter(|s| s.enabled != Some(false));
     if count.count() > 0 && io::stderr().is_terminal() {
         eprintln!("Connecting to the MCP servers ...");
     }
     let hidden = hidden_variables(settings);
-    Servers::connect(&settings.mcp, folders.root.clone(), &hidden).await
+    let secrets: Arc<dyn Secrets> = Arc::new(CredentialStore::new(folders.home.clone()));
+    Servers::connect(&settings.mcp, folders.root.clone(), &hidden, &secrets).await
+}
+
+fn mcp_server(folders: &Folders, name: &str) -> anyhow::Result<ServerConfig> {
+    let mut settings = Settings::load(&folders.home, &folders.root)?;
+    for warning in &settings.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let server = settings.mcp.remove(name);
+    server.with_context(|| format!("the settings have no MCP server named {name}"))
+}
+
+/// `poney mcp login`
+pub async fn mcp_login(folders: &Folders, name: &str) -> anyhow::Result<()> {
+    let server = mcp_server(folders, name)?;
+    let secrets = Arc::new(CredentialStore::new(folders.home.clone()));
+    let open = |url: &str| {
+        println!("Sign in on this page:\n\n{url}\n\nWaiting for the browser ...");
+        open_page(url);
+    };
+    let done = poney_mcp::login(&server, secrets, open).await;
+    done.map_err(|error| anyhow::anyhow!("{}", text::printable(&error)))?;
+    println!("Signed in to {name}.");
+    if server
+        .headers
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("authorization"))
+    {
+        println!("Note: the settings name a token for it, which is used instead.");
+    }
+    Ok(())
+}
+
+/// `poney mcp logout`
+pub fn mcp_logout(folders: &Folders, name: &str) -> anyhow::Result<()> {
+    let server = mcp_server(folders, name)?;
+    let secrets = CredentialStore::new(folders.home.clone());
+    match poney_mcp::logout(&server, &secrets).map_err(anyhow::Error::msg)? {
+        true => println!("Forgot the sign-in to {name}."),
+        false => println!("There was no sign-in to {name}."),
+    }
+    Ok(())
+}
+
+/// Shows a page in the user's browser. If that does not work, they still have its address.
+fn open_page(url: &str) {
+    let (program, args): (_, &[&str]) = if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(args).arg(url);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let _ = command.stderr(Stdio::null()).spawn();
 }
 
 /// `poney mcp`: says which servers work and what they offer.
@@ -263,14 +342,14 @@ pub fn describe_servers(servers: &Servers) -> String {
     servers.join("\n")
 }
 
-fn shell(settings: &Settings) -> Shell {
+pub fn shell(settings: &Settings) -> Shell {
     match &settings.shell {
         Some(program) => Shell::new(program.clone()),
         None => Shell::detect(),
     }
 }
 
-fn open_sandbox(
+pub fn open_sandbox(
     folders: &Folders,
     settings: &Settings,
     skills: &Skills,
@@ -398,6 +477,27 @@ pub fn print_sessions(folders: &Folders, all: bool) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `poney export`
+pub fn export(
+    folders: &Folders,
+    session: Option<&str>,
+    output: Option<&Path>,
+) -> anyhow::Result<()> {
+    let store = folders.store();
+    let id = match session {
+        Some(query) => store.resolve(query)?,
+        None => {
+            let latest = store.latest_in(&folders.root)?;
+            latest.context("there is no session in this folder")?
+        }
+    };
+    let session = store.read(&id)?;
+    match output {
+        Some(path) => export::write(&session, path),
+        None => Ok(io::stdout().write_all(export::markdown(&session).as_bytes())?),
+    }
 }
 
 pub fn trust(folders: &Folders, trust: bool) -> anyhow::Result<()> {

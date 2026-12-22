@@ -1,7 +1,10 @@
 //! The `poney` program.
 
 mod auth;
+mod doctor;
+mod export;
 mod headless;
+mod secrets;
 mod setup;
 mod text;
 mod tui;
@@ -49,6 +52,10 @@ pub struct Options {
     /// Continue a session, given by its name or by a part of its identifier
     #[arg(short, long, value_name = "SESSION", num_args = 0..=1, default_missing_value = "")]
     resume: Option<String>,
+
+    /// Go on in a copy, and leave the session that --continue or --resume names as it is
+    #[arg(long)]
+    branch: bool,
 
     /// The model to use
     #[arg(short, long)]
@@ -99,6 +106,17 @@ enum Command {
         #[arg(short, long)]
         all: bool,
     },
+    /// Write a session as Markdown
+    Export {
+        /// The session, given by its name or by a part of its identifier. The latest one of this
+        /// folder if it is missing
+        session: Option<String>,
+        /// The file to write. Without it, the text goes to standard output
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
+    /// Check that everything Poney needs works here
+    Doctor,
     /// Manage the API key
     Auth {
         #[command(subcommand)]
@@ -117,10 +135,27 @@ enum Command {
         command: Vec<String>,
     },
     /// Show which MCP servers work here, and their tools
-    Mcp,
+    Mcp {
+        #[command(subcommand)]
+        action: Option<McpAction>,
+    },
     /// Print the JSON Schema of commands and events
     #[command(hide = true)]
     Schema,
+}
+
+#[derive(Subcommand)]
+enum McpAction {
+    /// Sign in to a server in the browser
+    Login {
+        /// The name of the server in the settings
+        name: String,
+    },
+    /// Forget the sign-in to a server
+    Logout {
+        /// The name of the server in the settings
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -156,10 +191,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let folders = Folders::find(cli.options.cwd.as_deref())?;
     match cli.command {
         Some(Command::Sessions { all }) => setup::print_sessions(&folders, all)?,
+        Some(Command::Export { session, output }) => {
+            setup::export(&folders, session.as_deref(), output.as_deref())?;
+        }
+        Some(Command::Doctor) => return doctor::run(&folders).await,
         Some(Command::Auth { action }) => auth::run(&action)?,
         Some(Command::Trust { remove }) => setup::trust(&folders, !remove)?,
         Some(Command::Sandbox { command }) => return setup::sandbox(&folders, &command.join(" ")),
-        Some(Command::Mcp) => return setup::mcp(&folders).await,
+        Some(Command::Mcp { action }) => match action {
+            None => return setup::mcp(&folders).await,
+            Some(McpAction::Login { name }) => setup::mcp_login(&folders, &name).await?,
+            Some(McpAction::Logout { name }) => setup::mcp_logout(&folders, &name)?,
+        },
         Some(Command::Schema) => {
             println!(
                 "{}",

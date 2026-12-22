@@ -53,6 +53,7 @@ struct File {
     api_key_env: Option<String>,
     context_tokens: Option<u64>,
     checkpoints: Option<bool>,
+    memory: Option<bool>,
     #[serde(default)]
     sandbox: FileSandbox,
     #[serde(default)]
@@ -138,6 +139,8 @@ pub struct Settings {
     pub context_tokens: Option<u64>,
     /// Whether the project's files are saved before each turn.
     pub checkpoints: bool,
+    /// Whether the model can keep notes for later sessions.
+    pub memory: bool,
     pub sandbox: SandboxSettings,
     pub rules: Rules,
     pub mcp: BTreeMap<String, ServerConfig>,
@@ -158,6 +161,7 @@ impl Default for Settings {
             api_key_env: None,
             context_tokens: None,
             checkpoints: true,
+            memory: true,
             sandbox: SandboxSettings::default(),
             rules: Rules::default(),
             mcp: BTreeMap::new(),
@@ -224,6 +228,7 @@ impl Settings {
             self.max_cost_usd = file.max_cost_usd.or(self.max_cost_usd);
             self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
+            self.memory = file.memory.unwrap_or(self.memory);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             let sandbox = &mut self.sandbox;
@@ -248,6 +253,9 @@ impl Settings {
         }
         if file.checkpoints.is_some() {
             ignored.push("checkpoints setting");
+        }
+        if file.memory.is_some() {
+            ignored.push("memory setting");
         }
         if !file.mcp.is_empty() {
             ignored.push("MCP servers");

@@ -35,6 +35,10 @@ impl Provider for Script {
         "script"
     }
 
+    async fn check(&self, _: &str) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
     async fn context_size(&self, model: &str) -> Option<u64> {
         model.strip_prefix("size-")?.parse().ok()
     }
@@ -140,6 +144,7 @@ impl Fixture {
             context: ToolContext::new(self.root.clone(), shell, vec![]),
             hooks: Hooks::default(),
             skills: Arc::default(),
+            memory: None,
             approvals: Approvals::Ask,
             // Each scripted reply claims to have used a million.
             context_tokens: Some(100_000_000),
@@ -804,4 +809,31 @@ async fn skills_are_loaded_when_they_are_needed() {
     assert!(results[0].1.contains("Its other files: list.md"));
     assert!(results[0].1.ends_with("Clean all now."));
     assert!(results[1].1.contains("no skill named other"));
+}
+
+#[tokio::test]
+async fn notes_reach_the_next_session() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![("remember", json!({"note": "Use tabs"}))]),
+        Step::Say("Noted."),
+        Step::Say("Tabs it is."),
+    ]);
+    let config = || {
+        let mut config = f.config();
+        let memory = Arc::new(Memory::new(&config.home, &f.root));
+        config.tools.push(Arc::new(crate::Remember(memory.clone())));
+        config.memory = Some(memory);
+        config
+    };
+    let mut client = Client::new(Thread::start(config()).unwrap());
+    client.say("always use tabs");
+    let approval = client.approval().await;
+    assert_eq!(approval.detail, "Remember: Use tabs");
+    client.decide(&approval.id, Decision::Allow);
+    client.turn().await;
+    let mut client = Client::new(Thread::start(config()).unwrap());
+    client.say("go");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert!(last[0].text().contains("- Use tabs\n</memory>"));
 }

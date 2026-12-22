@@ -93,6 +93,9 @@ pub trait Provider: Send + Sync {
         parts: &UnboundedSender<StreamPart>,
     ) -> Result<ModelReply, ProviderError>;
 
+    /// Whether the server can be reached and knows the model. This uses no tokens.
+    async fn check(&self, model: &str) -> Result<(), ProviderError>;
+
     /// How many tokens a conversation with the model can have. `None` if that is not known.
     async fn context_size(&self, model: &str) -> Option<u64> {
         model_info(model).map(|info| info.context)

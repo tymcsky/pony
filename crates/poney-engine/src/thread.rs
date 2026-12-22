@@ -24,7 +24,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Checkpoints, Gate, Skills, hooks::Hooks, instructions, prompt};
+use crate::{
+    Checkpoints, Gate, Memory, Skills,
+    hooks::Hooks,
+    instructions::{self, Instructions},
+    prompt,
+};
 use hub::Hub;
 use turn::Worker;
 
@@ -57,6 +62,8 @@ pub struct ThreadConfig {
     pub checkpoints: Option<Checkpoints>,
     pub hooks: Hooks,
     pub skills: Arc<Skills>,
+    /// `None` if the model keeps no notes.
+    pub memory: Option<Arc<Memory>>,
     pub approvals: Approvals,
     /// How long a conversation can be if the provider does not know the size of the model.
     pub context_tokens: Option<u64>,
@@ -64,6 +71,16 @@ pub struct ThreadConfig {
     pub max_requests: Option<u32>,
     /// The most the whole session may cost.
     pub max_cost_usd: Option<f64>,
+}
+
+impl ThreadConfig {
+    /// What goes in front of the first message.
+    fn opening(&self, instructions: &Instructions) -> String {
+        let ToolContext { root, shell, .. } = &self.context;
+        let notes = self.memory.as_ref().map(|memory| memory.notes());
+        let notes = notes.unwrap_or_default();
+        prompt::opening(root, shell, instructions, &self.skills, &notes)
+    }
 }
 
 /// What a session has used so far.
@@ -140,12 +157,7 @@ impl Thread {
         };
         let writer = config.store.create(meta.clone())?;
         let instructions = instructions::load(&config.home, &config.context.root);
-        let opening = prompt::opening(
-            &config.context.root,
-            &config.context.shell,
-            &instructions,
-            &config.skills,
-        );
+        let opening = config.opening(&instructions);
         let hub = Hub::new(meta.id.clone(), Vec::new(), writer);
         let thread = Self::spawn(config, meta, Vec::new(), Some(opening), hub, false);
         for message in instructions.warnings {
@@ -166,12 +178,7 @@ impl Thread {
         } = session;
         let opening = messages.is_empty().then(|| {
             let instructions = instructions::load(&config.home, &config.context.root);
-            prompt::opening(
-                &config.context.root,
-                &config.context.shell,
-                &instructions,
-                &config.skills,
-            )
+            config.opening(&instructions)
         });
         let hub = Hub::new(meta.id.clone(), events, writer);
         Ok(Self::spawn(config, meta, messages, opening, hub, true))
