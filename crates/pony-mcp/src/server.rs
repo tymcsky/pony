@@ -153,9 +153,7 @@ impl Server {
         let (transport, errors) = started.map_err(|error| error.to_string())?;
         // Someone has to read this, or the server stops when the pipe is full.
         let last = Arc::new(std::sync::Mutex::new(Vec::new()));
-        if let Some(errors) = errors {
-            tokio::spawn(keep_last(errors, last.clone()));
-        }
+        let reader = errors.map(|errors| tokio::spawn(keep_last(errors, last.clone())));
         let service = timeout(
             START_LIMIT,
             client().serve_with_lifecycle(transport, lifecycle()),
@@ -167,6 +165,11 @@ impl Server {
                     Ok(Err(error)) => error.to_string(),
                     _ => "it does not answer".into(),
                 };
+                // What it wrote may still be on its way. The limit is for a program that it started
+                // and that keeps the pipe open.
+                if let Some(reader) = reader {
+                    let _ = timeout(Duration::from_secs(1), reader).await;
+                }
                 let last = last.lock().unwrap();
                 let last = String::from_utf8_lossy(&last);
                 Err(match last.trim() {
