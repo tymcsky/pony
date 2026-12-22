@@ -39,8 +39,12 @@ const MAX_DECLINED_CALLS: usize = 12;
 const MAX_HOOK_ROUNDS: u32 = 3;
 /// How much room a summary needs, for the request and the answer.
 const SUMMARY_ROOM: u64 = 8_000;
-/// How much of each older tool result stays when a conversation is already too long.
+/// How much of each tool result is in a transcript.
 const SHORT_RESULT_BYTES: usize = 1_000;
+/// How long a transcript can be if the model's limit is not known, and in any case.
+const TRANSCRIPT_BYTES: usize = 60_000;
+const MIN_TRANSCRIPT_BYTES: usize = 6_000;
+const MAX_TRANSCRIPT_BYTES: usize = 300_000;
 
 pub struct Worker {
     pub session_id: String,
@@ -69,6 +73,14 @@ pub struct Worker {
 struct Failure {
     message: String,
     too_long: bool,
+}
+
+/// What a request is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Turn,
+    Summary,
+    SummaryOfTranscript,
 }
 
 struct Call {
@@ -191,6 +203,15 @@ impl Worker {
         self.sized_for = model;
     }
 
+    /// How many tokens the next request could have, with these new results.
+    fn expected(&self, results: &[Block]) -> u64 {
+        let len = results.iter().map(|block| match block {
+            Block::Text { text } | Block::ToolResult { text, .. } => text.len(),
+            _ => 0,
+        });
+        self.used + len.sum::<usize>() as u64 / 3
+    }
+
     /// Whether the next request, with these new results, could be too long.
     fn is_nearly_full(&self, results: &[Block]) -> bool {
         let Some(limit) = *self.shared.limit.lock().unwrap() else {
@@ -200,61 +221,85 @@ impl Worker {
         if self.used == 0 || self.messages.len() < 3 {
             return false;
         }
-        let len = results.iter().map(|block| match block {
-            Block::Text { text } | Block::ToolResult { text, .. } => text.len(),
-            _ => 0,
-        });
-        let new = len.sum::<usize>() as u64 / 3;
         let room = (limit / 5).max(SUMMARY_ROOM.min(limit / 4));
-        self.used + new > limit - room
+        self.expected(results) > limit - room
     }
 
-    /// Replaces the conversation with a summary that the model writes. With `shorten`, the model
-    /// gets shorter tool results, because the conversation is already too long.
+    /// Replaces the conversation with a summary. The model writes it from the conversation itself,
+    /// or, with `is_too_long` or if that fails, from a shortened transcript. If it writes nothing
+    /// then either, the main points of the transcript have to do, so this always makes room as long
+    /// as the model can be reached.
     pub async fn compact(
         &mut self,
         cancel: &CancellationToken,
-        shorten: bool,
+        is_too_long: bool,
     ) -> Result<TurnStatus, String> {
         let message = "Summarizing the conversation".to_owned();
         self.shared.hub.emit(Event::Activity { message });
-        let mut messages = self.messages.clone();
-        if shorten {
-            for block in messages.iter_mut().flat_map(|m| &mut m.content) {
-                if let Block::ToolResult { text, image, .. } = block {
-                    *text = clip(text, SHORT_RESULT_BYTES);
-                    *image = None;
+        let mut requests = Vec::new();
+        if !is_too_long {
+            let ask = Block::Text {
+                text: prompt::SUMMARIZE.into(),
+            };
+            let mut messages = self.messages.clone();
+            match messages.last_mut().filter(|m| m.role == Role::User) {
+                Some(last) => last.content.push(ask),
+                None => messages.push(Message::user(vec![ask])),
+            }
+            requests.push((messages, Purpose::Summary));
+        }
+        // This leaves half of the room for what a model thinks before it writes.
+        let limit = *self.shared.limit.lock().unwrap();
+        let limit = limit.map_or(TRANSCRIPT_BYTES, |tokens| {
+            usize::try_from(tokens / 2 * 3).unwrap_or(usize::MAX)
+        });
+        let size = limit.clamp(MIN_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_BYTES);
+        for size in [size, size / 3] {
+            let transcript = transcript(&self.messages, SHORT_RESULT_BYTES, size);
+            let text = format!(
+                "<transcript>\n{transcript}\n</transcript>\n\n{}",
+                prompt::SUMMARIZE
+            );
+            let messages = vec![Message::user(vec![Block::Text { text }])];
+            requests.push((messages, Purpose::SummaryOfTranscript));
+        }
+        let mut summary = None;
+        for (messages, purpose) in requests {
+            match self.request(&messages, purpose, cancel).await {
+                Ok(None) => return Ok(TurnStatus::Interrupted),
+                Ok(Some(reply)) => {
+                    let text = reply.message.text().trim().to_owned();
+                    if !text.is_empty() && matches!(reply.stop, Stop::EndTurn | Stop::MaxTokens) {
+                        summary = Some(text);
+                        break;
+                    }
+                    // It called a tool, or thought until there was no room left. The same transcript
+                    // would not change that, but a shorter one helps if there was no room.
+                    if purpose == Purpose::SummaryOfTranscript && reply.stop != Stop::ContextFull {
+                        break;
+                    }
+                }
+                Err(error) if error.too_long => {}
+                Err(error) => {
+                    let message = error.message;
+                    return Err(format!(
+                        "The conversation could not be summarized: {message}"
+                    ));
                 }
             }
         }
-        let ask = Block::Text {
-            text: prompt::SUMMARIZE.into(),
-        };
-        match messages.last_mut().filter(|m| m.role == Role::User) {
-            Some(last) => last.content.push(ask),
-            None => messages.push(Message::user(vec![ask])),
-        }
-        let reply = self.request(&messages, true, cancel).await;
-        let reply = reply.map_err(|error| {
-            let message = error.message;
-            format!("The conversation could not be summarized: {message}")
-        })?;
-        let Some(reply) = reply else {
-            return Ok(TurnStatus::Interrupted);
-        };
-        let summary = reply.message.text();
-        let summary = summary.trim();
-        if summary.is_empty() || !matches!(reply.stop, Stop::EndTurn | Stop::MaxTokens) {
-            return Err(
-                "The model did not write a summary. Start a new session with /clear.".into(),
-            );
-        }
+        let summary = summary.unwrap_or_else(|| {
+            let message = "The model did not write a summary, so Pony kept the main points of the \
+                           conversation itself. Some details are gone.";
+            self.shared.hub.notice(NoticeLevel::Warning, message);
+            transcript(&self.messages, 0, size / 3)
+        });
         let context = &self.config.context;
         let instructions = instructions::load(&self.config.home, &context.root);
         let opening = self.config.opening(&instructions);
         let mut text = format!(
-            "{opening}\n<summary>\nThe conversation so far was replaced by this summary, which you \
-             wrote. Go on from it without mentioning it.\n\n{summary}\n</summary>\n"
+            "{opening}\n<summary>\nThe conversation so far was replaced by this summary. Go on \
+             from it without mentioning it.\n\n{summary}\n</summary>\n"
         );
         if !self.last_input.is_empty() {
             let last = clip(&self.last_input, 4_000);
@@ -267,7 +312,6 @@ impl Worker {
         self.opening = None;
         self.used = 0;
         *self.told.lock().unwrap() = Some(Mode::default());
-        let summary = summary.to_owned();
         self.emit(Event::Compacted { summary });
         Ok(TurnStatus::Completed)
     }
@@ -327,14 +371,16 @@ impl Worker {
                 self.find_limit().await;
             }
             if self.is_nearly_full(&results) {
+                // The model may have read so much at once that not even a summary has room. The same
+                // happens after a change to a smaller model.
+                let limit = *self.shared.limit.lock().unwrap();
+                let expected = self.expected(&results);
+                let is_too_long = limit.is_some_and(|limit| expected > limit - limit / 12);
                 // What the user writes now stays word for word, so it comes after the summary.
                 if !results.is_empty() {
                     self.push(Message::user(std::mem::take(&mut results)))?;
                 }
-                // After a change to a smaller model, not even the summary would have room.
-                let limit = *self.shared.limit.lock().unwrap();
-                let shorten = limit.is_some_and(|limit| self.used > limit);
-                match self.compact(cancel, shorten).await {
+                match self.compact(cancel, is_too_long).await {
                     Ok(TurnStatus::Interrupted) => return Ok(TurnStatus::Interrupted),
                     Ok(_) => {}
                     // There may still be enough room without it.
@@ -348,7 +394,7 @@ impl Worker {
             self.add_user_message(std::mem::take(&mut results), inputs)?;
             self.check_limits(requests)?;
             requests += 1;
-            let reply = match self.request(&self.messages, false, cancel).await {
+            let reply = match self.request(&self.messages, Purpose::Turn, cancel).await {
                 Ok(Some(reply)) if reply.stop == Stop::ContextFull => Err(Failure {
                     message: "The conversation is too long for the model. Start a new session \
                               with /clear."
@@ -370,6 +416,7 @@ impl Worker {
                 Err(error) => return Err(error.message),
             };
             self.used = reply.usage.context() + reply.usage.output;
+            rescued = false;
             let calls: Vec<Call> = reply
                 .message
                 .tool_uses()
@@ -571,23 +618,29 @@ impl Worker {
         }
     }
 
-    /// Asks the model for the next reply. `None` means that the user stopped it. A quiet reply is
-    /// not shown while it arrives.
+    /// Asks the model for the next reply. `None` means that the user stopped it. Only the
+    /// replies of a turn are shown while they arrive.
     async fn request(
         &self,
         messages: &[Message],
-        quiet: bool,
+        purpose: Purpose,
         cancel: &CancellationToken,
     ) -> Result<Option<ModelReply>, Failure> {
         let hub = &self.shared.hub;
+        let quiet = purpose != Purpose::Turn;
+        // Without the conversation, tools would only mislead the model.
+        let (system, tools) = match purpose {
+            Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
+            _ => (self.system.as_str(), &self.specs[..]),
+        };
         let mut retries = 0;
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
             let request = ModelRequest {
                 model: &model,
                 effort,
-                system: &self.system,
-                tools: &self.specs,
+                system,
+                tools,
                 messages,
             };
             let (sender, mut parts) = unbounded_channel();
@@ -971,4 +1024,45 @@ impl Streamed {
             shared.hub.emit(Event::ItemCompleted { item });
         }
     }
+}
+
+/// The conversation as text. Each tool result gets at most `result_bytes`.
+fn transcript(messages: &[Message], result_bytes: usize, max_bytes: usize) -> String {
+    let mut parts = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        let who = match message.role {
+            Role::User => "Person",
+            Role::Assistant => "You",
+        };
+        for block in &message.content {
+            match block {
+                Block::Text { text } => {
+                    // What comes before an earlier summary is added to each new one anyway.
+                    let text = match text.find("<summary>") {
+                        Some(start) if index == 0 => clip(&text[start..], max_bytes / 3),
+                        _ if index == 0 && text.contains("<environment>") => continue,
+                        _ => clip(text, (max_bytes / 8).max(500)),
+                    };
+                    parts.push(format!("{who}: {}", text.trim()));
+                }
+                Block::ToolUse { name, input, .. } => {
+                    parts.push(format!(
+                        "You called {name} {}",
+                        clip(&input.to_string(), 300)
+                    ));
+                }
+                Block::ToolResult { text, is_error, .. } => {
+                    let what = if *is_error { "Error" } else { "Result" };
+                    if result_bytes > 0 {
+                        parts.push(format!("{what}: {}", clip(text, result_bytes)));
+                    } else if *is_error {
+                        parts.push(format!("Error: {}", clip(text, 200)));
+                    }
+                }
+                Block::Image { .. } => parts.push(format!("{who}: [an image]")),
+                Block::Reasoning { .. } => {}
+            }
+        }
+    }
+    clip(&parts.join("\n\n"), max_bytes)
 }
