@@ -7,6 +7,7 @@
 //! Every event has a sequence number, so a client that lost its connection can ask for everything
 //! after the last number it saw.
 
+pub mod daemon;
 pub mod model;
 
 use schemars::JsonSchema;
@@ -68,6 +69,10 @@ pub enum Command {
     Redo,
     /// Replaces the conversation with a summary, to make room. It only works between turns.
     Compact,
+    /// Ends a command that runs in the background.
+    StopBackground {
+        id: usize,
+    },
     /// Tells a sub-agent something, while it works or afterwards.
     MessageAgent {
         name: String,
@@ -158,6 +163,10 @@ pub enum Event {
     },
     ThreadRenamed {
         name: String,
+    },
+    /// The user no longer wants to see the session in lists, or wants to again.
+    ThreadArchived {
+        archived: bool,
     },
     ThreadConfigured {
         model: String,
@@ -390,6 +399,12 @@ pub fn schema() -> Value {
     serde_json::json!({
         "command": schemars::schema_for!(Command),
         "event": schemars::schema_for!(EventEnvelope),
+        "request": schemars::schema_for!(daemon::Request),
+        "notification": schemars::schema_for!(daemon::Notification),
+        "welcome": schemars::schema_for!(daemon::Welcome),
+        "missed": schemars::schema_for!(daemon::Missed),
+        "session_info": schemars::schema_for!(daemon::SessionInfo),
+        "project_info": schemars::schema_for!(daemon::ProjectInfo),
     })
 }
 

@@ -64,7 +64,7 @@ fn default_home(user: &Path) -> PathBuf {
     old
 }
 
-fn folder(path: &Path) -> anyhow::Result<PathBuf> {
+pub fn folder(path: &Path) -> anyhow::Result<PathBuf> {
     let found = paths::canonical(path).ok().filter(|path| path.is_dir());
     found.with_context(|| format!("there is no folder {}", path.display()))
 }
@@ -75,7 +75,8 @@ pub struct Session {
     pub settings: Settings,
     options: Options,
     provider: Arc<dyn Provider>,
-    lane: Arc<Lane>,
+    /// The way to the model's server.
+    pub lane: Arc<Lane>,
     resume: Option<String>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,

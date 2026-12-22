@@ -16,11 +16,13 @@ workspace = true
 [dependencies]
 anthropic.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 futures-util.workspace = true
 keyring.workspace = true
+pony-daemon.workspace = true
 pony-engine.workspace = true
 pony-mcp.workspace = true
 pony-protocol.workspace = true

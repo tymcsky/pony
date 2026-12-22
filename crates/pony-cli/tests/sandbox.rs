@@ -418,3 +418,45 @@ fn windows_services_do_not_start_programs_outside() {
     );
     assert!(!made);
 }
+
+/// Whoever reaches the background process can approve calls.
+#[test]
+fn the_background_process_cannot_be_reached() {
+    let Some(project) = Project::new() else {
+        return;
+    };
+    // The build folder may be hidden from commands.
+    let name = format!("pony-copy{}", std::env::consts::EXE_SUFFIX);
+    fs::copy(env!("CARGO_BIN_EXE_pony"), project.path("work").join(&name)).unwrap();
+    let mut process = Command::new(env!("CARGO_BIN_EXE_pony"))
+        .args(["daemon", "run"])
+        .current_dir(project.path("home"))
+        .env("PONY_HOME", project.path("home"))
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let runs = |output: Output| String::from_utf8_lossy(&output.stdout).contains("Runs as process");
+    while !runs(project.pony(&["daemon", "status"])) {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for network in [false, true] {
+        let settings = format!("[sandbox]\nnetwork = {network}\n");
+        project.write("home/config.toml", &settings);
+        let output = project.run(&format!("./{name} daemon status"));
+        // Without this, the program could have failed to start for another reason.
+        let text = [&output.stdout[..], &output.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(!text.contains("Runs as process"), "{network}: {text}");
+        println!("{network}: {text}");
+    }
+    let address = project.read("home/daemon/address");
+    if cfg!(unix) {
+        // Even a command that knows the address does not get there.
+        let script = "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])";
+        let command = format!("python3 -c '{script}' '{}'", address.trim());
+        project.fails(&command);
+    }
+    assert!(project.pony(&["daemon", "stop"]).status.success());
+    assert!(process.wait().unwrap().success());
+}

@@ -2113,11 +2113,13 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "anyhow",
+ "async-trait",
  "clap",
  "crossterm",
  "dirs",
  "futures-util",
  "keyring",
+ "pony-daemon",
  "pony-engine",
  "pony-mcp",
  "pony-protocol",
@@ -2133,6 +2135,21 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "which",
+]
+
+[[package]]
+name = "pony-daemon"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "nix 0.32.0",
+ "pony-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
