@@ -1,6 +1,6 @@
 //! Sub-agents, with a scripted model.
 
-use pony_protocol::AgentState;
+use pony_protocol::{AgentState, model::Block};
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
 
@@ -8,6 +8,7 @@ use super::{
     tests::{Client, Fixture, Script, Step, read, results, write},
     *,
 };
+use pony_tools::{Shell, ToolContext};
 
 fn fixture(
     main: Vec<Step>,
@@ -27,7 +28,7 @@ fn fixture(
 
 fn with_agents(f: &Fixture) -> ThreadConfig {
     ThreadConfig {
-        agents: Some(Arc::new(Agents::new(4))),
+        agents: Some(Arc::new(Agents::new(4, true))),
         ..f.config()
     }
 }
@@ -266,4 +267,152 @@ async fn the_cost_limit_covers_agents() {
     assert!(matches!(status, TurnStatus::Failed { message } if message.contains("limit")));
     assert_eq!(client.thread.totals().cost_usd, 12.0);
     assert_eq!(client.thread.agents()[0].state, AgentState::Failed);
+}
+
+fn write_text(path: &str, content: &str) -> (&'static str, Value) {
+    ("write_file", json!({"path": path, "content": content}))
+}
+
+#[tokio::test]
+async fn agents_change_files_at_the_same_time_in_their_own_copies() {
+    // Each agent has written its file before any of them ends.
+    let barrier = Arc::new(Barrier::new(3));
+    let work = |path| {
+        vec![
+            Step::Call(vec![read("a.txt"), write_text(path, "mine\n")]),
+            Step::Meet(barrier.clone(), "written"),
+        ]
+    };
+    let f = fixture(
+        vec![
+            Step::Call(vec![
+                agent("one", "TASK-1", "work"),
+                agent("two", "TASK-2", "work"),
+                agent("three", "TASK-3", "work"),
+            ]),
+            Step::Say("Done."),
+        ],
+        vec![
+            ("TASK-1", work("one.txt")),
+            ("TASK-2", work("two.txt")),
+            ("TASK-3", work("deep/three.txt")),
+        ],
+        None,
+    );
+    let config = with_agents(&f);
+    config.gate.set_mode(Mode::AcceptEdits);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let working = |e: &Event| matches!(e, Event::AgentChanged { agent } if agent.copy.is_some());
+    client.until(working).await;
+    assert!(!f.root.join("one.txt").exists());
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    for file in ["one.txt", "two.txt", "deep/three.txt"] {
+        let text = std::fs::read_to_string(f.root.join(file)).unwrap();
+        assert_eq!(text, "mine\n");
+    }
+    let requests = main_requests(&f);
+    let answer = results(&requests[1][2])[0].1;
+    assert!(
+        answer.contains("now in the project:\n- one.txt"),
+        "{answer}"
+    );
+    let copies = client.thread.agents().into_iter().map(|a| a.copy.unwrap());
+    let copies: Vec<_> = copies.collect();
+    assert!(copies.iter().all(|copy| copy.exists()));
+    client.thread.close().await;
+    assert!(!copies.iter().any(|copy| copy.exists()));
+}
+
+#[tokio::test]
+async fn agents_that_change_the_same_place_put_it_together() {
+    let barrier = Arc::new(Barrier::new(2));
+    let work = |name: &'static str| {
+        vec![
+            Step::Call(vec![read("a.txt"), write_text("a.txt", name)]),
+            Step::Meet(barrier.clone(), "written"),
+            // Only the second one gets here.
+            Step::Call(vec![read("a.txt"), write_text("a.txt", "both\n")]),
+            Step::Say("solved"),
+        ]
+    };
+    let f = fixture(
+        vec![
+            Step::Call(vec![
+                agent("one", "TASK-1", "work"),
+                agent("two", "TASK-2", "work"),
+            ]),
+            Step::Say("Done."),
+        ],
+        vec![("TASK-1", work("1\n")), ("TASK-2", work("2\n"))],
+        None,
+    );
+    let config = with_agents(&f);
+    config.gate.set_mode(Mode::AcceptEdits);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let text = std::fs::read_to_string(f.root.join("a.txt")).unwrap();
+    assert_eq!(text, "both\n");
+    let marks = f.requests().iter().any(|messages| {
+        let last = messages.last().unwrap();
+        last.content.iter().any(
+            |block| matches!(block, Block::ToolResult { text, .. } if text.contains("<<<<<<<")),
+        )
+    });
+    assert!(marks);
+}
+
+#[tokio::test]
+async fn work_in_a_sandboxed_copy_asks_once_for_everything() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![agent("writer", "TASK-1", "work")]),
+            Step::Say("Not then."),
+            Step::Call(vec![(
+                "message_agent",
+                json!({"name": "writer", "message": "try again"}),
+            )]),
+            Step::Say("Done."),
+        ],
+        vec![(
+            "TASK-1",
+            vec![
+                Step::Call(vec![write("c.txt"), write("d.txt")]),
+                Step::Say("written"),
+                Step::Say("really"),
+            ],
+        )],
+        None,
+    );
+    let mut config = with_agents(&f);
+    let sandbox = pony_tools::Sandbox::new(pony_sandbox::Options {
+        root: f.root.clone(),
+        home: f.config().home,
+        ..Default::default()
+    });
+    let Some(sandbox) = sandbox.ok().filter(|sandbox| sandbox.blocks_network()) else {
+        assert!(cfg!(windows) || std::env::var_os("PONY_REQUIRE_SANDBOX").is_none());
+        return;
+    };
+    config.context = ToolContext::new(f.root.clone(), Shell::detect(), vec![])
+        .with_sandbox(Some(Arc::new(sandbox)));
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let approval = client.approval().await;
+    assert!(approval.title.contains("2 files"), "{}", approval.title);
+    assert!(approval.detail.contains("c.txt") && approval.detail.contains("d.txt"));
+    let reason = Some("too early".into());
+    client.decide(&approval.id, Decision::Deny { reason });
+    client.turn().await;
+    let requests = main_requests(&f);
+    let answer = results(&requests[1][2])[0].1;
+    assert!(answer.contains("NOT in the project") && answer.contains("too early"));
+    assert!(!f.root.join("c.txt").exists());
+
+    client.say("again");
+    let approval = client.approval().await;
+    client.decide(&approval.id, Decision::Allow);
+    client.turn().await;
+    assert!(f.root.join("c.txt").exists() && f.root.join("d.txt").exists());
 }

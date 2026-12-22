@@ -74,8 +74,10 @@ impl Tool for StartAgent {
                     "kind": {
                         "enum": ["explore", "work"],
                         "description": "explore only reads, and is the default. work can also \
-                                        change files. Agents of the kind work take turns, because \
-                                        they share the project folder.",
+                                        change files. If possible, it does so in a copy of the \
+                                        project, and its changes are merged into the project when \
+                                        it is done. Give agents that work at the same time \
+                                        different files.",
                     },
                     "background": {
                         "type": "boolean",

@@ -139,6 +139,7 @@ pub struct SearchSettings {
 struct FileAgents {
     enabled: Option<bool>,
     max_running: Option<usize>,
+    copies: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +148,8 @@ pub struct AgentSettings {
     pub enabled: bool,
     /// How many of them work at the same time.
     pub max_running: usize,
+    /// Whether those that change files do so in copies of the project.
+    pub copies: bool,
 }
 
 impl Default for AgentSettings {
@@ -154,6 +157,7 @@ impl Default for AgentSettings {
         AgentSettings {
             enabled: true,
             max_running: 4,
+            copies: true,
         }
     }
 }
@@ -335,6 +339,7 @@ impl Settings {
             let agents = &mut self.agents;
             agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
             agents.max_running = file.agents.max_running.unwrap_or(agents.max_running);
+            agents.copies = file.agents.copies.unwrap_or(agents.copies);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             self.models.extend(file.models);
@@ -371,6 +376,7 @@ impl Settings {
         }
         if file.agents.enabled.is_some()
             || file.agents.max_running.is_some()
+            || file.agents.copies.is_some()
             || file.parallel_requests.is_some()
         {
             ignored.push("agent settings");
