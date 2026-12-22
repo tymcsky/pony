@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Event, EventEnvelope, Item } from "./api";
-import { applyEvents, emptyView, groupRows, localAddresses, summarize, type ToolEntry } from "./session";
+import { applyEvents, emptyView, groupRows, localAddresses, splitQuestion, summarize, type ToolEntry } from "./session";
 
 let seq = 0;
 const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
@@ -98,4 +98,14 @@ test("addresses of local servers are found in colored output", () => {
   const output = "  Local: \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\nhttps://example.com:80/";
   expect(localAddresses(output)).toEqual(["http://localhost:5173"]);
   expect(localAddresses("on http://0.0.0.0:8000/docs.")).toEqual(["http://localhost:8000/docs"]);
+});
+
+test("a question is taken apart from its choices", () => {
+  const approval = { id: "a", item_id: "1", tool: "ask_user", title: "Which?", reason: "" };
+  const detail = "Which?\n1. None of these\n1. SQLite: One file: no server.\n2. None";
+  expect(splitQuestion({ ...approval, detail, choices: ["SQLite", "None"] })).toEqual({
+    question: "Which?\n1. None of these",
+    explanations: ["One file: no server.", ""],
+  });
+  expect(splitQuestion({ ...approval, detail: "Which?", choices: ["A", "B"] })).toEqual({ question: "Which?", explanations: [] });
 });

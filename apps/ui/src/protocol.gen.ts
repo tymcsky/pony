@@ -69,6 +69,10 @@ export type Decision =
   | {
       type: "deny";
       reason?: string | null;
+    }
+  | {
+      type: "answer";
+      text: string;
     };
 /**
  * How much work the model puts into an answer.
@@ -291,6 +295,10 @@ export interface Approval {
    * What [`Decision::AllowForSession`] would allow. `None` if it is not offered.
    */
   session_scope?: string | null;
+  /**
+   * The call is a question to the user, who can pick one of these with [`Decision::Answer`].
+   */
+  choices?: string[];
   /**
    * The sub-agent that made the call. `None` if it was the thread itself.
    */

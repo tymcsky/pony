@@ -30,7 +30,7 @@ import {
   useFolder,
   useStore,
 } from "../store";
-import { ApprovalCard } from "./Approval";
+import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat, Shoe } from "./Chat";
 import { Composer } from "./Composer";
 import { LineCounts } from "./Diff";
@@ -170,6 +170,7 @@ export function App() {
     document.title = session ? `${title} – Pony` : "Pony";
   }, [title, session]);
   const question = view?.approvals[0];
+  const Card = question?.choices?.length ? QuestionCard : ApprovalCard;
   return (
     <div className={`app ${drawer ? "drawer" : ""} ${sidebar ? "" : "no-sidebar"}`}>
       <div className="sidebar-place" style={{ width: sidebarWidth }}>
@@ -196,7 +197,7 @@ export function App() {
                 <Chat id={session.session_id} view={view} key={session.session_id} />
                 <div className="bottom">
                   {question && (
-                    <ApprovalCard
+                    <Card
                       key={question.id}
                       session={session.session_id}
                       approval={question}

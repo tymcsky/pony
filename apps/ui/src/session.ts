@@ -310,3 +310,17 @@ export function localAddresses(text: string): string[] {
   const found = plain.match(LOCAL) ?? [];
   return [...new Set(found.map((url) => url.replace("0.0.0.0", "localhost").replace(/[./]+$/, "")))];
 }
+
+/** Takes the question and what each choice means out of the text, which lists the choices as well. */
+export function splitQuestion({ detail, choices = [] }: Approval): { question: string; explanations: string[] } {
+  let end = detail.length;
+  const explanations: string[] = [];
+  for (const [index, label] of [...choices.entries()].reverse()) {
+    const start = `\n${index + 1}. ${label}`;
+    const at = detail.lastIndexOf(start, end - start.length);
+    if (at < 0) return { question: detail, explanations: [] };
+    explanations.unshift(detail.slice(at + start.length, end).replace(/^: /, ""));
+    end = at;
+  }
+  return { question: detail.slice(0, end), explanations };
+}

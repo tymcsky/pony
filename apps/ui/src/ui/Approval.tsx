@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Approval } from "../api";
+import type { Approval, Decision } from "../api";
+import { splitQuestion } from "../session";
 import { answer, send } from "../store";
 import { Diff } from "./Diff";
 import { Markdown } from "./Markdown";
@@ -15,6 +16,60 @@ const QUESTIONS: Record<string, string> = {
   remember: "Save this note for later sessions?",
   present_plan: "Go ahead with this plan?",
 };
+
+/** A question of the model with choices, rather than for a permission. */
+export function QuestionCard({ session, approval, more }: { session: string; approval: Approval; more: number }) {
+  const [ready, setReady] = useState(false);
+  const [text, setText] = useState("");
+  const { question, explanations } = splitQuestion(approval);
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(true), SETTLE);
+    return () => clearTimeout(timer);
+  }, []);
+  const decide = (decision: Decision) => {
+    if (!ready) return;
+    setReady(false);
+    void answer(session, approval.id, decision);
+  };
+  return (
+    <div className="approval question" role="group" aria-label="Pony asks a question">
+      <header>
+        <strong>{question}</strong>
+        {approval.agent && <span>asked by {approval.agent}</span>}
+        {more > 0 && <span className="more">{more === 1 ? "1 more question" : `${more} more questions`}</span>}
+      </header>
+      <div className="choices">
+        {approval.choices?.map((choice, index) => (
+          <button type="button" key={index} disabled={!ready} onClick={() => decide({ type: "answer", text: choice })}>
+            <strong>{choice}</strong>
+            {explanations[index] && <small>{explanations[index]}</small>}
+          </button>
+        ))}
+      </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (text.trim()) decide({ type: "answer", text: text.trim() });
+        }}
+      >
+        <input aria-label="Your own answer" placeholder="Or answer in your own words" value={text} onChange={(event) => setText(event.target.value)} />
+        <div className="buttons">
+          {text.trim() && (
+            <button type="submit" className="primary" disabled={!ready}>
+              Answer
+            </button>
+          )}
+          <button type="button" disabled={!ready} onClick={() => decide({ type: "allow" })}>
+            Let Pony decide
+          </button>
+          <button type="button" className="quiet" onClick={() => void send(session, { type: "interrupt" })}>
+            Stop working
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
 
 export function ApprovalCard({ session, approval, more }: { session: string; approval: Approval; more: number }) {
   const [ready, setReady] = useState(false);

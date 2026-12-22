@@ -39,6 +39,7 @@ const model = await startModel([
   call("edit_file", { path: "sums.txt", old_text: "1 + 1 = 3", new_text: "1 + 1 = 2" }),
   call("shell", { command: `echo "The page is on ${address}/"` }),
   say("The first sum was wrong. It is **2** now."),
+  call("ask_user", { question: "Which sums are next?", choices: [{ label: "Harder ones", explanation: "With three numbers." }, { label: "None" }] }),
   say("I changed it as you asked."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
@@ -132,7 +133,11 @@ try {
     await page.keyboard.press("Enter");
     await shot("3-review");
     await page.getByRole("button", { name: "Send to Pony" }).click();
+    await page.getByRole("button", { name: "Harder ones With three numbers." }).waitFor();
+    await shot("3-choices");
+    await page.getByRole("button", { name: "Harder ones" }).click();
     await page.getByText("I changed it as you asked.").waitFor();
+    assert.match(JSON.stringify(model.requests.at(-1).messages.at(-1)), /Harder ones/);
     assert.match(JSON.stringify(model.requests.at(-1).messages), /sums\.txt, line 1.*Say why\./);
   });
   await step("the terminal runs a command", async () => {
