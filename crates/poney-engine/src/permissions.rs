@@ -1,0 +1,528 @@
+//! The permission gate. Every tool call passes through it before it runs.
+//!
+//! Deny rules win over ask rules, which win over allow rules, which win over the defaults: reading
+//! inside the project is allowed, and everything else asks.
+
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+    sync::Mutex,
+};
+
+use globset::{GlobBuilder, GlobMatcher};
+use poney_tools::{Access, ShellKind, paths};
+
+use crate::command;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Read,
+    Edit,
+    Shell,
+}
+
+/// A rule such as `read(docs/**)`, `edit(src/**)`, `shell(cargo test *)` or just `shell`.
+#[derive(Clone, Debug)]
+pub struct Rule {
+    text: String,
+    scope: Scope,
+    pattern: Option<Pattern>,
+}
+
+#[derive(Clone, Debug)]
+enum Pattern {
+    Path(GlobMatcher),
+    Command(String),
+}
+
+impl FromStr for Rule {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (name, pattern) = match text.split_once('(') {
+            Some((name, rest)) => {
+                let pattern = rest.strip_suffix(')').filter(|p| !p.trim().is_empty());
+                let pattern = pattern.ok_or_else(|| format!("invalid rule `{text}`"))?;
+                (name.trim(), Some(pattern.trim()))
+            }
+            None => (text, None),
+        };
+        let scope = match name {
+            "read" => Scope::Read,
+            "edit" => Scope::Edit,
+            "shell" => Scope::Shell,
+            _ => return Err(format!("invalid rule `{text}`: use read, edit or shell")),
+        };
+        let pattern = match (scope, pattern) {
+            (_, None) => None,
+            (Scope::Shell, Some(pattern)) => Some(Pattern::Command(pattern.into())),
+            (_, Some(pattern)) => Some(Pattern::Path(path_glob(pattern)?)),
+        };
+        Ok(Rule {
+            text: text.into(),
+            scope,
+            pattern,
+        })
+    }
+}
+
+fn path_glob(pattern: &str) -> Result<GlobMatcher, String> {
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    let pattern = match pattern.contains('/') {
+        true => pattern.to_owned(),
+        false => format!("**/{pattern}"),
+    };
+    GlobBuilder::new(&pattern)
+        .literal_separator(true)
+        .case_insensitive(cfg!(any(windows, target_os = "macos")))
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|error| format!("invalid pattern `{pattern}`: {error}"))
+}
+
+impl Rule {
+    fn matches_path(&self, scope: Scope, path: &str) -> bool {
+        self.scope == scope
+            && match &self.pattern {
+                None => true,
+                Some(Pattern::Path(glob)) => glob.is_match(path),
+                Some(Pattern::Command(_)) => false,
+            }
+    }
+
+    fn matches_command(&self, words: &[String]) -> bool {
+        self.scope == Scope::Shell
+            && match &self.pattern {
+                None => true,
+                Some(Pattern::Command(pattern)) => {
+                    let line = words.join(" ");
+                    // `cargo test *` also means `cargo test` alone.
+                    let bare = pattern
+                        .strip_suffix(" *")
+                        .is_some_and(|start| wildcard(start, &line));
+                    bare || wildcard(pattern, &line)
+                }
+                Some(Pattern::Path(_)) => false,
+            }
+    }
+}
+
+/// Matches text against a pattern in which `*` stands for any characters.
+fn wildcard(pattern: &str, text: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let Some(mut text) = text.strip_prefix(start) else {
+        return false;
+    };
+    let mut parts: Vec<_> = rest.split('*').collect();
+    let end = parts.pop().unwrap_or("");
+    for part in parts {
+        match text.find(part) {
+            Some(at) => text = &text[at + part.len()..],
+            None => return false,
+        }
+    }
+    text.ends_with(end)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Rules {
+    pub allow: Vec<Rule>,
+    pub ask: Vec<Rule>,
+    pub deny: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Allow,
+    Ask {
+        reason: String,
+        /// What an approval for the rest of the session would cover.
+        session: Option<Grant>,
+    },
+    Deny {
+        reason: String,
+    },
+}
+
+/// A permission that lasts until the session is closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Grant {
+    ProjectEdits,
+    ReadFile(PathBuf),
+    Command(String),
+}
+
+impl Grant {
+    pub fn describe(&self, root: &Path) -> String {
+        match self {
+            Grant::ProjectEdits => "all edits inside the project".into(),
+            Grant::ReadFile(path) => format!("reading {}", paths::display(root, path)),
+            Grant::Command(_) => "exactly this command".into(),
+        }
+    }
+}
+
+pub struct Gate {
+    root: PathBuf,
+    /// The folder with Poney's own settings.
+    home: PathBuf,
+    shell: ShellKind,
+    rules: Rules,
+    grants: Mutex<Vec<Grant>>,
+}
+
+impl Gate {
+    /// `root` and `home` must have their links resolved.
+    pub fn new(root: PathBuf, home: PathBuf, shell: ShellKind, rules: Rules) -> Self {
+        Gate {
+            root,
+            home,
+            shell,
+            rules,
+            grants: Mutex::default(),
+        }
+    }
+
+    pub fn grant(&self, grant: Grant) {
+        self.grants.lock().unwrap().push(grant);
+    }
+
+    fn has_grant(&self, grant: &Grant) -> bool {
+        self.grants.lock().unwrap().contains(grant)
+    }
+
+    pub fn check(&self, access: &Access) -> Verdict {
+        match access {
+            Access::Read(path) => self.check_read(path),
+            Access::Write(path) => self.check_write(path),
+            Access::Shell(script) => self.check_shell(script),
+        }
+    }
+
+    /// Applies the deny and ask rules, which come before everything else.
+    fn restrict(&self, matches: impl Fn(&Rule) -> bool) -> Option<Verdict> {
+        if let Some(rule) = self.rules.deny.iter().find(|rule| matches(rule)) {
+            return Some(Verdict::Deny {
+                reason: format!("The rule `{}` denies this.", rule.text),
+            });
+        }
+        let rule = self.rules.ask.iter().find(|rule| matches(rule))?;
+        Some(ask(format!("The rule `{}` asks first", rule.text), None))
+    }
+
+    fn check_read(&self, path: &Path) -> Verdict {
+        let name = paths::display(&self.root, path);
+        let matches = |rule: &Rule| rule.matches_path(Scope::Read, &name);
+        if let Some(verdict) = self.restrict(matches) {
+            return verdict;
+        }
+        let grant = Grant::ReadFile(path.into());
+        // A rule for all files is not meant for secrets.
+        let named = |rule: &&Rule| rule.pattern.is_some() && matches(rule);
+        if self.rules.allow.iter().any(|rule| named(&rule)) || self.has_grant(&grant) {
+            return Verdict::Allow;
+        }
+        if paths::is_sensitive(path) {
+            return ask("The file may hold secrets", Some(grant));
+        }
+        if path.starts_with(&self.root) || self.rules.allow.iter().any(matches) {
+            return Verdict::Allow;
+        }
+        ask("The path is outside the project", Some(grant))
+    }
+
+    fn check_write(&self, path: &Path) -> Verdict {
+        let name = paths::display(&self.root, path);
+        let matches = |rule: &Rule| rule.matches_path(Scope::Edit, &name);
+        let restricted = self.restrict(matches);
+        if let Some(verdict @ Verdict::Deny { .. }) = restricted {
+            return verdict;
+        }
+        // Changing these could widen the agent's own permissions, or run code later.
+        let guarded = path.starts_with(&self.home)
+            || path.components().any(|part| {
+                let part = part.as_os_str().to_string_lossy().to_lowercase();
+                part == ".git" || part == ".poney"
+            });
+        if guarded {
+            return ask("Changes to Git's and Poney's own files always ask", None);
+        }
+        if let Some(verdict) = restricted {
+            return verdict;
+        }
+        let inside = path.starts_with(&self.root);
+        if self.rules.allow.iter().any(matches) || (inside && self.has_grant(&Grant::ProjectEdits))
+        {
+            return Verdict::Allow;
+        }
+        match inside {
+            true => ask("Changes to files ask first", Some(Grant::ProjectEdits)),
+            false => ask("The file is outside the project", None),
+        }
+    }
+
+    fn check_shell(&self, script: &str) -> Verdict {
+        let plain = command::split(script, self.shell);
+        let commands = plain
+            .clone()
+            .unwrap_or_else(|| command::rough_split(script));
+        // Rules also match a program that is given with its folder, such as /bin/rm.
+        let short: Vec<Vec<String>> = commands
+            .iter()
+            .map(|words| {
+                let mut words = words.clone();
+                if let Some(name) = words[0].rsplit(['/', '\\']).next() {
+                    words[0] = name.into();
+                }
+                words
+            })
+            .collect();
+        let matches = |rule: &Rule| {
+            let mut all = commands.iter().chain(&short);
+            all.any(|words| rule.matches_command(words))
+        };
+        if let Some(verdict) = self.restrict(matches) {
+            return verdict;
+        }
+        let grant = Grant::Command(script.into());
+        if self.has_grant(&grant) || self.allows_everything_in_shell() {
+            return Verdict::Allow;
+        }
+        let Some(commands) = plain else {
+            return ask(
+                "The command uses shell syntax that rules cannot check",
+                Some(grant),
+            );
+        };
+        // What a command reads is only known if it stays in the project folder. In PowerShell a pipe
+        // can also pass on the names of files to read.
+        let moves = |words: &Vec<String>| {
+            let program = words[0].to_lowercase();
+            [
+                "cd",
+                "chdir",
+                "pushd",
+                "popd",
+                "sl",
+                "set-location",
+                "push-location",
+                "pop-location",
+            ]
+            .contains(&program.as_str())
+        };
+        let powershell = self.shell == ShellKind::PowerShell;
+        let clear = !commands.iter().any(moves) && !(powershell && script.contains('|'));
+        let allowed = |words: &Vec<String>| {
+            let rule = self
+                .rules
+                .allow
+                .iter()
+                .any(|rule| rule.matches_command(words));
+            rule || (clear && self.only_reads(words))
+        };
+        match commands.iter().find(|words| !allowed(words)) {
+            None => Verdict::Allow,
+            Some(words) => ask(format!("No rule allows `{}`", words[0]), Some(grant)),
+        }
+    }
+
+    fn allows_everything_in_shell(&self) -> bool {
+        let bare = |rule: &Rule| rule.scope == Scope::Shell && rule.pattern.is_none();
+        self.rules.allow.iter().any(bare)
+    }
+
+    /// Whether a command only prints things that the agent may read anyway.
+    fn only_reads(&self, words: &[String]) -> bool {
+        let Some(args) = command::read_only_args(words) else {
+            return false;
+        };
+        // PowerShell reads more than files this way, such as `env:NAME`.
+        if self.shell == ShellKind::PowerShell
+            && words[0] != "git"
+            && args.iter().any(|arg| arg.contains(':'))
+        {
+            return false;
+        }
+        args.iter()
+            // `--file=x`, Git's `HEAD:x` and PowerShell's `x,y` hold paths too.
+            .flat_map(|arg| arg.split(['=', ',']).chain(arg.split(':')).chain([&**arg]))
+            .filter(|part| !part.is_empty())
+            .all(|part| match paths::resolve(&self.root, part) {
+                Ok(path) => self.check_read(&path) == Verdict::Allow,
+                Err(_) => false,
+            })
+    }
+}
+
+fn ask(reason: impl Into<String>, session: Option<Grant>) -> Verdict {
+    Verdict::Ask {
+        reason: reason.into(),
+        session,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        gate: Gate,
+    }
+
+    fn fixture(allow: &[&str], ask: &[&str], deny: &[&str]) -> Fixture {
+        let rules = |texts: &[&str]| texts.iter().map(|t| t.parse().unwrap()).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::canonical(dir.path()).unwrap();
+        let rules = Rules {
+            allow: rules(allow),
+            ask: rules(ask),
+            deny: rules(deny),
+        };
+        let gate = Gate::new(root, "/home/u/.poney".into(), ShellKind::Posix, rules);
+        Fixture { dir, gate }
+    }
+
+    impl Fixture {
+        fn check(&self, kind: &str, target: &str) -> &'static str {
+            let path = || self.gate.root.join(target);
+            let access = match kind {
+                "read" => Access::Read(path()),
+                "write" => Access::Write(path()),
+                _ => Access::Shell(target.into()),
+            };
+            match self.gate.check(&access) {
+                Verdict::Allow => "allow",
+                Verdict::Ask { .. } => "ask",
+                Verdict::Deny { .. } => "deny",
+            }
+        }
+    }
+
+    #[test]
+    fn by_default_only_reading_the_project_is_allowed() {
+        let f = fixture(&[], &[], &[]);
+        assert_eq!(f.check("read", "src/a.rs"), "allow");
+        assert_eq!(f.check("read", "/etc/passwd"), "ask");
+        assert_eq!(f.check("read", ".env"), "ask");
+        assert_eq!(f.check("write", "src/a.rs"), "ask");
+        assert_eq!(f.check("shell", "cargo test"), "ask");
+        assert_eq!(
+            f.check("shell", "git status && ls -la src | head -n 5"),
+            "allow"
+        );
+    }
+
+    #[test]
+    fn reading_commands_follow_the_rules_for_files() {
+        let f = fixture(&[], &[], &["read(private/**)"]);
+        for command in [
+            "cat .env",
+            "cat /etc/passwd",
+            "cat ../other/x",
+            "git show HEAD:.env",
+            "git diff --output=x",
+            "ls private/a",
+            "cat private/a",
+            "head --file=/etc/passwd",
+            "cat a,.env",
+            "cat a > b",
+        ] {
+            assert_eq!(f.check("shell", command), "ask", "{command}");
+        }
+        assert_eq!(f.check("read", "private/a"), "deny");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_commands_do_not_follow_links_out() {
+        let f = fixture(&[], &[], &[]);
+        std::os::unix::fs::symlink("/etc", f.dir.path().join("link")).unwrap();
+        assert_eq!(f.check("shell", "cat link/passwd"), "ask");
+    }
+
+    #[test]
+    fn deny_wins_over_ask_and_ask_over_allow() {
+        let f = fixture(
+            &["edit(src/**)", "shell(git *)"],
+            &["edit(src/gen/**)", "shell(git push *)"],
+            &["edit(src/gen/keep.rs)", "shell(git push --force*)"],
+        );
+        assert_eq!(f.check("write", "src/a.rs"), "allow");
+        assert_eq!(f.check("write", "src/gen/a.rs"), "ask");
+        assert_eq!(f.check("write", "src/gen/keep.rs"), "deny");
+        assert_eq!(f.check("shell", "git commit -m x"), "allow");
+        assert_eq!(f.check("shell", "git push"), "ask");
+        assert_eq!(f.check("shell", "git add . && git push --force"), "deny");
+        assert_eq!(f.check("shell", "/usr/bin/git push --force"), "deny");
+        assert_eq!(f.check("shell", "echo $(git push --force)"), "deny");
+    }
+
+    #[test]
+    fn every_part_of_a_command_must_be_allowed() {
+        let f = fixture(&["shell(cargo test *)"], &[], &[]);
+        assert_eq!(f.check("shell", "cargo test"), "allow");
+        assert_eq!(
+            f.check("shell", "cargo test --all 2>&1 | tail -n 20"),
+            "allow"
+        );
+        assert_eq!(f.check("shell", "cargo testx"), "ask");
+        assert_eq!(f.check("shell", "cargo test && rm -rf ."), "ask");
+        assert_eq!(f.check("shell", "cargo test $(rm -rf .)"), "ask");
+    }
+
+    #[test]
+    fn reading_commands_are_only_trusted_where_they_are_clear() {
+        let f = fixture(&["shell(cd *)"], &[], &[]);
+        assert_eq!(f.check("shell", "cd src"), "allow");
+        assert_eq!(f.check("shell", "cd / && cat etc/passwd"), "ask");
+
+        let mut f = fixture(&[], &[], &[]);
+        f.gate.shell = ShellKind::PowerShell;
+        assert_eq!(f.check("shell", "Get-Content src/a.rs"), "allow");
+        assert_eq!(f.check("shell", "git show HEAD:src/a.rs"), "allow");
+        assert_eq!(f.check("shell", "cat env:SECRET"), "ask");
+        assert_eq!(f.check("shell", "ls -Force | cat"), "ask");
+    }
+
+    #[test]
+    fn guarded_files_ask_even_if_edits_are_allowed() {
+        let f = fixture(&["edit"], &[], &[]);
+        f.gate.grant(Grant::ProjectEdits);
+        assert_eq!(f.check("write", "a.rs"), "allow");
+        assert_eq!(f.check("write", ".git/hooks/pre-commit"), "ask");
+        assert_eq!(f.check("write", "sub/.PONEY/config.toml"), "ask");
+        assert_eq!(f.check("write", "/home/u/.poney/config.toml"), "ask");
+    }
+
+    #[test]
+    fn grants_cover_what_they_say() {
+        let f = fixture(&[], &[], &["edit(locked)"]);
+        f.gate.grant(Grant::ProjectEdits);
+        f.gate.grant(Grant::Command("make all".into()));
+        assert_eq!(f.check("write", "a"), "allow");
+        assert_eq!(f.check("write", "locked"), "deny");
+        assert_eq!(f.check("write", "/elsewhere/a"), "ask");
+        assert_eq!(f.check("shell", "make all"), "allow");
+        assert_eq!(f.check("shell", "make all install"), "ask");
+    }
+
+    #[test]
+    fn a_general_read_rule_does_not_cover_secrets() {
+        let f = fixture(&["read"], &[], &[]);
+        assert_eq!(f.check("read", "/etc/hosts"), "allow");
+        assert_eq!(f.check("read", ".env"), "ask");
+        let f = fixture(&["read(.env)"], &[], &[]);
+        assert_eq!(f.check("read", ".env"), "allow");
+    }
+
+    #[test]
+    fn invalid_rules_are_reported() {
+        for text in ["", "write(x)", "shell()", "shell(x", "read([)"] {
+            assert!(text.parse::<Rule>().is_err(), "{text}");
+        }
+    }
+}
