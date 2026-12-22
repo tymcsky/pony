@@ -1,0 +1,641 @@
+//! Sub-agents: threads that work on one task for another thread.
+//!
+//! A sub-agent has a conversation of its own, so what it reads does not fill the one of its parent,
+//! which only gets the final answer. It follows the parent's permission mode, asks the same user,
+//! and what it uses counts towards the parent's limits. It cannot start agents itself.
+
+mod tools;
+
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::Duration,
+};
+
+use pony_protocol::{
+    AgentInfo, AgentState, Command, Decision, Event, EventEnvelope, ItemKind, Mode, TurnStatus,
+    Usage,
+};
+use pony_providers::Provider;
+use pony_store::Store;
+use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
+use tokio::sync::{Semaphore, mpsc::UnboundedReceiver, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    Approvals, Gate, Lane, Skills, Thread, ThreadConfig, hooks::Hooks, prompt, thread::Shared,
+};
+
+pub use tools::NAMES as TOOL_NAMES;
+
+/// How many agents one session can start.
+const MAX_AGENTS: usize = 100;
+/// How much of an answer the parent gets.
+const MAX_ANSWER_BYTES: usize = 20_000;
+/// Tools that only make sense for the thread that talks with the user.
+const NOT_FOR_AGENTS: [&str; 3] = ["present_plan", "remember", "ask_user"];
+/// Tools that an agent does not need if it may not change anything.
+const FOR_CHANGES: [&str; 2] = ["edit_file", "write_file"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Only looks.
+    Explore,
+    /// Can change files.
+    Work,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Explore => "explore",
+            Kind::Work => "work",
+        }
+    }
+
+    fn named(name: &str) -> Self {
+        match name {
+            "explore" => Kind::Explore,
+            _ => Kind::Work,
+        }
+    }
+}
+
+/// What agents take over from their parent.
+struct Base {
+    provider: Arc<dyn Provider>,
+    lane: Arc<Lane>,
+    store: Store,
+    home: PathBuf,
+    tools: Vec<Arc<dyn Tool>>,
+    root: PathBuf,
+    shell: Shell,
+    hidden_env: Vec<String>,
+    sandbox: Option<Arc<Sandbox>>,
+    gate: Arc<Gate>,
+    hooks: Hooks,
+    skills: Arc<Skills>,
+    approvals: Approvals,
+    context_tokens: Option<u64>,
+    max_requests: Option<u32>,
+    max_cost_usd: Option<f64>,
+    parent_id: String,
+    parent: Weak<Shared>,
+}
+
+/// The sub-agents of one thread.
+pub struct Agents {
+    base: OnceLock<Base>,
+    list: Mutex<Vec<Arc<Agent>>>,
+    /// Limits how many work at the same time.
+    places: Semaphore,
+    /// Agents that change files share the project's folder, so only one of them works at a time.
+    changing: Semaphore,
+    /// Whether the user wrote something that the parent has not seen. The parent then stops waiting.
+    user_waits: watch::Sender<bool>,
+    closing: CancellationToken,
+}
+
+struct Agent {
+    kind: Kind,
+    info: Mutex<AgentInfo>,
+    thread: Mutex<Option<Thread>>,
+    /// What it answered last. `None` while it is active.
+    report: watch::Sender<Option<Report>>,
+    /// Whether the parent knows the report.
+    reported: Mutex<bool>,
+    /// Stops the current work.
+    stop: Mutex<CancellationToken>,
+}
+
+#[derive(Clone, Debug)]
+struct Report {
+    text: String,
+    state: AgentState,
+}
+
+impl Agents {
+    /// At most `max_running` agents work at the same time.
+    pub fn new(max_running: usize) -> Self {
+        Agents {
+            base: OnceLock::new(),
+            list: Mutex::default(),
+            places: Semaphore::new(max_running.max(1)),
+            changing: Semaphore::new(1),
+            user_waits: watch::Sender::new(false),
+            closing: CancellationToken::new(),
+        }
+    }
+
+    /// The tools with which the parent uses its agents.
+    pub(crate) fn tools(self: &Arc<Self>) -> Vec<Arc<dyn Tool>> {
+        tools::all(self)
+    }
+
+    /// Connects the agents to their parent, which had `known` agents before it was resumed.
+    pub(crate) fn bind(
+        &self,
+        config: &ThreadConfig,
+        id: &str,
+        parent: &Arc<Shared>,
+        known: Vec<AgentInfo>,
+    ) {
+        let ToolContext {
+            root,
+            shell,
+            hidden_env,
+            sandbox,
+            ..
+        } = &config.context;
+        let for_agents = |tool: &&Arc<dyn Tool>| {
+            let name = tool.spec().name;
+            !NOT_FOR_AGENTS.contains(&name.as_str()) && !TOOL_NAMES.contains(&name.as_str())
+        };
+        let base = Base {
+            provider: config.provider.clone(),
+            lane: config.lane.clone(),
+            store: config.store.clone(),
+            home: config.home.clone(),
+            tools: config.tools.iter().filter(for_agents).cloned().collect(),
+            root: root.clone(),
+            shell: shell.clone(),
+            hidden_env: hidden_env.clone(),
+            sandbox: sandbox.clone(),
+            gate: config.gate.clone(),
+            hooks: config.hooks.for_agents(),
+            skills: config.skills.clone(),
+            approvals: config.approvals,
+            context_tokens: config.context_tokens,
+            max_requests: config.max_requests,
+            max_cost_usd: config.max_cost_usd,
+            parent_id: id.into(),
+            parent: Arc::downgrade(parent),
+        };
+        let _ = self.base.set(base);
+        let known = known.into_iter().map(|mut info| {
+            if info.state.is_active() {
+                info.state = AgentState::Stopped;
+            }
+            Arc::new(Agent::new(info))
+        });
+        self.list.lock().unwrap().extend(known);
+    }
+
+    fn base(&self) -> &Base {
+        self.base.get().expect("agents belong to a thread")
+    }
+
+    fn emit(&self, event: Event) {
+        if let Some(parent) = self.base().parent.upgrade() {
+            parent.emit(event);
+        }
+    }
+
+    pub fn list(&self) -> Vec<AgentInfo> {
+        let list = self.list.lock().unwrap();
+        list.iter().map(|agent| agent.info()).collect()
+    }
+
+    fn find(&self, name: &str) -> Result<Arc<Agent>, String> {
+        let list = self.list.lock().unwrap();
+        let found = list.iter().find(|agent| agent.info().name == name).cloned();
+        found.ok_or_else(|| {
+            let names: Vec<_> = list.iter().map(|agent| agent.info().name).collect();
+            match names.is_empty() {
+                true => format!("There is no agent named {name}. None was started yet."),
+                false => format!(
+                    "There is no agent named {name}. There are: {}.",
+                    names.join(", ")
+                ),
+            }
+        })
+    }
+
+    /// Tells the parent's calls that wait for an agent whether the user wrote something.
+    pub(crate) fn user_waits(&self, waits: bool) {
+        self.user_waits.send_replace(waits);
+    }
+
+    pub(crate) fn any_active(&self) -> bool {
+        self.list().iter().any(|info| info.state.is_active())
+    }
+
+    /// Passes the user's answer on to the agent that asked.
+    pub(crate) fn resolve(&self, approval_id: &str, decision: &Decision) {
+        for agent in self.list.lock().unwrap().iter() {
+            if let Some(thread) = &*agent.thread.lock().unwrap() {
+                thread.send(Command::ResolveApproval {
+                    approval_id: approval_id.into(),
+                    decision: decision.clone(),
+                });
+            }
+        }
+    }
+
+    /// Whether an agent has finished whose answer the parent does not know yet.
+    pub(crate) fn has_news(&self) -> bool {
+        let list = self.list.lock().unwrap();
+        list.iter().any(|agent| agent.has_news())
+    }
+
+    /// The answers of agents that finished in the background, for the parent.
+    pub(crate) fn take_news(&self, max_bytes: usize) -> Vec<String> {
+        let agents = self.list.lock().unwrap().clone();
+        let mut news = Vec::new();
+        for agent in agents.iter().filter(|agent| agent.has_news()) {
+            if let Some(report) = agent.take_report() {
+                let name = agent.info().name;
+                let text = clip(&report.for_parent(), max_bytes.min(MAX_ANSWER_BYTES));
+                news.push(format!(
+                    "The agent {name} is no longer working. This is its answer, not a message from \
+                     the person:\n{text}"
+                ));
+            }
+        }
+        news
+    }
+
+    /// What a summary of the parent's conversation must not lose.
+    pub(crate) fn state(&self) -> String {
+        let line = |info: AgentInfo| {
+            let AgentInfo {
+                name, state, task, ..
+            } = info;
+            format!("- {name} ({}): {task}\n", state.as_str())
+        };
+        let lines: String = self.list().into_iter().map(line).collect();
+        match lines.is_empty() {
+            true => lines,
+            false => format!("\nYour agents:\n{lines}"),
+        }
+    }
+
+    /// Starts an agent. It works until its task is done, whether or not anybody waits for it.
+    fn start(self: &Arc<Self>, name: &str, kind: Kind, task: &str) -> Result<Arc<Agent>, String> {
+        let agent = {
+            let mut list = self.list.lock().unwrap();
+            if list.iter().any(|agent| agent.info().name == name) {
+                return Err(format!(
+                    "There already is an agent named {name}. Choose another name, or go on with \
+                     that one with message_agent."
+                ));
+            }
+            if list.len() >= MAX_AGENTS {
+                return Err(format!(
+                    "This session has already started {MAX_AGENTS} agents, which is the limit."
+                ));
+            }
+            let first = task.trim().lines().next().unwrap_or_default();
+            let agent = Arc::new(Agent::new(AgentInfo {
+                id: pony_protocol::new_id(),
+                name: name.into(),
+                kind: kind.as_str().into(),
+                task: first.chars().take(200).collect(),
+                state: AgentState::Waiting,
+                usage: Usage::default(),
+                cost_usd: 0.0,
+                cost_incomplete: false,
+            }));
+            list.push(agent.clone());
+            agent
+        };
+        self.begin(&agent, prompt::agent_task(kind == Kind::Explore, task));
+        Ok(agent)
+    }
+
+    fn begin(self: &Arc<Self>, agent: &Arc<Agent>, text: String) {
+        let stop = self.closing.child_token();
+        *agent.stop.lock().unwrap() = stop.clone();
+        *agent.reported.lock().unwrap() = false;
+        agent.report.send_replace(None);
+        self.set_state(agent, AgentState::Waiting);
+        let (agents, agent) = (self.clone(), agent.clone());
+        tokio::spawn(async move {
+            let report = agents.work(&agent, text, &stop).await;
+            agents.set_state(&agent, report.state);
+            agent.report.send_replace(Some(report));
+            if let Some(parent) = agents.base().parent.upgrade() {
+                parent.wake();
+            }
+        });
+    }
+
+    fn set_state(&self, agent: &Agent, state: AgentState) {
+        let info = {
+            let mut info = agent.info.lock().unwrap();
+            info.state = state;
+            info.clone()
+        };
+        self.emit(Event::AgentChanged { agent: info });
+    }
+
+    /// Tells an agent something. One that is done takes up its work again.
+    pub fn message(self: &Arc<Self>, name: &str, text: &str) -> Result<(), String> {
+        let agent = self.find(name)?;
+        self.tell(&agent, text)
+    }
+
+    fn tell(self: &Arc<Self>, agent: &Arc<Agent>, text: &str) -> Result<(), String> {
+        // While this is held, an agent that is about to finish cannot do so.
+        let state = agent.info.lock().unwrap();
+        match state.state {
+            AgentState::Working => {
+                if let Some(thread) = &*agent.thread.lock().unwrap() {
+                    thread.send(Command::SendMessage {
+                        text: text.into(),
+                        images: Vec::new(),
+                    });
+                }
+                Ok(())
+            }
+            AgentState::Waiting => Err("It has not started yet. Tell it later.".into()),
+            _ => {
+                drop(state);
+                self.begin(agent, text.into());
+                Ok(())
+            }
+        }
+    }
+
+    pub fn stop(&self, name: &str) -> Result<(), String> {
+        let agent = self.find(name)?;
+        agent.stop.lock().unwrap().cancel();
+        Ok(())
+    }
+
+    fn open(&self, agent: &Agent) -> Result<Thread, String> {
+        let base = self.base();
+        let parent = base.parent.upgrade().ok_or("The session is closed.")?;
+        let (model, effort) = parent.model();
+        let read_only = agent.kind == Kind::Explore;
+        let tools = base
+            .tools
+            .iter()
+            .filter(|tool| !(read_only && FOR_CHANGES.contains(&tool.spec().name.as_str())));
+        let context = ToolContext::new(
+            base.root.clone(),
+            base.shell.clone(),
+            base.hidden_env.clone(),
+        );
+        let config = ThreadConfig {
+            provider: base.provider.clone(),
+            lane: base.lane.clone(),
+            store: base.store.clone(),
+            home: base.home.clone(),
+            model,
+            effort,
+            tools: tools.cloned().collect(),
+            context: context.with_sandbox(base.sandbox.clone()),
+            gate: Arc::new(base.gate.for_agent(read_only)),
+            // The files of the parent's turn are saved, which covers these changes.
+            checkpoints: None,
+            hooks: base.hooks.clone(),
+            skills: base.skills.clone(),
+            memory: None,
+            approvals: base.approvals,
+            context_tokens: base.context_tokens,
+            max_requests: base.max_requests,
+            max_cost_usd: base.max_cost_usd,
+            agents: None,
+            parent: Some(crate::thread::Parent {
+                id: base.parent_id.clone(),
+                shared: base.parent.clone(),
+            }),
+        };
+        let id = agent.info().id;
+        let thread = match base.store.read(&id) {
+            Ok(_) => Thread::resume(config, &id),
+            Err(_) => Thread::start_as(config, id),
+        };
+        thread.map_err(|error| error.to_string())
+    }
+
+    /// One piece of work, from a message to the agent's answer.
+    async fn work(&self, agent: &Agent, text: String, stop: &CancellationToken) -> Report {
+        let stopped = || Report {
+            text: "It was stopped before it began.".into(),
+            state: AgentState::Stopped,
+        };
+        if agent.kind == Kind::Work && self.base().gate.mode() == Mode::Plan {
+            return Report::failed("Plan mode is on, so only agents of the kind explore can work.");
+        }
+        let places = async {
+            // In this order, an agent that waits for the folder does not take a place.
+            let changing = match agent.kind {
+                Kind::Work => Some(self.changing.acquire().await),
+                Kind::Explore => None,
+            };
+            (changing, self.places.acquire().await)
+        };
+        let _places = tokio::select! {
+            biased;
+            () = stop.cancelled() => return stopped(),
+            places = places => places,
+        };
+        let mut events = {
+            let mut slot = agent.thread.lock().unwrap();
+            if slot.is_none() {
+                match self.open(agent) {
+                    Ok(thread) => *slot = Some(thread),
+                    Err(error) => return Report::failed(&error),
+                }
+            }
+            let thread = slot.as_ref().expect("it was just opened");
+            let (known, events) = thread.subscribe(0);
+            drop(known);
+            thread.send(Command::SendMessage {
+                text,
+                images: Vec::new(),
+            });
+            events
+        };
+        self.set_state(agent, AgentState::Working);
+        self.follow(agent, &mut events, stop).await
+    }
+
+    /// Passes on what the user needs to see of an agent's work, until it is done.
+    async fn follow(
+        &self,
+        agent: &Agent,
+        events: &mut UnboundedReceiver<EventEnvelope>,
+        stop: &CancellationToken,
+    ) -> Report {
+        let name = agent.info().name;
+        let mut answer = String::new();
+        let mut asked: HashSet<String> = HashSet::new();
+        loop {
+            let interrupt = async {
+                stop.cancelled().await;
+                // The turn may not have begun, so this is sent until it ends.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => event,
+                () = interrupt => {
+                    if let Some(thread) = &*agent.thread.lock().unwrap() {
+                        thread.send(Command::Interrupt);
+                    }
+                    continue;
+                }
+            };
+            let Some(event) = event else {
+                return Report::failed("Its thread ended unexpectedly.");
+            };
+            match event.event {
+                Event::ApprovalRequested { mut approval } => {
+                    asked.insert(approval.id.clone());
+                    approval.agent = Some(name.clone());
+                    self.emit(Event::ApprovalRequested { approval });
+                }
+                Event::ApprovalResolved {
+                    approval_id,
+                    decision,
+                } => {
+                    asked.remove(&approval_id);
+                    self.emit(Event::ApprovalResolved {
+                        approval_id,
+                        decision,
+                    });
+                }
+                Event::UsageUpdated {
+                    usage, cost_usd, ..
+                } => {
+                    let mut info = agent.info.lock().unwrap();
+                    info.usage += usage;
+                    info.cost_usd += cost_usd.unwrap_or(0.0);
+                    info.cost_incomplete |= cost_usd.is_none();
+                }
+                Event::Activity { message } => self.emit(Event::AgentActivity {
+                    name: name.clone(),
+                    message,
+                }),
+                Event::ItemStarted { item } | Event::ItemCompleted { item } => {
+                    let message = match item.kind {
+                        ItemKind::AgentMessage { text } if text.is_empty() => "Answering".into(),
+                        ItemKind::AgentMessage { text } => {
+                            answer = text;
+                            continue;
+                        }
+                        ItemKind::ToolCall { title, tool, .. } if title.is_empty() => tool,
+                        ItemKind::ToolCall { title, .. } => title,
+                        ItemKind::Reasoning { .. } => "Thinking".into(),
+                        ItemKind::UserMessage { .. } => {
+                            // An answer from before is not the answer to this.
+                            answer.clear();
+                            continue;
+                        }
+                    };
+                    let name = name.clone();
+                    self.emit(Event::AgentActivity { name, message });
+                }
+                Event::TurnCompleted { status, .. } => {
+                    for approval_id in asked.drain() {
+                        self.emit(Event::ApprovalResolved {
+                            approval_id,
+                            decision: Decision::Deny { reason: None },
+                        });
+                    }
+                    let mut info = agent.info.lock().unwrap();
+                    let more = {
+                        let thread = agent.thread.lock().unwrap();
+                        thread.as_ref().is_some_and(Thread::has_input)
+                    };
+                    if more && !stop.is_cancelled() {
+                        continue;
+                    }
+                    let (text, state) = match status {
+                        TurnStatus::Completed => (answer, AgentState::Done),
+                        TurnStatus::Interrupted => (answer, AgentState::Stopped),
+                        TurnStatus::Failed { message } => {
+                            let said = match answer.is_empty() {
+                                true => String::new(),
+                                false => format!("\nThe last thing it said:\n{answer}"),
+                            };
+                            (format!("{message}{said}"), AgentState::Failed)
+                        }
+                    };
+                    // From here on, a message starts new work.
+                    info.state = state;
+                    return Report { text, state };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Stops all agents and waits until everything is saved.
+    pub(crate) async fn close(&self) {
+        self.closing.cancel();
+        let agents = self.list.lock().unwrap().clone();
+        for agent in agents {
+            let mut report = agent.report.subscribe();
+            let ended = report.wait_for(Option::is_some);
+            let _ = tokio::time::timeout(Duration::from_secs(10), ended).await;
+            let thread = agent.thread.lock().unwrap().take();
+            if let Some(thread) = thread {
+                Box::pin(thread.close()).await;
+            }
+        }
+    }
+
+    /// Stops all agents without waiting.
+    pub(crate) fn cancel(&self) {
+        self.closing.cancel();
+    }
+}
+
+impl Agent {
+    fn new(info: AgentInfo) -> Self {
+        let report = (!matches!(info.state, AgentState::Waiting)).then(|| Report {
+            text: String::new(),
+            state: info.state,
+        });
+        Agent {
+            kind: Kind::named(&info.kind),
+            info: Mutex::new(info),
+            thread: Mutex::default(),
+            report: watch::Sender::new(report),
+            reported: Mutex::new(true),
+            stop: Mutex::default(),
+        }
+    }
+
+    fn info(&self) -> AgentInfo {
+        self.info.lock().unwrap().clone()
+    }
+
+    fn has_news(&self) -> bool {
+        !*self.reported.lock().unwrap() && self.report.borrow().is_some()
+    }
+
+    /// Returns the answer for the parent, which gets it only once.
+    fn take_report(&self) -> Option<Report> {
+        let mut reported = self.reported.lock().unwrap();
+        let report = self.report.borrow().clone();
+        *reported |= report.is_some();
+        report
+    }
+}
+
+impl Report {
+    fn failed(message: &str) -> Self {
+        Report {
+            text: message.into(),
+            state: AgentState::Failed,
+        }
+    }
+
+    fn for_parent(&self) -> String {
+        let text = match self.text.trim() {
+            "" => "(It gave no answer.)",
+            text => text,
+        };
+        match self.state {
+            AgentState::Failed => format!("[It failed.] {text}"),
+            AgentState::Stopped => format!("[The person or you stopped it.] {text}"),
+            _ => text.into(),
+        }
+    }
+}

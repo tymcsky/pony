@@ -210,6 +210,31 @@ fn a_bug_is_fixed_when_the_rules_allow_it() {
 }
 
 #[test]
+fn an_agent_does_a_part_of_the_work() {
+    let task = json!({"name": "reader", "task": "What does bug.txt say?", "background": true});
+    let server = Server::start(vec![
+        call("agent", task),
+        call("read_file", json!({"path": "bug.txt"})),
+        say("It says 3."),
+        say("Your file says 3."),
+    ]);
+    let project = Project::new();
+    let args = ["-p", "Ask an agent", "--output", "json"];
+    let answer: Value = serde_json::from_str(&stdout(&project.pony(&server, &args, ""))).unwrap();
+    assert_eq!(answer["answer"], "Your file says 3.");
+    // The requests of the agent count too.
+    assert_eq!(answer["usage"]["input"], 4000);
+    let requests = server.requests();
+    let task = requests[1]["messages"].to_string();
+    assert!(task.contains("What does bug.txt say?") && !task.contains("Ask an agent"));
+    let last = requests[3]["messages"].to_string();
+    assert!(last.contains("It says 3.") && !last.contains("1 + 1"));
+    // Only the main session is listed.
+    let sessions = stdout(&project.pony(&server, &["sessions"], ""));
+    assert_eq!(sessions.lines().count(), 1, "{sessions}");
+}
+
+#[test]
 fn a_change_without_permission_does_not_happen() {
     let server = Server::start(vec![
         call("write_file", json!({"path": "new.txt", "content": "x"})),

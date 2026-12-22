@@ -66,6 +66,18 @@ pub struct Outcome {
 pub struct Hooks(pub Arc<[Hook]>);
 
 impl Hooks {
+    /// The ones that also count for sub-agents: those about tools. The others are about the
+    /// conversation with the user.
+    pub fn for_agents(&self) -> Self {
+        let about_tools = |hook: &&Hook| {
+            matches!(
+                hook.event,
+                HookEvent::BeforeTool | HookEvent::AfterTool | HookEvent::NeedsApproval
+            )
+        };
+        Hooks(self.0.iter().filter(about_tools).cloned().collect())
+    }
+
     pub fn has(&self, event: HookEvent, tool: Option<&str>) -> bool {
         self.0.iter().any(|hook| hook.matches(event, tool))
     }

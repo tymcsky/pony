@@ -79,7 +79,7 @@ impl ToolContext {
     }
 
     /// The most that a tool returns whose own limit is `bytes`.
-    fn result_limit(&self, bytes: usize) -> usize {
+    pub fn result_limit(&self, bytes: usize) -> usize {
         self.max_result.load(Ordering::Relaxed).min(bytes)
     }
 

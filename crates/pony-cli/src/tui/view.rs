@@ -1,7 +1,9 @@
 //! How finished things look in the terminal's history.
 
+use std::time::Duration;
+
 use crossterm::style::{Color, Stylize};
-use pony_protocol::{Approval, NoticeLevel, ToolStatus};
+use pony_protocol::{AgentInfo, AgentState, Approval, NoticeLevel, ToolStatus};
 
 use super::{
     markdown,
@@ -64,6 +66,45 @@ pub fn running(tool: &str, name: &str, output: &str, width: usize) -> Vec<Line> 
     let last = last.into_iter().rev();
     lines.extend(last.map(|line| Line::new(format!("  {line}"), dim())));
     lines
+}
+
+/// The line about an agent that works now.
+pub fn working_agent(
+    agent: &AgentInfo,
+    activity: &str,
+    asks: bool,
+    elapsed: Duration,
+    width: usize,
+) -> Line {
+    let doing = match (asks, agent.state, activity) {
+        (true, ..) => "waits for your answer",
+        (_, AgentState::Waiting, _) => "waits for its turn",
+        (.., "") => "starting",
+        (.., activity) => activity,
+    };
+    let doing = format!("{doing}, {}", text::duration(elapsed));
+    let name = text::printable(&agent.name);
+    let room = width.saturating_sub(text::width(&name) + 6);
+    Line::new("◆ ", color(Color::Magenta))
+        .add(name, plain())
+        .add(
+            format!("  {}", text::shorten(&text::printable(&doing), room)),
+            dim(),
+        )
+}
+
+/// One entry of the list of agents.
+pub fn agent_summary(agent: &AgentInfo) -> String {
+    let more = if agent.cost_incomplete { "+" } else { "" };
+    format!(
+        "{} ({}, {})  ${:.2}{more}, {} tokens out\n    {}",
+        agent.name,
+        agent.kind,
+        agent.state.as_str(),
+        agent.cost_usd,
+        agent.usage.output,
+        text::shorten(&agent.task, 100)
+    )
 }
 
 pub struct ToolCall<'a> {
@@ -227,6 +268,7 @@ mod tests {
             detail: command,
             reason: String::new(),
             session_scope: None,
+            agent: None,
         };
         let shown = text(&approval(&request, 40)).join(" ");
         assert_eq!(shown.matches("long").count(), 50);
