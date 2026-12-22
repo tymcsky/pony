@@ -115,9 +115,10 @@ pub fn read_only_args(words: &[String]) -> Option<&[String]> {
             // Git accepts shortened options, so refuse everything that starts like one that writes
             // a file or runs a program.
             let risky = |arg: &String| {
-                ["--o", "--ext", "--textc", "--no-i", "-O"]
-                    .iter()
-                    .any(|start| arg.starts_with(start))
+                arg != "--oneline"
+                    && ["--o", "--ext", "--textc", "--no-i", "-O"]
+                        .iter()
+                        .any(|start| arg.starts_with(start))
             };
             (reads && !args.iter().any(risky)).then_some(args)
         }
@@ -191,7 +192,9 @@ mod tests {
             read_only_args(&words).is_some()
         };
         assert!(reads("git diff --stat HEAD"));
+        assert!(reads("git log --oneline -5"));
         assert!(!reads("git diff --outp=x"));
+        assert!(!reads("git diff --o=x"));
         assert!(!reads("git -c a=b status"));
         assert!(!reads("git push"));
         assert!(!reads("rm x"));

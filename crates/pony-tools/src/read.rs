@@ -111,10 +111,13 @@ impl Read {
                 is_error: false,
             });
         }
-        if bytes.iter().take(8000).any(|byte| *byte == 0) {
-            return Err(format!("{name} is a binary file."));
-        }
-        let text = String::from_utf8_lossy(&bytes);
+        let text = match utf16(&bytes) {
+            Some(text) => text.into(),
+            None if bytes.iter().take(8000).any(|byte| *byte == 0) => {
+                return Err(format!("{name} is a binary file."));
+            }
+            None => String::from_utf8_lossy(&bytes),
+        };
         let output = {
             let max = context.result_limit(MAX_OUTPUT_BYTES);
             number_lines(&text, self.offset, self.limit, max, &name)
@@ -122,6 +125,18 @@ impl Read {
         context.mark_seen(&self.path, bytes);
         Ok(ToolOutput::ok(output))
     }
+}
+
+/// The text of a file that starts with a mark for UTF-16, as Windows PowerShell writes them.
+fn utf16(bytes: &[u8]) -> Option<String> {
+    let (mark, rest) = bytes.split_at_checked(2)?;
+    let unit: fn([u8; 2]) -> u16 = match mark {
+        [0xff, 0xfe] => u16::from_le_bytes,
+        [0xfe, 0xff] => u16::from_be_bytes,
+        _ => return None,
+    };
+    let units: Vec<u16> = rest.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
@@ -219,6 +234,18 @@ mod tests {
             project.call(&ReadFile, input).await.text,
             "2500\tline 2500\n"
         );
+    }
+
+    #[tokio::test]
+    async fn utf16_is_text() {
+        let project = Project::new(&[]);
+        let bytes: Vec<u8> = "\u{feff}é\r\nb\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(project.dir.path().join("out.txt"), bytes).unwrap();
+        let output = project.call(&ReadFile, json!({"path": "out.txt"})).await;
+        assert_eq!(output.text, "1\té\n2\tb\n");
     }
 
     #[tokio::test]

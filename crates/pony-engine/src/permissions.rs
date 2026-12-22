@@ -879,6 +879,7 @@ mod tests {
             "Get-ChildItem src -Recurse -Filter *.rs | Get-Content",
             "Select-String -Path src/*/*.rs -Pattern x",
             "ls src | gc",
+            "git status 2>&1 | Select-Object -First 30; git log --oneline 2>&1 | Select-Object -First 10",
             &go,
         ] {
             assert_eq!(f.check("shell", script), "allow", "{script}");
