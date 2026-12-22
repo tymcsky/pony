@@ -8,8 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use pony_protocol::daemon::{AgentFile, AgentFiles, AgentText};
 use pony_tools::{clip, paths};
 use serde::Deserialize;
+use yaml_serde::{Mapping, Value};
 
 use crate::{
     Settings,
@@ -153,6 +155,26 @@ impl Roles {
         }
     }
 
+    /// The files as they are, for an editor. `home` is Pony's folder.
+    pub fn files(&self, home: &Path) -> AgentFiles {
+        let own = paths::canonical(&home.join("agents")).unwrap_or_else(|_| home.join("agents"));
+        let agents = self.all.iter().map(|role| AgentFile {
+            editable: role.file.starts_with(&own),
+            file: role.file.clone(),
+            agent: AgentText {
+                name: role.name.clone(),
+                description: role.description.clone(),
+                instructions: role.instructions.clone(),
+                model: role.model.clone(),
+                tools: role.tools.clone(),
+            },
+        });
+        AgentFiles {
+            agents: agents.collect(),
+            warnings: self.warnings.clone(),
+        }
+    }
+
     pub fn find(&self, name: &str) -> Option<&Role> {
         self.all.iter().find(|role| role.name == name)
     }
@@ -185,9 +207,66 @@ impl Role {
     }
 }
 
+/// Saves an agent of the user in Pony's folder `home`, in place of `old`, or as a new one.
+pub fn save_agent(home: &Path, old: Option<&Path>, agent: &AgentText) -> Result<(), String> {
+    let folder = home.join("agents");
+    let old = old.map(|old| own_file(home, old)).transpose()?;
+    let new = folder.join(format!("{}.md", agent.name));
+    let file = old.clone().unwrap_or_else(|| new.clone());
+    if old.is_none() && file.exists() {
+        return Err(format!("There is an agent named {} already.", agent.name));
+    }
+    // What Pony does not know, such as a color for Claude Code, stays in the header.
+    let text = old.as_ref().map(|old| read_text(old)).transpose()?;
+    let header = text.as_deref().and_then(split).map(|(header, _)| header);
+    let mut header: Mapping = header
+        .and_then(|header| yaml_serde::from_str(header).ok())
+        .unwrap_or_default();
+    let mut set = |name: &str, value: Option<Value>| match value {
+        Some(value) => drop(header.insert(name.into(), value)),
+        None => drop(header.remove(name)),
+    };
+    set("name", Some(agent.name.as_str().into()));
+    set("description", Some(agent.description.trim().into()));
+    let model = agent.model.as_deref().filter(|model| !model.is_empty());
+    set("model", model.map(Into::into));
+    let tools = agent.tools.as_ref();
+    set("tools", tools.map(|tools| tools.join(", ").into()));
+    let header = yaml_serde::to_string(&header).map_err(|error| error.to_string())?;
+    let text = format!(
+        "---\n{}\n---\n{}\n",
+        header.trim(),
+        agent.instructions.trim()
+    );
+    parse(&text, &new, false)
+        .map_err(|problem| format!("This agent cannot be saved: {problem}."))?;
+    fs::create_dir_all(&folder)
+        .and_then(|()| fs::write(&file, text))
+        .map_err(|error| format!("Cannot write {}: {error}", file.display()))
+}
+
+pub fn delete_agent(home: &Path, file: &Path) -> Result<(), String> {
+    let file = own_file(home, file)?;
+    fs::remove_file(&file).map_err(|error| format!("Cannot delete {}: {error}", file.display()))
+}
+
+/// Makes sure that a file is one of the user's agents in Pony's folder.
+fn own_file(home: &Path, file: &Path) -> Result<PathBuf, String> {
+    let gone = |_| format!("There is no file {}.", file.display());
+    let folder = paths::canonical(&home.join("agents")).map_err(gone)?;
+    let real = paths::canonical(file).map_err(gone)?;
+    let is_own = real.parent() == Some(&folder) && real.extension().is_some_and(|e| e == "md");
+    is_own
+        .then_some(real)
+        .ok_or_else(|| "Pony only changes agents in its own folder.".into())
+}
+
 fn read(file: &Path, from_project: bool) -> Result<Role, String> {
-    let text = read_text(file)?;
-    let (header, body) = split(&text).ok_or("it does not start with a header between --- lines")?;
+    parse(&read_text(file)?, file, from_project)
+}
+
+fn parse(text: &str, file: &Path, from_project: bool) -> Result<Role, String> {
+    let (header, body) = split(text).ok_or("it does not start with a header between --- lines")?;
     let header: Header =
         yaml_serde::from_str(header).map_err(|error| format!("its header is invalid: {error}"))?;
     let own_name = file.file_stem().unwrap_or_default().to_string_lossy();
@@ -218,6 +297,45 @@ fn read(file: &Path, from_project: bool) -> Result<Role, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_of_the_user_can_be_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let load = || Roles::load(home, None, &home.join("project")).files(home);
+        let mut agent = AgentText {
+            name: "tester".into(),
+            description: "Runs tests: all of them".into(),
+            instructions: "Run them.\n---\nTwice.".into(),
+            model: Some("small".into()),
+            tools: Some(vec!["shell".into(), "read_file".into()]),
+        };
+        save_agent(home, None, &agent).unwrap();
+        assert!(save_agent(home, None, &agent).is_err());
+        let saved = load().agents.remove(0);
+        assert!(saved.editable);
+        assert_eq!(saved.agent.instructions, agent.instructions);
+        assert_eq!(saved.agent.description, agent.description);
+        assert!(saved.agent.tools.unwrap().contains(&"read_file".to_owned()));
+
+        let text = fs::read_to_string(&saved.file).unwrap();
+        fs::write(&saved.file, text.replacen("---\n", "---\ncolor: blue\n", 1)).unwrap();
+        (agent.model, agent.tools) = (None, None);
+        save_agent(home, Some(&saved.file), &agent).unwrap();
+        assert_eq!(load().agents[0].agent, agent);
+        assert!(
+            fs::read_to_string(&saved.file)
+                .unwrap()
+                .contains("color: blue")
+        );
+        agent.name = "../x".into();
+        assert!(save_agent(home, None, &agent).is_err());
+        let other = home.join("config.toml");
+        fs::write(&other, "").unwrap();
+        assert!(delete_agent(home, &other).is_err());
+        delete_agent(home, &saved.file).unwrap();
+        assert!(load().agents.is_empty());
+    }
 
     #[test]
     fn roles_are_found_and_limit_the_tools() {

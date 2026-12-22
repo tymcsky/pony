@@ -11,7 +11,11 @@ use std::{
 use async_trait::async_trait;
 use clap::Subcommand;
 use pony_daemon::{Client, Listener, Service, build_of, serve};
-use pony_engine::{Approvals, ProjectCopy, Settings, Skills, Thread, settings};
+use pony_engine::{
+    Approvals, ProjectCopy, Roles, Settings, SettingsFile, Skills, Thread,
+    settings::{self, ModelSettings},
+};
+use pony_local::LocalServers;
 use pony_protocol::{
     Effort, Event, EventEnvelope,
     daemon::{
@@ -25,7 +29,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
 
 use crate::{
-    Options,
+    Options, auth, config, models,
     setup::{self, Folders, Lanes, Session},
 };
 
@@ -99,11 +103,16 @@ struct Daemon {
     loading: tokio::sync::Mutex<()>,
     known: Mutex<KnownInfos>,
     lanes: Lanes,
+    local: LocalServers,
     changes: broadcast::Sender<SessionInfo>,
+    /// Held while the settings file is changed.
+    changing_settings: Mutex<()>,
 }
 
 struct Loaded {
     session: Session,
+    /// Of the settings that it started with.
+    settings_mark: u64,
     /// `None` once it is closed.
     thread: Mutex<Option<Thread>>,
     info: Mutex<SessionInfo>,
@@ -148,6 +157,7 @@ fn text(error: impl std::fmt::Display) -> String {
 impl Daemon {
     fn new(home: PathBuf) -> anyhow::Result<Self> {
         let program = std::env::current_exe()?;
+        let local = models::servers(&home);
         Ok(Daemon {
             store: Store::new(home.join("sessions")),
             home,
@@ -157,7 +167,9 @@ impl Daemon {
             loading: tokio::sync::Mutex::default(),
             known: Mutex::default(),
             lanes: Lanes::default(),
+            local,
             changes: broadcast::channel(256).0,
+            changing_settings: Mutex::default(),
         })
     }
 
@@ -192,6 +204,7 @@ impl Daemon {
             home: self.home.clone(),
             root: setup::folder(&cwd).map_err(text)?,
         };
+        let settings_mark = setup::settings_mark(&folders);
         let session = Session::prepare(folders, options, &self.lanes).await;
         let session = session.map_err(text)?;
         let thread = session.start(Approvals::Ask).map_err(text)?;
@@ -203,6 +216,7 @@ impl Daemon {
         let last = history.last().map_or(0, |event| event.seq);
         let loaded = Arc::new(Loaded {
             session,
+            settings_mark,
             thread: Mutex::new(Some(thread)),
             info: Mutex::new(info),
         });
@@ -216,7 +230,12 @@ impl Daemon {
     async fn open(&self, id: &str) -> Result<SessionInfo, String> {
         let _loading = self.loading.lock().await;
         if let Ok(loaded) = self.find(id) {
-            return Ok(loaded.info());
+            let is_old = setup::settings_mark(&loaded.session.folders) != loaded.settings_mark;
+            if !is_old || loaded.is_busy() {
+                return Ok(loaded.info());
+            }
+            // It gets the settings as they are now.
+            self.unload_now(id).await;
         }
         let saved = self.store.read(id).map_err(text)?;
         let options = Options {
@@ -230,9 +249,15 @@ impl Daemon {
 
     async fn unload(&self, id: &str) -> Result<(), String> {
         let _loading = self.loading.lock().await;
+        self.unload_now(id).await;
+        Ok(())
+    }
+
+    /// Whoever calls this holds `loading`.
+    async fn unload_now(&self, id: &str) {
         // A session that was closed already is what the client wants.
         let Ok(loaded) = self.find(id) else {
-            return Ok(());
+            return;
         };
         let thread = loaded.thread.lock().unwrap().take();
         if let Some(thread) = thread {
@@ -245,7 +270,6 @@ impl Daemon {
         info.state = SessionState::Idle;
         info.background.clear();
         let _ = self.changes.send(info);
-        Ok(())
     }
 
     async fn archive(&self, id: &str, archived: bool) -> Result<(), String> {
@@ -296,9 +320,10 @@ impl Daemon {
                 }
             },
         };
-        let is_anthropic = settings.provider == settings::Api::Anthropic;
+        let has_claude =
+            settings.provider == settings::Api::Anthropic && settings.base_url.is_none();
         // Another provider's models are not known, except for the one in the settings.
-        let mut ids: Vec<String> = match is_anthropic {
+        let mut ids: Vec<String> = match has_claude {
             true => MODELS.iter().map(|model| model.id.into()).collect(),
             false => Vec::new(),
         };
@@ -308,6 +333,10 @@ impl Daemon {
         {
             ids.insert(0, model.clone());
         }
+        let own = model
+            .as_deref()
+            .and_then(|model| ModelSettings::find(&settings.models, model));
+        let effort = own.and_then(|own| own.effort).or(settings.effort);
         for name in settings.models.into_keys() {
             if !ids.contains(&name) {
                 ids.push(name);
@@ -320,7 +349,7 @@ impl Daemon {
         });
         Ok(ProjectInfo {
             model,
-            effort: settings.effort.unwrap_or_default(),
+            effort: effort.unwrap_or_default(),
             models: models.collect(),
             skills: skills
                 .all
@@ -335,6 +364,120 @@ impl Daemon {
             network_blocked: sandbox.is_some_and(|sandbox| sandbox.blocks_network()),
             warnings,
             cwd: folders.root,
+        })
+    }
+}
+
+/// The settings and what belongs to them.
+impl Daemon {
+    fn folders(&self) -> Folders {
+        Folders {
+            home: self.home.clone(),
+            root: self.home.clone(),
+        }
+    }
+
+    fn settings(&self) -> Result<Settings, String> {
+        config::of_user(&self.home).map_err(text)
+    }
+
+    /// Changes the settings file, if it is still the one that the client has seen.
+    fn change_settings(
+        &self,
+        version: &str,
+        change: impl FnOnce(&mut SettingsFile) -> Result<(), settings::SettingsError>,
+    ) -> Result<Value, String> {
+        let _changing = self.changing_settings.lock().unwrap();
+        let mut file = SettingsFile::read(&self.home).map_err(text)?;
+        if file.version() != version {
+            return Err("The settings file was changed elsewhere in the meantime.".into());
+        }
+        change(&mut file).map_err(text)?;
+        Ok(json!(file.info()))
+    }
+
+    fn agent_files(&self, cwd: Option<&Path>) -> Result<Value, String> {
+        let root = cwd.map(setup::folder).transpose().map_err(text)?;
+        let root = root.as_ref().unwrap_or(&self.home);
+        let roles = Roles::load(&self.home, dirs::home_dir().as_deref(), root);
+        Ok(json!(roles.files(&self.home)))
+    }
+
+    async fn settings_call(&self, request: Request) -> Result<Value, String> {
+        Ok(match request {
+            Request::ReadSettings {} => json!(SettingsFile::read(&self.home).map_err(text)?.info()),
+            Request::ChangeSettings { version, changes } => {
+                self.change_settings(&version, |file| file.change(&changes))?
+            }
+            Request::WriteSettings { version, text: new } => {
+                self.change_settings(&version, |file| file.write(new))?
+            }
+            Request::Keys {} => json!(auth::keys(&self.settings()?)),
+            Request::SaveKey { service, key } => {
+                auth::change_key(&service, key.as_deref()).map_err(text)?;
+                json!(auth::keys(&self.settings()?))
+            }
+            Request::CheckServer {
+                provider,
+                base_url,
+                api_key_env,
+            } => {
+                let api = match provider.as_deref() {
+                    Some("openai") => settings::Api::OpenAi,
+                    _ => settings::Api::Anthropic,
+                };
+                let url = base_url.as_deref();
+                let key = auth::key_for(api, url, api_key_env.as_deref()).map_err(text)?;
+                let is_openai = api == settings::Api::OpenAi;
+                json!(pony_providers::describe(is_openai, url, key.as_deref()).await?)
+            }
+            Request::CheckMcp { name } => {
+                json!(
+                    setup::check_mcp(&self.folders(), &name)
+                        .await
+                        .map_err(text)?
+                )
+            }
+            Request::McpSignIn { name } => {
+                let done = setup::mcp_sign_in(&self.folders(), &name, |_| {}).await;
+                done.map(|_| Value::Null).map_err(text)?
+            }
+            Request::McpSignOut { name } => {
+                json!(setup::mcp_sign_out(&self.folders(), &name).map_err(text)?)
+            }
+            Request::Agents { cwd } => self.agent_files(cwd.as_deref())?,
+            Request::SaveAgent { file, agent } => {
+                pony_engine::save_agent(&self.home, file.as_deref(), &agent)?;
+                self.agent_files(None)?
+            }
+            Request::DeleteAgent { file } => {
+                pony_engine::delete_agent(&self.home, &file)?;
+                self.agent_files(None)?
+            }
+            Request::LocalStatus {} => json!(models::status(&self.local, &self.settings()?).await),
+            Request::LocalStart { name } => {
+                let settings = self.settings()?;
+                let model = models::find(&settings, &name)?;
+                let hidden = setup::hidden_variables(&settings);
+                json!(self.local.start(&model, &hidden).await?)
+            }
+            Request::LocalStop { name } => {
+                let model = models::find(&self.settings()?, &name)?;
+                json!(self.local.stop(&model.url).await?)
+            }
+            Request::LocalLog { name } => json!(self.local.log(&name)),
+            Request::LocalFiles {} => {
+                let settings = self.settings()?;
+                let servers = settings
+                    .models
+                    .values()
+                    .filter_map(|own| own.server.as_ref());
+                json!(pony_local::model_files(&pony_local::model_folders(servers)))
+            }
+            Request::LocalReadCommand { script, text } => {
+                json!(config::read_command(script.as_ref(), &text)?)
+            }
+            _ => return Err("This is not about the settings.".into()),
         })
     }
 }
@@ -464,6 +607,7 @@ impl Service for Daemon {
             | Request::Shutdown {} => {
                 return Err("This is about the connection.".into());
             }
+            request => self.settings_call(request).await?,
         })
     }
 

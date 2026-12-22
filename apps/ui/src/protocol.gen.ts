@@ -238,6 +238,7 @@ export type TurnStatus =
       message: string;
     };
 export type SessionState = ("idle" | "working") | "needs_you";
+export type LocalState = ("stopped" | "running") | "starting";
 
 export interface Protocol {
   Command: Command;
@@ -245,6 +246,13 @@ export interface Protocol {
   SessionInfo: SessionInfo;
   ProjectInfo: ProjectInfo;
   Missed: Missed;
+  SettingsInfo: SettingsInfo;
+  KeyInfo: KeyInfo;
+  ServerInfo: ServerInfo;
+  AgentFiles: AgentFiles;
+  LocalStatus: LocalStatus;
+  ModelFile: ModelFile;
+  ServerCommand: ServerCommand;
 }
 export interface ImageData {
   media_type: string;
@@ -445,4 +453,136 @@ export interface SkillChoice {
  */
 export interface Missed {
   events: EventEnvelope[];
+}
+/**
+ * The user's own settings file.
+ */
+export interface SettingsInfo {
+  path: string;
+  text: string;
+  /**
+   * Differs after each change of the file.
+   */
+  version: string;
+  /**
+   * What is set in the file, in its own structure.
+   */
+  values: {
+    [k: string]: unknown;
+  };
+  /**
+   * Why Pony cannot use the file.
+   */
+  problem?: string | null;
+}
+export interface KeyInfo {
+  /**
+   * `anthropic`, `openai`, or `server` and an address.
+   */
+  service: string;
+  /**
+   * Where the key comes from that is used now.
+   */
+  source:
+    | {
+        type: "none";
+      }
+    | {
+        type: "saved";
+      }
+    | {
+        type: "variable";
+        name: string;
+      };
+}
+/**
+ * What a server says about itself.
+ */
+export interface ServerInfo {
+  /**
+   * Empty if it has no list.
+   */
+  models: string[];
+  /**
+   * How many tokens one conversation can have, if it says so.
+   */
+  context?: number | null;
+  /**
+   * How many requests it takes at once.
+   */
+  slots?: number | null;
+  /**
+   * The file of the model, which only llama-server names.
+   */
+  model_file?: string | null;
+}
+export interface AgentFiles {
+  agents: AgentFile[];
+  warnings: string[];
+}
+/**
+ * An agent of the user, as its file describes it.
+ */
+export interface AgentFile {
+  file: string;
+  name: string;
+  description: string;
+  instructions: string;
+  /**
+   * `None` for the one of all agents.
+   */
+  model?: string | null;
+  /**
+   * `None` for all tools.
+   */
+  tools?: string[] | null;
+  /**
+   * Whether it is in Pony's own folder. Pony does not change the files of others.
+   */
+  editable: boolean;
+}
+export interface LocalStatus {
+  models: LocalModel[];
+  gpu?: Gpu | null;
+}
+/**
+ * A model with a server that Pony can start.
+ */
+export interface LocalModel {
+  name: string;
+  url: string;
+  state: LocalState;
+  /**
+   * How many tokens one conversation can have, while it runs.
+   */
+  context?: number | null;
+  /**
+   * How many conversations it works on at once, while it runs.
+   */
+  slots?: number | null;
+  /**
+   * What runs at its address instead of it.
+   */
+  instead?: string | null;
+  /**
+   * Why it ended by itself.
+   */
+  problem?: string | null;
+}
+export interface Gpu {
+  name: string;
+  used_mb: number;
+  total_mb: number;
+}
+export interface ModelFile {
+  name: string;
+  path: string;
+  bytes: number;
+}
+/**
+ * A command that starts a server.
+ */
+export interface ServerCommand {
+  program: string;
+  args: string[];
 }

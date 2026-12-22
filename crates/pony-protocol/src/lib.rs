@@ -424,6 +424,13 @@ pub fn schema() -> Value {
         "missed": schemars::schema_for!(daemon::Missed),
         "session_info": schemars::schema_for!(daemon::SessionInfo),
         "project_info": schemars::schema_for!(daemon::ProjectInfo),
+        "settings_info": schemars::schema_for!(daemon::SettingsInfo),
+        "key_info": schemars::schema_for!(daemon::KeyInfo),
+        "server_info": schemars::schema_for!(daemon::ServerInfo),
+        "agent_files": schemars::schema_for!(daemon::AgentFiles),
+        "local_status": schemars::schema_for!(daemon::LocalStatus),
+        "model_file": schemars::schema_for!(daemon::ModelFile),
+        "server_command": schemars::schema_for!(daemon::ServerCommand),
     })
 }
 

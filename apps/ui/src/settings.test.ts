@@ -1,0 +1,60 @@
+import { expect, test } from "vitest";
+import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, readMcpJson, readPairs, splitWords } from "./settings";
+
+const ARGS = ["-m", "C:\\llama\\models\\Glimmer 1.5.gguf", "--host", "127.0.0.1", "--port", "8080", "--jinja", "--parallel", "2", "--no-kv-unified", "-ngl", "99", "-c", "196608", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--temp", "1.0", "--model-draft", "C:\\llama\\models\\dflash.gguf", "-ngld", "99", "--spec-type", "draft-dflash"];
+const GLIMMER = { base_url: "http://127.0.0.1:8080", top_k: 64, images: false, server: { program: "C:\\llama\\llama-server.exe", args: ARGS } };
+
+test("a model that nobody changed stays as it is", () => {
+  const form = modelForm("glimmer", GLIMMER);
+  expect(form).toMatchObject({ place: "local", context: "98304", slots: "2", layers: "99", cache: "q8_0", port: "8080" });
+  expect(form.more).toBe("--host 127.0.0.1 --jinja --no-kv-unified --temp 1.0 -ngld 99 --spec-type draft-dflash");
+  expect(modelTable(form, GLIMMER)).toEqual(GLIMMER);
+  const cloud = { provider: "openai", base_url: "https://openrouter.ai/api/v1", api_key_env: "KEY", model: "qwen/qwen3-coder" };
+  expect(modelTable(modelForm("cloud", cloud), cloud)).toEqual(cloud);
+  const ollama = { base_url: "http://127.0.0.1:11434", server: { program: "ollama", args: ["serve"] } };
+  expect(modelTable(modelForm("ollama", ollama), ollama)).toEqual(ollama);
+  const rounded = { base_url: "http://127.0.0.1:8080", server: { args: ["-m", "a.gguf", "-c", "100000", "-np", "3", "--port", "8080"] } };
+  expect(modelTable(modelForm("a", rounded), rounded)).toEqual(rounded);
+});
+
+test("more conversations at once get their own context", () => {
+  const form = { ...modelForm("glimmer", GLIMMER), slots: "3", context: "65536", draft: "" };
+  const { args } = modelTable(form, GLIMMER).server;
+  expect(args.slice(args.indexOf("-c"), args.indexOf("-c") + 2)).toEqual(["-c", "196608"]);
+  expect(contextPerChat(args)).toBe(65536);
+  expect(joinWords(args)).not.toMatch(/draft|ngld/);
+  const other = { ...form, more: "--jinja --temp 0.7", port: "8081" };
+  const changed = modelTable(other, GLIMMER);
+  expect(changed.base_url).toBe("http://127.0.0.1:8081");
+  expect(joinWords(changed.server.args)).toContain("--jinja --temp 0.7");
+  expect(changed.server.args).not.toContain("--host");
+});
+
+test("mistakes in a model are explained", () => {
+  const form = modelForm("x", {});
+  const numbers = { ...form.numbers, top_k: "1.5" };
+  expect(() => modelTable({ ...form, numbers }, {})).toThrow("Top K has to be a whole number.");
+  expect(() => modelTable({ ...form, place: "server", url: "localhost" }, {})).toThrow("http://");
+  expect(() => modelTable({ ...form, name: " " }, {})).toThrow("name");
+});
+
+test("a file gives a model its name", () => {
+  expect(nameOfFile("C:\\llama\\models\\Muse-Glimmer-1.5-UD-Q4_K_XL.gguf")).toBe("muse-glimmer-1.5");
+  expect(nameOfFile("/models/big-Q8_0-00001-of-00003.gguf")).toBe("big");
+  expect(nameOfFile("C:\\llama\\start-inkling-2-mini.cmd")).toBe("start-inkling-2-mini");
+  expect(freeName("a", ["a", "a-2"])).toBe("a-3");
+});
+
+test("words with spaces survive", () => {
+  const words = ["-m", "C:\\My Models\\a.gguf", "", "it's", '{"a":1}'];
+  expect(splitWords(joinWords(words))).toEqual(words);
+});
+
+test("the usual JSON for MCP servers is read", () => {
+  const text = '"docs": { "command": "npx", "args": ["-y", "docs"], "env": { "KEY": "1" } },';
+  const docs = { command: "npx", args: ["-y", "docs"], env: { KEY: "1" } };
+  expect(readMcpJson(text)).toEqual({ docs });
+  expect(readMcpJson(`{"mcpServers": {${text.slice(0, -1)}}}`)).toEqual({ docs });
+  expect(() => readMcpJson('{"a": {}}')).toThrow("neither");
+  expect(readPairs("Authorization: Bearer a:b\n", ":")).toEqual({ Authorization: "Bearer a:b" });
+});

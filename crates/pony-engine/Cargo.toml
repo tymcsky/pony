@@ -13,6 +13,7 @@ workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 globset.workspace = true
+pony-local.workspace = true
 pony-mcp.workspace = true
 pony-protocol.workspace = true
 pony-providers.workspace = true
@@ -26,6 +27,7 @@ time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
+toml_edit.workspace = true
 yaml_serde.workspace = true
 
 [dev-dependencies]

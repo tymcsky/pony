@@ -56,6 +56,18 @@ async fn own(
             let path = path.transpose().map_err(|error| error.to_string())?;
             Ok(json!(path))
         }
+        "pick_file" => {
+            let endings = params["extensions"].as_array().into_iter().flatten();
+            let endings: Vec<&str> = endings.filter_map(Value::as_str).collect();
+            let dialog = handle.dialog().file().set_parent(window);
+            let dialog = dialog.set_title(text("title"));
+            let dialog = dialog.add_filter(text("kind"), &endings);
+            let picked = async_runtime::spawn_blocking(move || dialog.blocking_pick_file());
+            let picked = picked.await.map_err(|error| error.to_string())?;
+            let path = picked.map(|path| path.into_path());
+            let path = path.transpose().map_err(|error| error.to_string())?;
+            Ok(json!(path))
+        }
         "open_url" => {
             let url = Url::parse(text("url")).map_err(|error| error.to_string())?;
             // Anything else could start a program.

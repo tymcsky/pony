@@ -27,7 +27,7 @@ use pony_tools::{JobSummary, load_image};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
 use crate::{
-    export,
+    config, export, models,
     setup::{self, Session},
     text,
 };
@@ -49,6 +49,8 @@ const HELP: &str = "\
                  /agents tell <name> <message> tells it something
 /skills          the skills that Pony found. /<name> uses one
 /mcp             the MCP servers and their tools
+/config [name] [value]  your settings, one of them, or a new value for it. /config keys lists all
+/models          the models on this computer. /models start <name> and /models stop <name>
 /sandbox         whether commands are sandboxed
 /cost            what this session has used
 /image <file>    attach an image to the next message
@@ -110,6 +112,8 @@ enum Next {
     NewSession,
     /// Goes on in a copy, which may have a name.
     Branch(Option<String>),
+    /// Shows, starts or stops models on this computer.
+    Models(String),
     Quit,
 }
 
@@ -213,6 +217,7 @@ impl App {
                     match self.input(next?, &mut input, &thread).await? {
                         Next::Go => {}
                         Next::Quit => break,
+                        Next::Models(argument) => self.models(&argument).await,
                         Next::Branch(name) => {
                             let store = self.session.folders.store();
                             match store.branch(thread.id(), name.as_deref()) {
@@ -846,6 +851,9 @@ impl App {
         // A message can also start with a path, such as /etc/hosts.
         if first.starts_with('/') && !first[1..].contains(['/', '.']) {
             let argument = text[first.len()..].trim().to_owned();
+            if first == "/models" {
+                return Ok(Next::Models(argument));
+            }
             return Ok(self.command(&first[1..], &argument, thread));
         }
         self.say(text, thread);
@@ -858,6 +866,22 @@ impl App {
             text: text.into(),
             images: std::mem::take(&mut self.images),
         });
+    }
+
+    async fn models(&mut self, argument: &str) {
+        let folders = &self.session.folders;
+        let result = match argument.split_once(char::is_whitespace) {
+            None if argument.is_empty() => models::list(folders).await,
+            Some(("start", name)) => models::begin(folders, name.trim()).await,
+            Some(("stop", name)) => models::stop(folders, name.trim()).await,
+            _ => Err(anyhow::anyhow!(
+                "Use /models, /models start <name> or /models stop <name>"
+            )),
+        };
+        match result {
+            Ok(shown) => self.info(&shown),
+            Err(error) => self.notice(NoticeLevel::Error, &format!("{error:#}")),
+        }
     }
 
     fn command(&mut self, name: &str, argument: &str, thread: &Thread) -> Next {
@@ -997,6 +1021,10 @@ impl App {
             }
             ("redo", _) => thread.send(Command::Redo),
             ("mcp", _) => self.info(&setup::describe_servers(&self.session.mcp)),
+            ("config", text) => match config::in_session(&self.session.folders.home, text) {
+                Ok(shown) => self.info(&shown),
+                Err(error) => self.notice(NoticeLevel::Error, &format!("{error:#}.")),
+            },
             ("skills", _) => {
                 let skills = self.session.skills.all.iter();
                 let line = |skill: &Skill| {
