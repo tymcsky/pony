@@ -58,21 +58,30 @@ async function open() {
     await page.goto(url);
     return;
   }
-  const port = 9333;
+  const data = join(folder, "webview");
+  // The browser writes the port that it chose into this file.
+  const chosen = join(data, "EBWebView", "DevToolsActivePort");
+  rmSync(chosen, { force: true });
   app = spawn(args[0], [], {
-    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: join(folder, "webview") },
+    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0", WEBVIEW2_USER_DATA_FOLDER: data },
     stdio: "inherit",
   });
-  for (let round = 0; ; round++) {
+  let problem;
+  for (let round = 0; round < 60; round++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (app.exitCode !== null) throw new Error(`The app ended with exit code ${app.exitCode}.`);
     try {
+      const port = readFileSync(chosen, "utf8").split("\n")[0].trim();
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
       page = browser.contexts()[0].pages()[0];
       if (page) return;
+      problem = new Error("The browser has no page.");
+      await browser.close();
     } catch (error) {
-      if (round > 60) throw error;
+      problem = error;
     }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
+  throw problem;
 }
 
 async function close() {
@@ -82,7 +91,7 @@ async function close() {
 }
 
 const errors = [];
-const shot = (name) => page.screenshot({ path: join(shots, `${name}.png`) });
+const shot = async (name) => page.screenshot({ path: join(shots, `${name}.png`) });
 const step = async (name, work) => {
   const start = Date.now();
   await work();
@@ -193,5 +202,10 @@ try {
   model.close();
   site.closeAllConnections();
   site.close();
-  rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    // The browser can hold on to its files for a while.
+    console.warn(`${folder} is left: ${error.message}`);
+  }
 }
