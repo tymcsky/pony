@@ -225,8 +225,11 @@ async fn answer(
     context: &ToolContext,
     running: &Running,
 ) -> ToolOutput {
-    // Without a user, Pony ends with the parent's answer, so nothing can go on after it.
-    if !wait && agents.base().approvals == Approvals::Ask {
+    if !wait {
+        // Without a user, Pony ends with the parent's turn, so that has to go on until then.
+        if agents.base().approvals == Approvals::Decline {
+            agent.awaited.store(true, Ordering::Relaxed);
+        }
         return ToolOutput::ok("It works in the background now. You get its answer in a note.");
     }
     let mut report = agent.report.subscribe();

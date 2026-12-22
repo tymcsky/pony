@@ -215,6 +215,18 @@ pub fn agent_task(role: Option<&Role>, read_only: bool, task: &str) -> String {
     )
 }
 
+/// The task of an agent without what Pony wrote in front of it.
+pub fn without_notes(mut text: &str) -> &str {
+    for (start, end) in [("<note>\n", "\n</note>\n\n"), ("<role ", "\n</role>\n\n")].repeat(2) {
+        if text.starts_with(start)
+            && let Some((_, rest)) = text.split_once(end)
+        {
+            text = rest;
+        }
+    }
+    text
+}
+
 /// Tells an agent what its parent learned in the meantime.
 pub fn from_lead(project: Option<&PathBuf>, text: &str) -> String {
     let files = project.map_or(String::new(), |project| {
@@ -368,6 +380,21 @@ pub fn opening(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_task_of_an_agent_is_found_behind_the_notes() {
+        let role = Role {
+            instructions: "Be strict.".into(),
+            ..Role::default()
+        };
+        for role in [None, Some(&role)] {
+            let text = agent_task(role, false, "Fix <note>\n it");
+            assert_eq!(without_notes(&text), "Fix <note>\n it");
+            let text = format!("{}{text}", in_copy(Path::new("/p")));
+            assert_eq!(without_notes(&text), "Fix <note>\n it");
+        }
+        assert_eq!(without_notes("Fix it"), "Fix it");
+    }
 
     #[test]
     fn only_a_thread_with_agents_is_told_to_lead_them() {

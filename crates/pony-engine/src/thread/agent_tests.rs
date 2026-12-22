@@ -754,3 +754,26 @@ async fn an_agent_that_explores_goes_on_in_plan_mode() {
             .contains("2 agents work at the same time")
     );
 }
+
+#[tokio::test]
+async fn without_a_user_a_turn_goes_on_until_agents_in_the_background_are_done() {
+    let input = json!({"name": "one", "task": "TASK-1", "background": true});
+    let f = fixture(
+        vec![
+            Step::Call(vec![("agent", input)]),
+            Step::Say("Waiting."),
+            Step::Say("Done."),
+        ],
+        vec![("TASK-1", vec![Step::Say("found it")])],
+        None,
+    );
+    let mut config = with_agents(&f);
+    config.approvals = Approvals::Decline;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = main_requests(&f);
+    assert!(results(&requests[1][2])[0].1.contains("in the background"));
+    let heard = |m: &Message| m.text().contains("found it");
+    assert!(requests.last().unwrap().iter().any(heard));
+}
