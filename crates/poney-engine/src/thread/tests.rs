@@ -303,6 +303,19 @@ async fn without_a_user_everything_that_asks_is_declined() {
 }
 
 #[tokio::test]
+async fn a_model_that_only_asks_for_declined_calls_is_stopped() {
+    let steps = (0..9).map(|_| Step::Call(vec![write("c.txt")]));
+    let f = Fixture::new(steps.collect());
+    let mut config = f.config();
+    config.approvals = Approvals::Decline;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("write");
+    let (status, _) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { message } if message.contains("--allow")));
+    assert_eq!(f.requests().len(), 3);
+}
+
+#[tokio::test]
 async fn messages_sent_during_a_turn_steer_it() {
     let f = Fixture::new(vec![
         Step::Call(vec![write("c.txt")]),

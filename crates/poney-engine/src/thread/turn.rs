@@ -23,6 +23,8 @@ use crate::permissions::Verdict;
 const MAX_RETRIES: u32 = 3;
 /// How often in a row a tool call may be cut off by the output limit.
 const MAX_CUT_OFF: u32 = 3;
+/// How many replies in a row may ask only for things that nobody is there to approve.
+const MAX_DECLINED: u32 = 3;
 
 pub struct Worker {
     pub config: ThreadConfig,
@@ -66,6 +68,7 @@ impl Worker {
     pub async fn run(&mut self, cancel: &CancellationToken) -> Result<TurnStatus, String> {
         let mut requests = 0;
         let mut cut_off = 0;
+        let mut declined = 0;
         let mut results = Vec::new();
         loop {
             self.add_user_message(std::mem::take(&mut results))?;
@@ -87,10 +90,22 @@ impl Worker {
                 Stop::ToolUse if !calls.is_empty() => {
                     self.push(reply.message)?;
                     cut_off = 0;
-                    results = self.run_calls(calls, cancel).await;
+                    let statuses;
+                    (results, statuses) = self.run_calls(calls, cancel).await;
                     if cancel.is_cancelled() {
                         self.push(Message::user(results))?;
                         return Ok(TurnStatus::Interrupted);
+                    }
+                    // Some models would go on trying other ways for ever.
+                    let all_denied = statuses.iter().all(|s| *s == ToolStatus::Denied);
+                    declined = if all_denied { declined + 1 } else { 0 };
+                    if self.config.approvals == Approvals::Decline && declined == MAX_DECLINED {
+                        self.push(Message::user(results))?;
+                        return Err(
+                            "Stopped because the model only asked for calls that are not \
+                                    allowed. Allow what it needs with --allow."
+                                .into(),
+                        );
                     }
                 }
                 Stop::MaxTokens if !calls.is_empty() => {
@@ -263,7 +278,11 @@ impl Worker {
     }
 
     /// Runs the calls of one reply. Neighbouring calls that only read run at the same time.
-    async fn run_calls(&self, calls: Vec<Call>, cancel: &CancellationToken) -> Vec<Block> {
+    async fn run_calls(
+        &self,
+        calls: Vec<Call>,
+        cancel: &CancellationToken,
+    ) -> (Vec<Block>, Vec<ToolStatus>) {
         let reads = |call: &Call| {
             let tool = self.tools.get(&call.name);
             tool.is_some_and(|tool| tool.is_read_only())
@@ -273,10 +292,10 @@ impl Worker {
             let running = group.iter().map(|call| self.run_call(call, cancel));
             results.extend(join_all(running).await);
         }
-        results
+        results.into_iter().unzip()
     }
 
-    async fn run_call(&self, call: &Call, cancel: &CancellationToken) -> Block {
+    async fn run_call(&self, call: &Call, cancel: &CancellationToken) -> (Block, ToolStatus) {
         let mut item = ToolItem {
             id: new_id(),
             tool: call.name.clone(),
@@ -288,7 +307,7 @@ impl Worker {
         self.shared.hub.emit(Event::ItemCompleted {
             item: item.at(status, output.text.clone()),
         });
-        Block::ToolResult {
+        let result = Block::ToolResult {
             tool_use_id: call.id.clone(),
             // Some providers reject an empty result.
             text: match output.text.is_empty() {
@@ -297,7 +316,8 @@ impl Worker {
             },
             image: output.image,
             is_error: output.is_error,
-        }
+        };
+        (result, status)
     }
 
     async fn allow_and_run(
@@ -380,7 +400,9 @@ impl Worker {
         if self.config.approvals == Approvals::Decline {
             return Some(Decision::Deny {
                 reason: Some(format!(
-                    "{reason}, and nobody can approve it, because Poney runs without a user."
+                    "{reason}, and nobody can approve it, because Poney runs without a user. \
+                     Do not try to reach the same result another way. If you cannot finish without \
+                     it, stop and say what has to be allowed."
                 )),
             });
         }

@@ -33,6 +33,7 @@ struct File {
     effort: Option<Effort>,
     shell: Option<PathBuf>,
     max_cost_usd: Option<f64>,
+    base_url: Option<String>,
     #[serde(default)]
     permissions: FileRules,
 }
@@ -55,6 +56,9 @@ pub struct Settings {
     pub shell: Option<PathBuf>,
     /// The most a session may cost before it stops.
     pub max_cost_usd: Option<f64>,
+    /// Another server with the Anthropic API, such as llama-server. It is only read from the user's
+    /// own file, because the server gets to see everything.
+    pub base_url: Option<String>,
     pub rules: Rules,
     /// Things the user should know, such as project settings that were ignored.
     pub warnings: Vec<String>,
@@ -65,6 +69,7 @@ impl Settings {
     pub fn load(home: &Path, root: &Path) -> Result<Self, SettingsError> {
         let mut settings = Settings::default();
         if let Some(file) = read(&home.join("config.toml"))? {
+            settings.base_url.clone_from(&file.1.base_url);
             settings.add(file, true)?;
         }
         let folder = root.join(".poney");
@@ -75,6 +80,13 @@ impl Settings {
         let trusted = is_trusted(home, root)?;
         for name in ["config.toml", "config.local.toml"] {
             if let Some(file) = read(&folder.join(name))? {
+                if file.1.base_url.is_some() {
+                    settings.warnings.push(format!(
+                        "Ignored base_url in {}. It only works in {}.",
+                        file.0.display(),
+                        home.join("config.toml").display()
+                    ));
+                }
                 settings.add(file, trusted)?;
             }
         }
@@ -194,7 +206,7 @@ mod tests {
         write(
             &root.join(".poney"),
             "config.toml",
-            "model = 'b'\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
+            "model = 'b'\nbase_url = 'http://x'\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
         );
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!(settings.model.as_deref(), Some("a"));
@@ -202,14 +214,14 @@ mod tests {
             (settings.rules.allow.len(), settings.rules.deny.len()),
             (1, 1)
         );
-        assert_eq!(settings.warnings.len(), 1);
+        assert_eq!(settings.warnings.len(), 2);
 
         set_trusted(&home, &root, true).unwrap();
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!(settings.model.as_deref(), Some("b"));
         assert_eq!(settings.effort, Some(Effort::High));
         assert_eq!(settings.rules.allow.len(), 2);
-        assert!(settings.warnings.is_empty());
+        assert_eq!(settings.base_url, None);
 
         set_trusted(&home, &root, false).unwrap();
         assert!(!is_trusted(&home, &root).unwrap());
