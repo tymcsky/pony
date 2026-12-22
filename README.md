@@ -86,6 +86,8 @@ the model decide.
 - An agent never may do more than the main one. If it needs your approval, the question names it.
 - `/agents` lists them, `/agents stop <name>` ends the work of one, and `/agents tell <name> <message>`
   tells it something. If you write a message while Pony waits for its agents, it answers you first.
+- `/coordinate <goal>` lets Pony split a larger goal into parts, give each one to an agent, and check
+  the results.
 - What agents use counts towards `max_cost_usd`.
 
 A copy has the project's files as they are now, but not what `.gitignore` names, so a first build
