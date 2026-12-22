@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use pony_tools::paths;
 use tokio::process::Command;
 
 use crate::{Checkpoints, checkpoints::run};
@@ -58,9 +59,11 @@ fn all(home: &Path) -> PathBuf {
 }
 
 impl Worktree {
-    /// Opens the copy of the agent with this identifier, or makes it. `home` and `root` must have
-    /// their links resolved.
+    /// Opens the copy of the agent with this identifier, or makes it. `root` must have its links
+    /// resolved.
     pub async fn open(home: &Path, root: &Path, id: &str) -> Result<Self, String> {
+        // Otherwise the permission check would not find the agent's files in its copy.
+        let home = &paths::canonical(home).map_err(text)?;
         let project = Checkpoints::new(home, root);
         let project = project.ok_or("this folder is not one project")?.whole();
         let id: String = id.chars().filter(|c| *c != '-').collect();
@@ -249,8 +252,6 @@ fn git(folder: &Path, no_hooks: &Path) -> Command {
 #[cfg(test)]
 mod tests {
     use std::process;
-
-    use pony_tools::paths;
 
     use super::*;
 
