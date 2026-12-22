@@ -82,8 +82,10 @@ When a conversation nearly fills what the model can take, Poney replaces it with
 model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
 files of an older turn, but not its messages.
 
-Poney knows how much the Claude models take, and asks `llama-server` for its `-c` value. For another
-server, set it yourself, or Poney only makes a summary once the server refuses a request:
+How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
+Poney knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model
+whose size it cannot find out, set it yourself, or Poney only makes a summary once the server
+refuses a request:
 
 ```toml
 context_tokens = 32768

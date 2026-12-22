@@ -32,6 +32,10 @@ impl Provider for Script {
         "script"
     }
 
+    async fn context_size(&self, model: &str) -> Option<u64> {
+        model.strip_prefix("size-")?.parse().ok()
+    }
+
     async fn send(
         &self,
         request: ModelRequest<'_>,
@@ -653,4 +657,32 @@ async fn a_conversation_that_is_already_too_long_is_rescued() {
     assert!(results(&requests[1][2])[0].1.len() > 10_000);
     assert!(results(&requests[2][2])[0].1.len() < 2_000);
     assert_eq!(requests[3].len(), 1);
+}
+
+#[tokio::test]
+async fn the_model_decides_when_a_conversation_is_full() {
+    let f = Fixture::new(vec![
+        Step::Say("One."),
+        Step::Say("Two."),
+        Step::Say("Three."),
+        Step::Say("They counted."),
+        Step::Say("Four."),
+    ]);
+    // Each reply claims to have used a million tokens, and the setting would leave plenty of room.
+    let mut client = f.start();
+    let models = [None, Some("size-2000000"), None, Some("size-1100000")];
+    for (turn, model) in models.into_iter().enumerate() {
+        if let Some(model) = model {
+            client.thread.send(Command::Configure {
+                model: Some(model.into()),
+                effort: None,
+            });
+        }
+        client.say("count");
+        let (status, events) = client.turn().await;
+        assert_eq!(status, TurnStatus::Completed);
+        let compacted = |e: &Event| matches!(e, Event::Compacted { .. });
+        assert_eq!(events.iter().any(compacted), turn == 3, "turn {turn}");
+    }
+    assert_eq!(client.thread.context_limit(), Some(1_100_000));
 }

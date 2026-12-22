@@ -56,7 +56,7 @@ pub struct ThreadConfig {
     /// `None` if the files are not saved before each turn.
     pub checkpoints: Option<Checkpoints>,
     pub approvals: Approvals,
-    /// How long a conversation can be. `None` asks the provider.
+    /// How long a conversation can be if the provider does not know the size of the model.
     pub context_tokens: Option<u64>,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
@@ -233,6 +233,7 @@ impl Thread {
             told: Mutex::new(Some(told)),
             notes: Vec::new(),
             used,
+            sized_for: String::new(),
             last_input: String::new(),
             shared: shared.clone(),
         };
@@ -292,6 +293,9 @@ impl Thread {
                 let (model, effort) = {
                     let mut current = shared.model.lock().unwrap();
                     if let Some(model) = model {
+                        if current.0 != model {
+                            *shared.limit.lock().unwrap() = None;
+                        }
                         current.0 = model;
                     }
                     if let Some(effort) = effort {

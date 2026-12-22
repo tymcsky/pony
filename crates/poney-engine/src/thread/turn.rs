@@ -51,6 +51,8 @@ pub struct Worker {
     pub notes: Vec<String>,
     /// How many tokens the conversation had after the last reply. 0 if that is not known.
     pub used: u64,
+    /// The model whose limit is known.
+    pub sized_for: String,
     /// What the user wrote last.
     pub last_input: String,
 }
@@ -172,14 +174,13 @@ impl Worker {
         Ok(())
     }
 
-    /// Finds out how long the conversation can be.
+    /// Finds out how long a conversation with the current model can be.
     pub async fn find_limit(&mut self) {
         let model = self.shared.model.lock().unwrap().0.clone();
-        let limit = match self.config.context_tokens {
-            Some(limit) => Some(limit),
-            None => self.config.provider.context_size(&model).await,
-        };
-        *self.shared.limit.lock().unwrap() = limit;
+        let known = self.config.provider.context_size(&model).await;
+        // The setting is only for models of unknown size, so it does not follow a change of model.
+        *self.shared.limit.lock().unwrap() = known.or(self.config.context_tokens);
+        self.sized_for = model;
     }
 
     /// Whether the next request, with these new results, could be too long.
@@ -308,12 +309,18 @@ impl Worker {
         let mut rescued = false;
         let mut results = Vec::new();
         loop {
+            if self.shared.model.lock().unwrap().0 != self.sized_for {
+                self.find_limit().await;
+            }
             if self.is_nearly_full(&results) {
                 // What the user writes now stays word for word, so it comes after the summary.
                 if !results.is_empty() {
                     self.push(Message::user(std::mem::take(&mut results)))?;
                 }
-                match self.compact(cancel, false).await {
+                // After a change to a smaller model, not even the summary would have room.
+                let limit = *self.shared.limit.lock().unwrap();
+                let shorten = limit.is_some_and(|limit| self.used > limit);
+                match self.compact(cancel, shorten).await {
                     Ok(TurnStatus::Interrupted) => return Ok(TurnStatus::Interrupted),
                     Ok(_) => {}
                     // There may still be enough room without it.
