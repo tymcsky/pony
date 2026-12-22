@@ -17,7 +17,7 @@ use poney_protocol::{
 };
 use poney_providers::Provider;
 use poney_store::{Session, SessionMeta, Store, StoreError};
-use poney_tools::{Tool, ToolContext};
+use poney_tools::{Background, Tool, ToolContext};
 use tokio::{
     sync::{Notify, mpsc::UnboundedReceiver, oneshot},
     task::JoinHandle,
@@ -56,6 +56,8 @@ pub struct ThreadConfig {
     /// `None` if the files are not saved before each turn.
     pub checkpoints: Option<Checkpoints>,
     pub approvals: Approvals,
+    /// How long a conversation can be. `None` asks the provider.
+    pub context_tokens: Option<u64>,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
     /// The most the whole session may cost.
@@ -93,6 +95,7 @@ struct Input {
 enum Job {
     Undo { conversation: bool },
     Redo,
+    Compact,
 }
 
 /// What the client side and the working task share.
@@ -107,12 +110,15 @@ struct Shared {
     turn: Mutex<Option<CancellationToken>>,
     model: Mutex<(String, Effort)>,
     totals: Mutex<Totals>,
+    /// How many tokens the model can take, once that is known.
+    limit: Mutex<Option<u64>>,
 }
 
 /// A handle to a thread. Dropping it stops the work.
 pub struct Thread {
     id: String,
     shared: Arc<Shared>,
+    background: Arc<Background>,
     closing: CancellationToken,
     task: Option<JoinHandle<()>>,
 }
@@ -170,12 +176,21 @@ impl Thread {
         let mut totals = Totals::default();
         let mut history = History::default();
         let mut told = Mode::default();
+        let mut used = 0;
         hub.for_each(|event| match event {
             Event::UsageUpdated {
                 usage, cost_usd, ..
-            } => totals.add(*usage, *cost_usd),
+            } => {
+                totals.add(*usage, *cost_usd);
+                used = usage.context() + usage.output;
+            }
             Event::ModeChanged { mode } => told = *mode,
-            event => history.follow(event),
+            event => {
+                if matches!(event, Event::Compacted { .. }) {
+                    used = 0;
+                }
+                history.follow(event);
+            }
         });
         let shared = Arc::new(Shared {
             hub,
@@ -187,12 +202,20 @@ impl Thread {
             turn: Mutex::default(),
             model: Mutex::new((meta.model.clone(), meta.effort)),
             totals: Mutex::new(totals),
+            limit: Mutex::default(),
         });
         shared.hub.emit(Event::ThreadStarted {
             cwd: config.context.root.display().to_string(),
             model: meta.model.clone(),
             effort: meta.effort,
             resumed,
+        });
+        let background = config.context.background.clone();
+        let weak = Arc::downgrade(&shared);
+        background.on_end(move |message| {
+            if let Some(shared) = weak.upgrade() {
+                shared.hub.notice(NoticeLevel::Info, message);
+            }
         });
         let mode = shared.gate.mode();
         if mode != told {
@@ -209,12 +232,15 @@ impl Thread {
             history,
             told: Mutex::new(Some(told)),
             notes: Vec::new(),
+            used,
+            last_input: String::new(),
             shared: shared.clone(),
         };
         let task = tokio::spawn(work(worker, closing.clone()));
         Thread {
             id: meta.id,
             shared,
+            background,
             closing,
             task: Some(task),
         }
@@ -284,6 +310,7 @@ impl Thread {
             }
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
             Command::Redo => self.between_turns(Job::Redo),
+            Command::Compact => self.between_turns(Job::Compact),
         }
     }
 
@@ -299,6 +326,16 @@ impl Thread {
         shared.wake.notify_one();
     }
 
+    /// How many tokens the model can take. `None` until that is known.
+    pub fn context_limit(&self) -> Option<u64> {
+        *self.shared.limit.lock().unwrap()
+    }
+
+    /// The commands that run in the background.
+    pub fn background(&self) -> &Background {
+        &self.background
+    }
+
     /// What is allowed without asking.
     pub fn mode(&self) -> Mode {
         self.shared.gate.mode()
@@ -307,6 +344,7 @@ impl Thread {
     /// Stops the running turn and waits until everything is saved.
     pub async fn close(mut self) {
         self.closing.cancel();
+        self.background.stop_all();
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -316,6 +354,7 @@ impl Thread {
 impl Drop for Thread {
     fn drop(&mut self) {
         self.closing.cancel();
+        self.background.stop_all();
     }
 }
 
@@ -333,6 +372,8 @@ fn offered_tools(tools: &[Arc<dyn Tool>], specs: &[ToolSpec]) -> HashMap<String,
 #[derive(Default)]
 struct History {
     checkpoints: Vec<Checkpoint>,
+    /// How many of them are from before the last summary. The conversation cannot go back there.
+    summarized: usize,
     /// The files as they were before the last undo.
     undone: Option<String>,
 }
@@ -344,9 +385,11 @@ impl History {
                 self.checkpoints.push(checkpoint.clone());
                 self.undone = None;
             }
+            Event::Compacted { .. } => self.summarized = self.checkpoints.len(),
             Event::FilesRestored { redo: true, .. } => self.undone = None,
             Event::FilesRestored { before, .. } => {
                 self.checkpoints.pop();
+                self.summarized = self.summarized.min(self.checkpoints.len());
                 self.undone = (!before.is_empty()).then(|| before.clone());
             }
             _ => {}
@@ -360,7 +403,16 @@ async fn work(mut worker: Worker, closing: CancellationToken) {
         while shared.inputs.lock().unwrap().is_empty() {
             let job = shared.jobs.lock().unwrap().pop_front();
             if let Some(job) = job {
-                if let Err(message) = worker.job(job).await {
+                if let Job::Compact = job {
+                    if worker.messages.is_empty() {
+                        shared
+                            .hub
+                            .notice(NoticeLevel::Info, "There is nothing to summarize.");
+                    } else {
+                        // This takes as long as a turn, so it looks like one and can be stopped.
+                        turn(&mut worker, &closing, true).await;
+                    }
+                } else if let Err(message) = worker.job(job).await {
                     shared.hub.notice(NoticeLevel::Error, message);
                 }
                 continue;
@@ -373,15 +425,30 @@ async fn work(mut worker: Worker, closing: CancellationToken) {
         if closing.is_cancelled() {
             return;
         }
+        turn(&mut worker, &closing, false).await;
+    }
+}
+
+/// Works on what the user wrote, or summarizes the conversation.
+async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
+    let shared = worker.shared.clone();
+    {
         let cancel = closing.child_token();
         *shared.turn.lock().unwrap() = Some(cancel.clone());
         let turn_id = new_id();
         shared.hub.emit(Event::TurnStarted {
             turn_id: turn_id.clone(),
         });
-        worker.checkpoint().await;
+        worker.find_limit().await;
+        if !compact {
+            worker.checkpoint().await;
+        }
         let before = worker.start_turn();
-        let status = match worker.run(&cancel).await {
+        let result = match compact {
+            true => worker.compact(&cancel, false).await,
+            false => worker.run(&cancel).await,
+        };
+        let status = match result {
             Ok(status) => status,
             Err(message) => {
                 shared.hub.notice(NoticeLevel::Error, message.clone());

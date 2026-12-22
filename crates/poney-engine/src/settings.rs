@@ -34,6 +34,7 @@ struct File {
     shell: Option<PathBuf>,
     max_cost_usd: Option<f64>,
     base_url: Option<String>,
+    context_tokens: Option<u64>,
     checkpoints: Option<bool>,
     #[serde(default)]
     sandbox: FileSandbox,
@@ -95,6 +96,8 @@ pub struct Settings {
     /// Another server with the Anthropic API, such as llama-server. It is only read from the user's
     /// own file, because the server gets to see everything.
     pub base_url: Option<String>,
+    /// How long a conversation can be, for a model that Poney does not know.
+    pub context_tokens: Option<u64>,
     /// Whether the project's files are saved before each turn.
     pub checkpoints: bool,
     pub sandbox: SandboxSettings,
@@ -111,6 +114,7 @@ impl Default for Settings {
             shell: None,
             max_cost_usd: None,
             base_url: None,
+            context_tokens: None,
             checkpoints: true,
             sandbox: SandboxSettings::default(),
             rules: Rules::default(),
@@ -165,6 +169,7 @@ impl Settings {
             self.effort = file.effort.or(self.effort);
             self.shell = file.shell.or(self.shell.take());
             self.max_cost_usd = file.max_cost_usd.or(self.max_cost_usd);
+            self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
             let sandbox = &mut self.sandbox;
             sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
@@ -177,7 +182,7 @@ impl Settings {
         if !allow.is_empty() {
             ignored.push("allow rules");
         }
-        if file.model.is_some() || file.effort.is_some() {
+        if file.model.is_some() || file.effort.is_some() || file.context_tokens.is_some() {
             ignored.push("model settings");
         }
         if file.shell.is_some() {

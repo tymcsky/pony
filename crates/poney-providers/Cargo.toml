@@ -13,6 +13,7 @@ workspace = true
 anthropic.workspace = true
 async-trait.workspace = true
 poney-protocol.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

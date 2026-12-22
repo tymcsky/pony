@@ -1,5 +1,7 @@
 //! The Anthropic Messages API, through the official SDK.
 
+use std::time::Duration;
+
 use anthropic::{
     ApiErrorKind, CallError, Client, StreamError, Unvalidated,
     error::{ParseJsonError, RequestError},
@@ -68,6 +70,7 @@ impl Provider for Anthropic {
             let event = read_event(&event).map_err(|error| ProviderError {
                 kind: ErrorKind::Other,
                 message: error.to_string(),
+                too_long: false,
                 retryable: false,
             })?;
             message.push(&event);
@@ -79,9 +82,27 @@ impl Provider for Anthropic {
         let message = message.finish().map_err(|error| ProviderError {
             kind: ErrorKind::Connection,
             message: error.to_string(),
+            too_long: false,
             retryable: true,
         })?;
         Ok(reply(&message))
+    }
+
+    async fn context_size(&self, model: &str) -> Option<u64> {
+        if let Some(info) = model_info(model) {
+            return Some(info.context);
+        }
+        if self.is_first_party() {
+            return None;
+        }
+        // llama-server says how much context it was started with.
+        let url = format!("{}/props", self.client.base_url().trim_end_matches('/'));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build();
+        let answer = client.ok()?.get(url).send().await.ok()?;
+        let body = answer.error_for_status().ok()?.bytes().await.ok()?;
+        server_context(&serde_json::from_slice(&body).ok()?)
     }
 }
 
@@ -303,9 +324,11 @@ fn call_error(error: CallError) -> ProviderError {
         CallError::Timeout(_) | CallError::Connection(_) => ErrorKind::Connection,
         _ => ErrorKind::Other,
     };
+    let message = error.to_string();
     ProviderError {
         kind,
-        message: error.to_string(),
+        too_long: is_too_long(&message),
+        message,
         // The SDK has already retried what can be retried.
         retryable: false,
     }
@@ -318,11 +341,28 @@ fn stream_error(error: StreamError) -> ProviderError {
         StreamError::Timeout(_) | StreamError::Connection(_) => (ErrorKind::Connection, true),
         _ => (ErrorKind::Other, false),
     };
+    let message = error.to_string();
     ProviderError {
         kind,
-        message: error.to_string(),
+        too_long: is_too_long(&message),
+        message,
         retryable,
     }
+}
+
+/// There is no code for this error. Anthropic says "prompt is too long", and llama-server "exceeds
+/// the available context size".
+fn is_too_long(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("prompt is too long")
+        || (message.contains("exceed") && message.contains("context"))
+}
+
+/// The answer of llama-server to `/props`, as far as it matters here.
+fn server_context(props: &Value) -> Option<u64> {
+    props["default_generation_settings"]["n_ctx"]
+        .as_u64()
+        .filter(|size| *size > 0)
 }
 
 fn kind(kind: ApiErrorKind) -> ErrorKind {

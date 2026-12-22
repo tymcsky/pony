@@ -143,6 +143,7 @@ impl Session {
             context: ToolContext::new(root.clone(), shell, hidden)
                 .with_sandbox(self.sandbox.clone()),
             approvals,
+            context_tokens: self.settings.context_tokens,
             max_requests: self.options.max_turns,
             max_cost_usd: self.settings.max_cost_usd,
         }
