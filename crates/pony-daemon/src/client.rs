@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
@@ -94,13 +94,28 @@ impl Client {
             if !is_old {
                 return Ok((client, welcome, incoming));
             }
+            let ended = Self::wait_for_end(home);
             let _ = client.shutdown().await;
-            Self::wait_for_end(home).await;
+            ended.await;
         }
-        start(home, program).map_err(ConnectError::Start)?;
         let deadline = Instant::now() + START_TIME;
+        // Only one client starts it. With two, the slower process could take over after a stop.
+        let starting = starting(home).map_err(ConnectError::Start)?;
+        let mut started = false;
         loop {
-            match Self::connect_running(home, name).await {
+            let connection = Self::connect_running(home, name).await;
+            if matches!(connection, Err(ConnectError::NotRunning))
+                && !started
+                && starting.try_lock().is_ok()
+            {
+                // The client that had the lock before may have been successful just now.
+                started = true;
+                if socket::connect(home).await.is_err() {
+                    start(home, program).map_err(ConnectError::Start)?;
+                }
+                continue;
+            }
+            match connection {
                 Err(ConnectError::NotRunning) if Instant::now() < deadline => {
                     tokio::time::sleep(POLL).await;
                 }
@@ -131,23 +146,28 @@ impl Client {
         let Ok((client, _incoming)) = Self::connect_silently(home).await else {
             return Ok(false);
         };
+        let ended = Self::wait_for_end(home);
         client.shutdown().await?;
-        match Self::wait_for_end(home).await {
+        match ended.await {
             true => Ok(true),
             false => Err("The background process still saves its work.".into()),
         }
     }
 
-    async fn wait_for_end(home: &Path) -> bool {
-        let deadline = Instant::now() + START_TIME;
+    /// Waits until the process that runs now has ended. Another one can have taken its place.
+    fn wait_for_end(home: &Path) -> impl Future<Output = bool> + use<> {
         let address = folder(home).join("address");
-        while address.exists() {
-            if Instant::now() >= deadline {
-                return false;
+        let old = fs::read_to_string(&address).ok();
+        async move {
+            let deadline = Instant::now() + START_TIME;
+            while old.is_some() && fs::read_to_string(&address).ok() == old {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(POLL).await;
             }
-            tokio::time::sleep(POLL).await;
+            true
         }
-        true
     }
 
     async fn connect_silently(
@@ -290,6 +310,14 @@ fn receive(message: Value, pending: &Pending, events: &UnboundedSender<Incoming>
     if let Ok(notification) = serde_json::from_value(message) {
         let _ = events.send(Incoming::Notification(Box::new(notification)));
     }
+}
+
+/// The file that a client locks while it starts the process.
+fn starting(home: &Path) -> io::Result<File> {
+    fs::create_dir_all(folder(home))?;
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    options.open(folder(home).join("starting"))
 }
 
 fn start(home: &Path, program: &Program) -> io::Result<()> {
