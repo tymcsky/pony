@@ -6,6 +6,7 @@
 //! inside it, and in plan mode nothing may change.
 
 use std::{
+    borrow::Cow,
     fs,
     path::{Path, PathBuf},
     str::FromStr,
@@ -595,7 +596,8 @@ impl Gate {
     fn needs_a_look(&self, script: &str, programs: &[Vec<String>]) -> bool {
         let uses_git = programs.iter().any(|words| {
             let name = words[0].to_lowercase();
-            matches!(&*name, "git" | "git.exe") && command::read_only_args(words).is_none()
+            matches!(&*name, "git" | "git.exe")
+                && command::read_only_args(&self.without_root(words)).is_none()
         });
         let ends = |c: char| c.is_whitespace() || "'\"`,;:=|&<>(){}".contains(c);
         uses_git
@@ -682,8 +684,23 @@ impl Gate {
         true
     }
 
+    /// `git -C` with the project folder is the same as Git without it.
+    fn without_root<'a>(&self, words: &'a [String]) -> Cow<'a, [String]> {
+        match words {
+            [git, option, path, rest @ ..]
+                if git == "git"
+                    && option == "-C"
+                    && paths::resolve(&self.root, path).is_ok_and(|path| path == self.root) =>
+            {
+                [&words[..1], rest].concat().into()
+            }
+            _ => words.into(),
+        }
+    }
+
     /// Whether a command only prints things that the agent may read anyway.
     fn only_reads(&self, words: &[String]) -> bool {
+        let words = &*self.without_root(words);
         let Some(args) = command::read_only_args(words) else {
             return false;
         };
@@ -874,6 +891,7 @@ mod tests {
         fs::write(root.join("src/deep/a.rs"), "").unwrap();
         fs::write(root.join("src/deep/.env"), "").unwrap();
         let go = format!("cd '{}'; ls src", root.display());
+        let git = format!("git -C '{0}' status; git -C '{0}' ls-files", root.display());
         for script in [
             r"Get-ChildItem -Recurse -File src | Where-Object { $_.FullName -notmatch '\\target\\' } | Select-Object -ExpandProperty FullName",
             "Get-ChildItem src -Recurse -Filter *.rs | Get-Content",
@@ -881,6 +899,7 @@ mod tests {
             "ls src | gc",
             "git status 2>&1 | Select-Object -First 30; git log --oneline 2>&1 | Select-Object -First 10",
             &go,
+            &git,
         ] {
             assert_eq!(f.check("shell", script), "allow", "{script}");
             f.gate.set_mode(Mode::Plan);
@@ -893,6 +912,8 @@ mod tests {
             "Get-ChildItem .. -Recurse",
             "cd src; ls .",
             "ls | gc .env",
+            "git -C .. status",
+            "git -C . push",
             "ls src | Remove-Item",
         ] {
             assert_eq!(f.check("shell", script), "ask", "{script}");
