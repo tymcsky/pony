@@ -402,6 +402,11 @@ impl Thread {
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
             Command::Redo => self.between_turns(Job::Redo),
             Command::Compact => self.between_turns(Job::Compact),
+            Command::StopBackground { id } => {
+                if let Err(message) = self.background.stop(id) {
+                    shared.hub.notice(NoticeLevel::Error, message);
+                }
+            }
             Command::MessageAgent { name, text } => {
                 self.with_agents(|agents| agents.message(&name, &text));
             }
@@ -417,6 +422,11 @@ impl Thread {
         if let Err(message) = result {
             self.shared.hub.notice(NoticeLevel::Error, message);
         }
+    }
+
+    /// Marks the session as one that lists can leave out, or takes the mark away.
+    pub fn archive(&self, archived: bool) {
+        self.shared.hub.emit(Event::ThreadArchived { archived });
     }
 
     /// Whether there are messages that the model has not received.

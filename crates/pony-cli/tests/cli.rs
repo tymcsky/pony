@@ -8,10 +8,20 @@ use std::{
     process::{Command, Output, Stdio},
     sync::{Arc, Mutex},
     thread,
+    time::Duration,
 };
 
+use pony_daemon::{Client, Incoming, Program};
+use pony_protocol::{
+    Command as SessionCommand, Decision, Event,
+    daemon::{Notification, Request, SessionInfo, SessionState},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::{
+    sync::mpsc::UnboundedReceiver,
+    time::{sleep, timeout},
+};
 
 /// Answers each request with the next reply and keeps what was asked.
 struct Server {
@@ -148,22 +158,30 @@ impl Project {
         self.dir.path().join("work").join(name)
     }
 
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
     fn pony(&self, server: &Server, args: &[&str], input: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pony"))
+        let mut child = self.command(server, args).spawn().unwrap();
+        // The program may leave without reading its input.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        child.wait_with_output().unwrap()
+    }
+
+    fn command(&self, server: &Server, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pony"));
+        command
             .args(args)
             .current_dir(self.path(""))
-            .env("PONY_HOME", self.dir.path().join("home"))
+            .env("PONY_HOME", self.home())
             .env("ANTHROPIC_API_KEY", "test-key")
             .env("ANTHROPIC_BASE_URL", &server.url)
             .env("NO_PROXY", "127.0.0.1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // The program may leave without reading its input.
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
-        child.wait_with_output().unwrap()
+            .stderr(Stdio::piped());
+        command
     }
 }
 
@@ -430,4 +448,152 @@ fn mistakes_are_explained() {
     assert!(run(&["-p", "x", "--allow", "nonsense"]).contains("invalid rule"));
     assert!(run(&["-p", "x", "--resume", "missing"]).contains("missing"));
     assert!(run(&[]).contains("needs a terminal"));
+}
+
+/// Waits until a notification has what `find` looks for.
+async fn wait<T>(
+    incoming: &mut UnboundedReceiver<Incoming>,
+    mut find: impl FnMut(Notification) -> Option<T>,
+) -> T {
+    let search = async {
+        loop {
+            match incoming.recv().await {
+                Some(Incoming::Notification(notification)) => {
+                    if let Some(found) = find(*notification) {
+                        return found;
+                    }
+                }
+                _ => panic!("the connection was lost"),
+            }
+        }
+    };
+    let found = timeout(Duration::from_secs(60), search).await;
+    found.expect("it did not happen")
+}
+
+#[tokio::test]
+async fn the_background_process_holds_sessions_for_all_clients() {
+    let edit = json!({"path": "bug.txt", "old_text": "= 3", "new_text": "= 2"});
+    let server = Server::start(vec![
+        call("read_file", json!({"path": "bug.txt"})),
+        call("edit_file", edit),
+        say("Fixed."),
+    ]);
+    let project = Project::new();
+    let mut process = project
+        .command(&server, &["daemon", "run"])
+        .spawn()
+        .unwrap();
+    let home = project.home();
+    let connect = async || {
+        for _ in 0..600 {
+            if let Ok((client, _, incoming)) = Client::connect_running(&home, "test").await {
+                return (client, incoming);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the background process does not start");
+    };
+    let (client, _incoming) = connect().await;
+    let info = client.project(project.path("")).await.unwrap();
+    assert_eq!(info.model.as_deref(), Some("claude-opus-5-6"));
+    let session = client.start(info.cwd, None, None, None).await.unwrap();
+    assert!(session.loaded && session.state == SessionState::Idle);
+    let id = session.session_id;
+    let text = "Fix it".into();
+    let images = Vec::new();
+    client.send(&id, SessionCommand::SendMessage { text, images });
+
+    // Another client sees that the session needs the user, and answers for them.
+    let (other, mut incoming) = connect().await;
+    let mut session = loop {
+        let sessions = other.list(None).await.unwrap();
+        match sessions
+            .into_iter()
+            .find(|session| session.state == SessionState::NeedsYou)
+        {
+            Some(session) => break session,
+            None => sleep(Duration::from_millis(20)).await,
+        }
+    };
+    assert_eq!(
+        (session.preview.as_str(), &session.session_id),
+        ("Fix it", &id)
+    );
+    let missed = other.subscribe(&id, 0).await.unwrap().events;
+    let approval = missed.iter().find_map(|envelope| match &envelope.event {
+        Event::ApprovalRequested { approval } => Some(approval.id.clone()),
+        _ => None,
+    });
+    let answer = SessionCommand::ResolveApproval {
+        approval_id: approval.unwrap(),
+        decision: Decision::Allow,
+    };
+    other.send(&id, answer);
+    wait(&mut incoming, |notification| match notification {
+        Notification::Event(envelope) => {
+            matches!(envelope.event, Event::TurnCompleted { .. }).then_some(())
+        }
+        Notification::SessionChanged(info) => {
+            session = info;
+            None
+        }
+    })
+    .await;
+    let fixed = fs::read_to_string(project.path("bug.txt")).unwrap();
+    assert_eq!(fixed, "1 + 1 = 2\n");
+    drop(client);
+
+    // It can be put away and opened again.
+    other.close(&id).await.unwrap();
+    let archived = true;
+    let session_id = id.clone();
+    let archive = Request::Archive {
+        session_id,
+        archived,
+    };
+    other.call::<()>(&archive).await.unwrap();
+    let session = other.list(None).await.unwrap().remove(0);
+    assert!(!session.loaded && session.archived && session.state == SessionState::Idle);
+    assert_eq!(session.usage.input, 3000);
+    let opened = other.open(&id).await.unwrap();
+    assert!(opened.loaded && opened.archived);
+    assert_eq!(
+        (opened.usage, opened.cost_usd),
+        (session.usage, session.cost_usd)
+    );
+    let name = Some("copy".to_owned());
+    let branch = Request::Branch {
+        session_id: id,
+        name,
+    };
+    let copy: SessionInfo = other.call(&branch).await.unwrap();
+    assert_eq!(copy.name.as_deref(), Some("copy"));
+    assert_eq!(other.list(None).await.unwrap().len(), 2);
+
+    let status = stdout(&project.pony(&server, &["daemon", "status"], ""));
+    assert!(
+        status.contains("idle") && status.contains("copy"),
+        "{status}"
+    );
+    stdout(&project.pony(&server, &["daemon", "stop"], ""));
+    assert!(process.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn the_background_process_starts_when_a_client_needs_it() {
+    let project = Project::new();
+    let home = project.home();
+    fs::create_dir(&home).unwrap();
+    let program = Program::new(env!("CARGO_BIN_EXE_pony"));
+    let (first, second) = tokio::join!(
+        Client::connect(&home, &program, "first"),
+        Client::connect(&home, &program, "second"),
+    );
+    let ((first, one, mut incoming), (_second, two, _)) = (first.unwrap(), second.unwrap());
+    assert_eq!(one.pid, two.pid);
+    assert!(first.list(None).await.unwrap().is_empty());
+    assert!(Client::stop(&home).await.unwrap());
+    let end = timeout(Duration::from_secs(60), incoming.recv()).await;
+    assert!(matches!(end.unwrap(), Some(Incoming::Disconnected)));
 }

@@ -344,6 +344,7 @@ impl App {
             | Event::ModeChanged { .. }
             | Event::CheckpointSaved { .. }
             | Event::ThreadRenamed { .. }
+            | Event::ThreadArchived { .. }
             | Event::ThreadConfigured { .. } => {}
         }
     }
