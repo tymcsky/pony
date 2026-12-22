@@ -518,3 +518,56 @@ async fn the_user_can_open_the_conversation_of_an_agent() {
     client.thread.send_to_agent(&id, message("again")).unwrap();
     while !said(&[later.recv().await.unwrap()], "third") {}
 }
+
+#[tokio::test]
+async fn an_agent_can_use_a_model_on_another_server() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![agent("one", "TASK-1", "explore")]),
+            Step::Say("Done."),
+        ],
+        vec![],
+        Some(1),
+    );
+    let cloud = Arc::new(Script {
+        steps: Mutex::new(vec![Step::Call(vec![read("a.txt")]), Step::Say("found")].into()),
+        ..Script::default()
+    });
+    let own = ModelSettings {
+        model: Some("true-size-900000".into()),
+        ..ModelSettings::default()
+    };
+    let server = Server {
+        provider: cloud.clone(),
+        lane: Arc::default(),
+    };
+    let settings = AgentSettings {
+        model: Some("cloud".into()),
+        ..AgentSettings::default()
+    };
+    let config = |server| ThreadConfig {
+        agents: Some(Arc::new(Agents::new(&settings, Roles::default()))),
+        models: [("cloud".into(), own.clone())].into(),
+        other_servers: [("cloud".into(), server)].into(),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config(Ok(server))).unwrap());
+    client.say("go");
+    client.turn().await;
+    assert_eq!(results(&f.requests()[1][2])[0].1, "found");
+    assert_eq!(cloud.requests.lock().unwrap().len(), 2);
+    assert_eq!(client.thread.agents()[0].model.as_deref(), Some("cloud"));
+
+    // Nothing goes to another server than the one that was chosen.
+    let steps = [
+        Step::Call(vec![agent("two", "TASK-2", "explore")]),
+        Step::Say("Done."),
+    ];
+    f.script.steps.lock().unwrap().extend(steps);
+    let mut client = Client::new(Thread::start(config(Err("no key".into()))).unwrap());
+    client.say("go");
+    client.turn().await;
+    let requests = f.requests();
+    let answer = results(&requests[3][2])[0].1;
+    assert!(answer.contains("cloud cannot be used: no key"), "{answer}");
+}

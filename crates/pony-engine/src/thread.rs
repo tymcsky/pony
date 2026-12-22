@@ -16,7 +16,6 @@ use pony_protocol::{
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
-use pony_providers::Provider;
 use pony_store::{Session, SessionMeta, Store, StoreError};
 use pony_tools::{Background, Tool, ToolContext};
 use tokio::{
@@ -26,10 +25,11 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agents, Checkpoints, CostLimits, Gate, Lane, Memory, Skills,
+    Agents, Checkpoints, CostLimits, Gate, Memory, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
+    server::{OtherServers, Server},
     settings::ModelSettings,
     spending::Raised,
 };
@@ -59,9 +59,9 @@ pub struct Parent {
 }
 
 pub struct ThreadConfig {
-    pub provider: Arc<dyn Provider>,
-    /// Shared by everyone who uses the same server.
-    pub lane: Arc<Lane>,
+    pub server: Server,
+    /// For the models that are not on `server`.
+    pub other_servers: OtherServers,
     pub store: Store,
     /// Pony's own folder, for the user's instruction files.
     pub home: PathBuf,
@@ -96,6 +96,19 @@ impl ThreadConfig {
         if let Some(agents) = &self.agents {
             self.tools.extend(agents.tools());
         }
+    }
+
+    /// Where a model is, and what it is called there.
+    fn server<'a>(&'a self, model: &'a str) -> Result<(&'a Server, &'a str), String> {
+        let Some((name, own)) = ModelSettings::named(&self.models, model) else {
+            return Ok((&self.server, model));
+        };
+        let server = match self.other_servers.get(name) {
+            None => &self.server,
+            Some(Ok(server)) => server,
+            Some(Err(error)) => return Err(format!("The model {name} cannot be used: {error}.")),
+        };
+        Ok((server, own.model.as_deref().unwrap_or(model)))
     }
 
     /// What goes in front of the first message.

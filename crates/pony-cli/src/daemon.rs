@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use clap::Subcommand;
 use pony_daemon::{Client, Listener, Service, build_of, serve};
-use pony_engine::{Approvals, Lane, Settings, Skills, Thread, settings};
+use pony_engine::{Approvals, Settings, Skills, Thread, settings};
 use pony_protocol::{
     Effort, Event, EventEnvelope,
     daemon::{
@@ -26,7 +26,7 @@ use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
 
 use crate::{
     Options,
-    setup::{self, Folders, Session},
+    setup::{self, Folders, Lanes, Session},
 };
 
 /// How long the process stays when nobody uses it.
@@ -98,8 +98,7 @@ struct Daemon {
     /// Held while a session is loaded or unloaded, so that this happens only once.
     loading: tokio::sync::Mutex<()>,
     known: Mutex<KnownInfos>,
-    /// Sessions that use the same server wait for each other.
-    lanes: Mutex<HashMap<String, Arc<Lane>>>,
+    lanes: Lanes,
     changes: broadcast::Sender<SessionInfo>,
 }
 
@@ -157,7 +156,7 @@ impl Daemon {
             loaded: Mutex::default(),
             loading: tokio::sync::Mutex::default(),
             known: Mutex::default(),
-            lanes: Mutex::default(),
+            lanes: Lanes::default(),
             changes: broadcast::channel(256).0,
         })
     }
@@ -188,20 +187,13 @@ impl Daemon {
         Ok(infos)
     }
 
-    fn lane(&self, settings: &Settings) -> Arc<Lane> {
-        let server = settings.base_url.clone().unwrap_or_default();
-        let new = || Arc::new(Lane::new(settings.parallel_requests));
-        let mut lanes = self.lanes.lock().unwrap();
-        lanes.entry(server).or_insert_with(new).clone()
-    }
-
     async fn load(&self, cwd: PathBuf, options: Options) -> Result<SessionInfo, String> {
         let folders = Folders {
             home: self.home.clone(),
             root: setup::folder(&cwd).map_err(text)?,
         };
-        let mut session = Session::prepare(folders, options).await.map_err(text)?;
-        session.lane = self.lane(&session.settings);
+        let session = Session::prepare(folders, options, &self.lanes).await;
+        let session = session.map_err(text)?;
         let thread = session.start(Approvals::Ask).map_err(text)?;
         let id = thread.id().to_owned();
         let (history, events) = thread.subscribe(0);
@@ -300,6 +292,11 @@ impl Daemon {
             && !ids.contains(model)
         {
             ids.insert(0, model.clone());
+        }
+        for name in settings.models.into_keys() {
+            if !ids.contains(&name) {
+                ids.push(name);
+            }
         }
         let models = ids.into_iter().map(|id| ModelChoice {
             name: id.clone(),

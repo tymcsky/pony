@@ -11,7 +11,10 @@ use std::{
 use pony_tools::{clip, paths};
 use serde::Deserialize;
 
-use crate::skills::{read_text, split};
+use crate::{
+    Settings,
+    skills::{read_text, split},
+};
 
 /// Where the files are, below the user's folder and below the project.
 const FOLDERS: [&str; 2] = [".pony/agents", ".claude/agents"];
@@ -26,11 +29,15 @@ pub struct Role {
     pub name: String,
     pub description: String,
     pub instructions: String,
+    /// The model that it wants. `None` for the one of the session.
+    pub model: Option<String>,
     /// The tools that it may use. `None` for all.
     tools: Option<Vec<String>>,
     /// Tools that it may not use although it could.
     without: Vec<String>,
     file: PathBuf,
+    /// Whether it came with the project.
+    from_project: bool,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +45,7 @@ struct Header {
     name: Option<String>,
     description: Option<String>,
     tools: Option<Names>,
+    model: Option<String>,
     #[serde(rename = "disallowedTools")]
     disallowed: Option<Names>,
 }
@@ -117,7 +125,7 @@ impl Roles {
                 Some(root) if !real.starts_with(root) => {
                     Err("it links to a file outside the project".into())
                 }
-                _ => read(&real),
+                _ => read(&real, within.is_some()),
             };
             let problem = match result {
                 // The user's folder can also be the project, or lie above it.
@@ -133,6 +141,15 @@ impl Roles {
             };
             let warning = format!("Ignored {}: {problem}.", file.display());
             self.warnings.push(warning);
+        }
+    }
+
+    /// Settles which model each role gets. A project that the user does not trust cannot choose one,
+    /// because that decides about the cost and about who sees the conversation.
+    pub fn choose_models(&mut self, settings: &Settings, trusted: bool) {
+        for role in &mut self.all {
+            let wanted = role.model.take().filter(|_| trusted || !role.from_project);
+            role.model = wanted.and_then(|model| settings.agent_model(&model));
         }
     }
 
@@ -168,7 +185,7 @@ impl Role {
     }
 }
 
-fn read(file: &Path) -> Result<Role, String> {
+fn read(file: &Path, from_project: bool) -> Result<Role, String> {
     let text = read_text(file)?;
     let (header, body) = split(&text).ok_or("it does not start with a header between --- lines")?;
     let header: Header =
@@ -190,9 +207,11 @@ fn read(file: &Path) -> Result<Role, String> {
         name,
         description,
         instructions: body.trim().into(),
+        model: header.model,
         tools: header.tools.map(|names| names.tools()),
         without: header.disallowed.map_or(Vec::new(), |names| names.tools()),
         file: file.into(),
+        from_project,
     })
 }
 
@@ -236,5 +255,13 @@ mod tests {
         let reviewer = roles.find("reviewer").unwrap();
         assert!(reviewer.only_reads() && reviewer.may_use("mcp__docs__find"));
         assert_eq!(reviewer.instructions, "Be strict.");
+        assert_eq!(reviewer.model.as_deref(), Some("sonnet"));
+        let chosen = |trusted| {
+            let mut roles = roles.clone();
+            roles.choose_models(&Settings::default(), trusted);
+            roles.find("reviewer").unwrap().model.clone()
+        };
+        assert_eq!(chosen(true).as_deref(), Some("claude-sonnet-5-6"));
+        assert_eq!(chosen(false), None);
     }
 }

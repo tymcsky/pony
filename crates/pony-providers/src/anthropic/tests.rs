@@ -232,14 +232,18 @@ fn optional_fields_are_only_sent_to_anthropic() {
         max_output: None,
         tuning: Tuning::default(),
     };
-    assert_eq!(request_body(&request, true)["fallbacks"], "default");
-    assert!(request_body(&request, false).get("fallbacks").is_none());
-    assert_eq!(request_body(&request, false)["max_tokens"], 128_000);
+    assert_eq!(request_body(&request, true, NAME)["fallbacks"], "default");
+    assert!(
+        request_body(&request, false, NAME)
+            .get("fallbacks")
+            .is_none()
+    );
+    assert_eq!(request_body(&request, false, NAME)["max_tokens"], 128_000);
     let request = ModelRequest {
         max_output: Some(12_000),
         ..request
     };
-    assert_eq!(request_body(&request, false)["max_tokens"], 12_000);
+    assert_eq!(request_body(&request, false, NAME)["max_tokens"], 12_000);
 }
 
 /// What llama-server sends: blocks start without the fields that are still empty.
@@ -277,4 +281,21 @@ fn a_conversation_that_is_too_long_is_recognized() {
     let props = json!({"default_generation_settings": {"n_ctx": 32768}});
     assert_eq!(server_context(&props), Some(32768));
     assert_eq!(server_context(&json!({})), None);
+}
+
+#[test]
+fn raw_replies_only_go_back_to_the_same_server() {
+    let message = Message {
+        role: Role::Assistant,
+        content: vec![Block::Text { text: "hi".into() }],
+        raw: Some(RawReply {
+            provider: format!("{NAME}/cloud"),
+            content: json!([{ "type": "thinking", "signature": "x" }]),
+        }),
+    };
+    assert_eq!(
+        message_json(&message, "anthropic/cloud")["content"][0]["signature"],
+        "x"
+    );
+    assert_eq!(message_json(&message, NAME)["content"][0]["text"], "hi");
 }

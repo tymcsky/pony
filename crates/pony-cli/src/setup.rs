@@ -1,23 +1,24 @@
 //! Everything that happens before a session starts.
 
 use std::{
+    collections::HashMap,
     env, fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, bail};
 use pony_engine::{
-    Agents, Approvals, Checkpoints, Gate, Lane, Memory, Remember, Roles, Settings, Skills, Thread,
-    ThreadConfig, UseSkill,
+    Agents, Approvals, Checkpoints, Gate, Lane, Memory, OtherServers, Remember, Roles, Server,
+    Settings, Skills, Thread, ThreadConfig, UseSkill,
     hooks::Hooks,
     settings::{self, Api, ModelSettings, SandboxSettings, SearchSettings},
 };
 use pony_mcp::{Secrets, ServerConfig, Servers};
 use pony_protocol::{Command, Effort, now_ms};
-use pony_providers::{MODELS, Provider};
+use pony_providers::MODELS;
 use pony_sandbox::{Options as SandboxOptions, Sandbox};
 use pony_store::{SessionSummary, Store};
 use pony_tools::{Shell, ToolContext, WebSearch, builtin, paths};
@@ -69,14 +70,48 @@ pub fn folder(path: &Path) -> anyhow::Result<PathBuf> {
     found.with_context(|| format!("there is no folder {}", path.display()))
 }
 
+/// The ways to the servers. Sessions that use the same server wait for each other.
+#[derive(Default)]
+pub struct Lanes(Mutex<HashMap<String, Arc<Lane>>>);
+
+impl Lanes {
+    fn get(&self, api: Api, url: Option<&str>, limit: Option<usize>) -> Arc<Lane> {
+        let server = match url {
+            // One server can have both APIs, and only one of them has the version in its address.
+            Some(url) => url.trim_end_matches('/').trim_end_matches("/v1").to_owned(),
+            None => format!("{api:?}"),
+        };
+        let new = || Arc::new(Lane::new(limit));
+        let mut lanes = self.0.lock().unwrap();
+        lanes.entry(server).or_insert_with(new).clone()
+    }
+}
+
+/// The servers of the models that are not on the main one.
+fn other_servers(settings: &Settings, lanes: &Lanes) -> OtherServers {
+    let own = settings
+        .models
+        .iter()
+        .filter(|(_, own)| own.has_own_server());
+    let servers = own.map(|(name, own)| {
+        let provider = auth::provider_of(name, own);
+        let api = own.provider.unwrap_or_default();
+        let server = provider.map(|provider| Server {
+            provider,
+            lane: lanes.get(api, own.base_url.as_deref(), own.parallel_requests),
+        });
+        (name.clone(), server.map_err(|error| format!("{error:#}")))
+    });
+    servers.collect()
+}
+
 /// Starts threads, all with the same options.
 pub struct Session {
     pub folders: Folders,
     pub settings: Settings,
     options: Options,
-    provider: Arc<dyn Provider>,
-    /// The way to the model's server.
-    pub lane: Arc<Lane>,
+    server: Server,
+    other_servers: OtherServers,
     resume: Option<String>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
@@ -88,7 +123,11 @@ pub struct Session {
 }
 
 impl Session {
-    pub async fn prepare(mut folders: Folders, options: Options) -> anyhow::Result<Self> {
+    pub async fn prepare(
+        mut folders: Folders,
+        options: Options,
+        lanes: &Lanes,
+    ) -> anyhow::Result<Self> {
         let store = folders.store();
         let mut resume = if options.continue_latest {
             let latest = store.latest_in(&folders.root)?;
@@ -118,12 +157,19 @@ impl Session {
         settings.rules.deny.extend(options.deny.iter().cloned());
         let limits = &mut settings.cost_limits;
         limits.session = options.max_cost.or(limits.session);
-        let provider = auth::provider(&settings)?;
+        let url = settings.base_url.as_deref();
+        let server = Server {
+            provider: auth::provider(&settings)?,
+            lane: lanes.get(settings.provider, url, settings.parallel_requests),
+        };
+        let other_servers = other_servers(&settings, lanes);
         let user = dirs::home_dir();
         let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
         settings.warnings.append(&mut skills.warnings);
         let mut roles = Roles::load(&folders.home, user.as_deref(), &folders.root);
         settings.warnings.append(&mut roles.warnings);
+        let trusted = settings::is_trusted(&folders.home, &folders.root)?;
+        roles.choose_models(&settings, trusted);
         if !cfg!(windows) && !settings.sandbox.hosts.is_empty() {
             let text =
                 "The sandbox setting `hosts` only works on Windows. Commands have no network.";
@@ -157,8 +203,8 @@ impl Session {
         }
         Ok(Session {
             sandbox,
-            provider,
-            lane: Arc::new(Lane::new(settings.parallel_requests)),
+            server,
+            other_servers,
             skills: Arc::new(skills),
             roles,
             mcp,
@@ -199,8 +245,8 @@ impl Session {
         let hidden = hidden_variables(&self.settings);
         let agents = &self.settings.agents;
         ThreadConfig {
-            provider: self.provider.clone(),
-            lane: self.lane.clone(),
+            server: self.server.clone(),
+            other_servers: self.other_servers.clone(),
             store: self.folders.store(),
             home: home.clone(),
             model,
@@ -297,6 +343,8 @@ fn web_search(settings: &Settings) -> Result<Option<WebSearch>, String> {
 fn hidden_variables(settings: &Settings) -> Vec<String> {
     let mut hidden = auth::SECRET_VARIABLES.map(String::from).to_vec();
     hidden.extend(settings.api_key_env.clone());
+    let models = settings.models.values();
+    hidden.extend(models.filter_map(|own| own.api_key_env.clone()));
     hidden.extend(settings.search.key_env.clone());
     let servers = settings.mcp.values();
     hidden.extend(servers.flat_map(|server| server.variables()));

@@ -17,7 +17,7 @@ use crossterm::{
     style::{Color, Stylize},
 };
 use futures_util::StreamExt;
-use pony_engine::{Approvals, Skill, Thread};
+use pony_engine::{Approvals, Skill, Thread, settings};
 use pony_protocol::{
     AgentInfo, AgentState, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData,
     Item, ItemKind, Mode, NoticeLevel, TurnStatus,
@@ -837,7 +837,13 @@ impl App {
                     let (input, output) = (model.input, model.output);
                     format!("{mark} {:<20} ${input:.2} in, ${output:.2} out", model.id)
                 });
-                let models: Vec<_> = models.collect();
+                let own = &self.session.settings.models;
+                let own = own.keys().filter(|name| model_info(name).is_none());
+                let own = own.map(|name| {
+                    let mark = if *name == current { "●" } else { " " };
+                    format!("{mark} {name:<20} from your settings")
+                });
+                let models: Vec<_> = models.chain(own).collect();
                 let text = "Dollars per million tokens. Switch with /model <name>.";
                 self.info(&format!("{}\n{text}", models.join("\n")));
             }
@@ -846,7 +852,9 @@ impl App {
                     model: Some(model.into()),
                     effort: None,
                 });
-                match model_info(model) {
+                let own = settings::ModelSettings::find(&self.session.settings.models, model);
+                let name = own.and_then(|own| own.model.as_deref()).unwrap_or(model);
+                match model_info(name) {
                     Some(_) => self.info(&format!("Using {model} from the next request on.")),
                     None => self.info(&format!(
                         "Using {model} from the next request on. Pony does not know this model, \
