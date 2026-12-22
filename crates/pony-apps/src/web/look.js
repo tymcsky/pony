@@ -164,7 +164,7 @@
       lines,
       full,
       canvas: !!document.querySelector("canvas"),
-      locked: !!document.pointerLockElement,
+      locked: !document.dispatchEvent(new Event("pony:caught", { cancelable: true })),
     };
     if (root.scrollWidth > innerWidth + 1) {
       // Say what sticks out, which is the hard part to find.

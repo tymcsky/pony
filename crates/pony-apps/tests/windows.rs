@@ -18,7 +18,7 @@ $button.Top = 50
 $label = New-Object Windows.Forms.Label
 $label.Text = 'Nobody yet'
 $label.Top = 100
-$button.Add_Click({ $label.Text = 'Hello ' + $name.Text; Write-Output 'greeted' })
+$button.Add_Click({ $label.Text = 'Hello ' + $name.Text; [Console]::WriteLine('greeted') })
 $form.Controls.AddRange(@($name, $button, $label))
 [void]$form.ShowDialog()
 "#;
@@ -55,6 +55,7 @@ async fn a_window_is_read_and_used() {
     let after = look(&mut app).await;
     println!("{}\n{:?}", after.text, after.messages);
     assert!(after.text.contains("Hello Ann"));
+    assert!(after.messages.join("\n").contains("greeted"));
 
     step(&mut app, json!({"action": "close"})).await;
 }

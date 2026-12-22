@@ -157,6 +157,7 @@ async fn a_form_can_be_used_and_errors_are_seen() {
 
 const GAME: &str = r##"<!doctype html><style>body{margin:0}</style>
     <canvas id="c" width="800" height="600"></canvas><script>
+    let early = ""; c.requestPointerLock().catch(e => early = e.name);
     const keys = {}, g = c.getContext("webgl"); let x = 0, turned = 0, clicks = 0;
     onkeydown = e => keys[e.code] = true; onkeyup = e => keys[e.code] = false;
     c.onclick = () => { clicks++; c.requestPointerLock(); };
@@ -214,9 +215,17 @@ async fn a_game_can_be_played() {
     assert!(after.text.contains("caught the mouse"), "{}", after.text);
     let state = step(
         &mut page,
-        json!({"action": "run_js", "value": "[x > 100, clicks, turned]"}),
+        json!({"action": "run_js", "value": "[x > 100, clicks, turned, early]"}),
     );
-    assert_eq!(state.await.unwrap().unwrap(), "returned [true,1,100]");
+    assert_eq!(
+        state.await.unwrap().unwrap(),
+        r#"returned [true,1,100,"NotAllowedError"]"#
+    );
+    step(&mut page, json!({"action": "press", "value": "Escape"}))
+        .await
+        .unwrap();
+    let after = look(&mut page).await;
+    assert!(!after.text.contains("caught the mouse"), "{}", after.text);
     let image = page.look(1000, true).await.unwrap().image.unwrap();
     assert_eq!(image.media_type, "image/jpeg");
 }

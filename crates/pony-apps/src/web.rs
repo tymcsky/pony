@@ -25,6 +25,8 @@ use crate::{
 };
 
 const LOOK: &str = include_str!("web/look.js");
+/// Runs in the page before its own scripts.
+const MOUSE: &str = include_str!("web/mouse.js");
 /// Pony's own scripts run apart from the page, so neither can break the other.
 const WORLD: &str = "pony";
 const LOAD_TIME: Duration = Duration::from_secs(20);
@@ -134,6 +136,15 @@ impl Page {
             ("Network.enable", json!({})),
             ("Inspector.enable", json!({})),
             ("Fetch.enable", files),
+            // Otherwise some pages stop, because the person looks at something else.
+            (
+                "Emulation.setFocusEmulationEnabled",
+                json!({"enabled": true}),
+            ),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": MOUSE}),
+            ),
         ] {
             caller.call(method, params).await?;
         }
