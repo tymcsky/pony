@@ -60,6 +60,11 @@ impl Shell {
         name.to_string_lossy().into_owned()
     }
 
+    /// Whether this is the PowerShell that comes with Windows.
+    fn is_old_powershell(&self) -> bool {
+        self.kind == ShellKind::PowerShell && self.name().eq_ignore_ascii_case("powershell")
+    }
+
     /// A command that runs the script in `root`.
     pub fn command(&self, script: &str, root: &Path, sandbox: Option<&Sandbox>) -> Command {
         let args = self.args(script);
@@ -82,8 +87,20 @@ impl Shell {
         match self.kind {
             ShellKind::Posix => vec!["-c".into(), script.into()],
             ShellKind::PowerShell => {
-                let options = ["-NoLogo", "-NoProfile", "-NonInteractive"];
+                // Windows allows no scripts at first, and `npm` is one there. The commands of the
+                // model could start any program anyway.
+                let options = [
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                ];
                 let mut args = options.map(OsString::from).to_vec();
+                let is_old = self.is_old_powershell();
+                let encoding = if is_old { OLD_ENCODING } else { "" };
+                let translated = is_old.then(|| and_then(script)).flatten();
+                let script = translated.as_deref().unwrap_or(script);
                 args.extend(["-OutputFormat", "Text", "-Command"].map(OsString::from));
                 // Write UTF-8, and report whether the last command failed, as Bash does. `exit` would
                 // throw away a table that is not printed yet, so the code is only set. Windows
@@ -93,8 +110,9 @@ impl Shell {
                     format!(
                         "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
                      $ProgressPreference = 'SilentlyContinue'\n\
+                     {encoding}\
                      {script}\n\
-                     if ($?) {{ $PonyExit = 0 }}\n\
+                     if ($? -and -not $PonyStopped) {{ $PonyExit = 0 }}\n\
                      elseif ($LASTEXITCODE) {{ $PonyExit = $LASTEXITCODE }}\n\
                      elseif ($LASTEXITCODE -eq 0 -and $Error.Count -and \
                      $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*') {{ $PonyExit = 0 }}\n\
@@ -107,6 +125,95 @@ impl Shell {
             }
         }
     }
+}
+
+/// Windows PowerShell reads and writes files in the encoding of the system's language, which breaks
+/// every letter beyond ASCII when it changes a file. Its own UTF-8 puts a mark in front that many
+/// programs do not expect. So this replaces what .NET and PowerShell take for the encoding of the
+/// system. PowerShell keeps a copy from when it started.
+const OLD_ENCODING: &str = "\
+try { $PonyUtf8 = New-Object Text.UTF8Encoding $false; \
+foreach ($PonyType in [Text.Encoding], [psobject].Assembly.GetType('System.Management.Automation.ClrFacade')) { \
+foreach ($PonyField in $PonyType.GetFields('NonPublic, Static')) { \
+if ($PonyField.Name -like '*defaultEncoding') { $PonyField.SetValue($null, $PonyUtf8) } } }; \
+$PSDefaultParameterValues['Out-File:Encoding'] = 'Default' } catch { $Error.Clear() }\n";
+
+/// Writes `a && b` so that Windows PowerShell understands it. `None` if there is nothing to do, or if
+/// the script is not plain enough to be sure.
+fn and_then(script: &str) -> Option<String> {
+    if !script.contains("&&") {
+        return None;
+    }
+    // The statements, each with its parts.
+    let mut statements = vec![vec![String::new()]];
+    let mut depth = 0_usize;
+    let mut chars = script.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        let part = statements.last_mut()?.last_mut()?;
+        match c {
+            '`' => {
+                part.push(c);
+                part.extend(chars.next());
+            }
+            '\'' | '"' => {
+                // A text over several lines has other rules.
+                if part.ends_with('@') {
+                    return None;
+                }
+                part.push(c);
+                loop {
+                    let next = chars.next()?;
+                    part.push(next);
+                    match next {
+                        '`' if c == '"' => part.extend(chars.next()),
+                        '$' if c == '"' && chars.peek() == Some(&'(') => return None,
+                        _ if next == c => break,
+                        _ => {}
+                    }
+                }
+            }
+            // PowerShell takes these for quotes too, and `#` starts a comment.
+            '‘' | '’' | '‚' | '‛' | '“' | '”' | '„' | '#' => return None,
+            '(' | '{' | '[' => {
+                depth += 1;
+                part.push(c);
+            }
+            ')' | '}' | ']' => {
+                depth = depth.checked_sub(1)?;
+                part.push(c);
+            }
+            '|' if chars.peek() == Some(&'|') => return None,
+            '&' if chars.peek() == Some(&'&') => {
+                if depth > 0 {
+                    return None;
+                }
+                chars.next();
+                statements.last_mut()?.push(String::new());
+            }
+            // A line that ends with a pipe or `&&` goes on in the next one.
+            '\n' if part.trim().is_empty() || part.trim_end().ends_with('|') => part.push(c),
+            ';' | '\n' if depth == 0 => statements.push(vec![String::new()]),
+            _ => part.push(c),
+        }
+    }
+    if depth > 0 {
+        return None;
+    }
+    statements.retain(|parts| parts.len() > 1 || !parts[0].trim().is_empty());
+    let mut lines = Vec::new();
+    for parts in statements {
+        if parts.iter().any(|part| part.trim().is_empty()) {
+            return None;
+        }
+        let mut line = "$PonyStopped = $false; ".to_owned();
+        for part in &parts[..parts.len() - 1] {
+            line.push_str(&format!("{}; if ($?) {{ ", part.trim()));
+        }
+        line.push_str(parts.last()?.trim());
+        line.push_str(&" } else { $PonyStopped = $true }".repeat(parts.len() - 1));
+        lines.push(line);
+    }
+    Some(lines.join("\n"))
 }
 
 /// Whether the output looks as if the sandbox was in the way.
@@ -169,9 +276,10 @@ impl RunCommand {
     pub fn new(shell: &Shell, sandbox: Option<&Sandbox>) -> Self {
         let syntax = match shell.kind {
             ShellKind::Posix => "",
-            // The version that comes with Windows is older.
-            ShellKind::PowerShell if shell.name().eq_ignore_ascii_case("powershell") => {
-                " Write PowerShell 5.1, not Bash: && and || do not exist, so use ; and if ($?)."
+            ShellKind::PowerShell if shell.is_old_powershell() => {
+                " Write PowerShell 5.1, not Bash: || does not exist. It breaks quotes in code that \
+                 is passed to another program, as with node -e or python -c, so write code with \
+                 quotes or several lines to a file and run that."
             }
             ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
@@ -200,8 +308,8 @@ impl RunCommand {
         RunCommand {
             sandboxed: sandbox.is_some(),
             description: format!(
-                "Runs a command with {} in the project folder and returns its output.{syntax} Each \
-                 call starts a new shell, so a changed folder or variable does not carry over. \
+                "Runs a command with {} in the project folder and returns its output. Not for \
+                 changing files: edit_file does that safely.{syntax} Each call starts a new shell, so a changed folder or variable does not carry over. \
                  There is no input, so commands must not ask questions or open an editor. \
                  Processes that are still running when the command ends are stopped. For \
                  something that keeps running, such as a server, set background.{limits}",
@@ -426,6 +534,36 @@ mod tests {
         assert_eq!(without_colors("a\u{1b}[2Jb\u{1b}["), "a\u{1b}[2Jb\u{1b}[");
     }
 
+    #[test]
+    fn chains_are_written_for_the_old_powershell() {
+        let end = "} else { $PonyStopped = $true }";
+        assert_eq!(
+            and_then("node --check 'a && b' && node a.js\nls").unwrap(),
+            format!(
+                "$PonyStopped = $false; node --check 'a && b'; if ($?) {{ node a.js {end}\n\
+                 $PonyStopped = $false; ls"
+            )
+        );
+        assert_eq!(
+            and_then("a &&\n b | % { $_; 1 } && c").unwrap(),
+            format!(
+                "$PonyStopped = $false; a; if ($?) {{ b | % {{ $_; 1 }}; if ($?) {{ c {end} {end}"
+            )
+        );
+        for script in [
+            "a; b",
+            "a && b || c",
+            "(a && b)",
+            "a && \"$(b)\"",
+            "@'\nx\n'@ && b",
+            "a # && b",
+            "a && ",
+            "a && 'b",
+        ] {
+            assert_eq!(and_then(script), None, "{script}");
+        }
+    }
+
     #[tokio::test]
     async fn long_output_is_shortened() {
         let command = match Shell::detect().kind {
@@ -464,11 +602,12 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn both_powershells_print_tables_and_report_failures() {
-        let project = Project::new(&[("here.txt", "")]);
+        let mut wrong = Vec::new();
         for program in ["powershell.exe", "pwsh.exe"] {
             let Some(program) = find(program) else {
                 continue;
             };
+            let project = Project::new(&[("here.txt", "")]);
             let tool = RunCommand::new(&Shell::new(program.clone()), None);
             let context = ToolContext::new(
                 project.context.root.clone(),
@@ -486,16 +625,36 @@ mod tests {
                 ("cmd /c 'exit 7'", "[exit code 7]", true),
                 ("Get-Item nope", "[exit code 1]", true),
                 ("exit 3", "[exit code 3]", true),
+                ("echo one && echo two", "two", false),
+                ("cmd /c 'exit 4' && echo two", "[exit code 4]", true),
+                ("cmd /c 'exit 4' && echo two; echo three", "three", false),
+                ("Set-Content s.ps1 'echo ran'; ./s.ps1", "ran", false),
+                // Letters beyond ASCII must survive, and no mark may come in front of them.
+                (
+                    "(Get-Content u.txt -Raw) -replace 'a', 'b' | Set-Content u.txt -NoNewline; \
+                     Get-Content u.txt; 'é' > v.txt; [IO.File]::ReadAllBytes(\"$PWD/u.txt\")[0]; \
+                     [IO.File]::ReadAllBytes(\"$PWD/v.txt\")[0]",
+                    "bθ—",
+                    false,
+                ),
             ] {
+                if command.contains("u.txt") {
+                    std::fs::write(context.root.join("u.txt"), "aθ—").unwrap();
+                }
                 let prepared = tool.prepare(json!({"command": command}), &context).unwrap();
                 let (output, _receiver) = tokio::sync::mpsc::unbounded_channel();
                 let cancel = CancellationToken::new();
                 let result = prepared.run(&context, Running { cancel, output }).await;
-                let shown = (program.display(), command, &result.text);
-                assert!(result.text.contains(expected), "{shown:?}");
-                assert_eq!(result.is_error, is_error, "{shown:?}");
+                let numbers: Vec<_> = result.text.split_whitespace().skip(1).collect();
+                let is_right = result.text.contains(expected)
+                    && result.is_error == is_error
+                    && (expected != "bθ—" || numbers == ["98", "195"]);
+                if !is_right {
+                    wrong.push((program.clone(), command, result.text));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[cfg(unix)]
