@@ -156,6 +156,13 @@ impl Provider for Anthropic {
         self.is_llama.load(Ordering::Relaxed)
     }
 
+    async fn sees_images(&self, model: &str) -> Option<bool> {
+        if self.is_first_party() || model_info(model).is_some() {
+            return Some(true);
+        }
+        self.props().await?["modalities"]["vision"].as_bool()
+    }
+
     async fn parallel_requests(&self) -> Option<usize> {
         if self.is_first_party() {
             return None;

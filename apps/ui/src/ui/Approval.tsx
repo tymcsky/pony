@@ -13,6 +13,7 @@ const QUESTIONS: Record<string, string> = {
   shell: "Run this command?",
   edit_file: "Make this change?",
   write_file: "Write this file?",
+  open_app: "Open this app?",
   web_fetch: "Load this page?",
   remember: "Save this note for later sessions?",
   present_plan: "Go ahead with this plan?",

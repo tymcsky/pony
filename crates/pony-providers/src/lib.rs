@@ -204,6 +204,11 @@ pub trait Provider: Send + Sync {
         model_info(model).map(|info| info.context)
     }
 
+    /// Whether the model can see pictures. `None` if that is not known.
+    async fn sees_images(&self, _model: &str) -> Option<bool> {
+        None
+    }
+
     /// How many requests the server works on at the same time. `None` if there is no limit that
     /// matters here.
     async fn parallel_requests(&self) -> Option<usize> {

@@ -281,6 +281,8 @@ const KINDS: [string[], string, string, string][] = [
   [["read_file"], "Read", "file", "files"],
   [["glob", "grep"], "Searched", "time", "times"],
   [["shell"], "Ran", "command", "commands"],
+  [["open_app"], "Opened", "app", "apps"],
+  [["use_app"], "Used the app", "time", "times"],
   [["web_fetch"], "Loaded", "page", "pages"],
   [["web_search"], "Searched the web", "time", "times"],
   [["agent"], "Started", "agent", "agents"],
@@ -297,7 +299,7 @@ export function summarize(tools: ToolEntry[]): string {
     const paths = calls.map(({ input, id }) => input?.path ?? id);
     const count = one === "file" ? new Set(paths).size : calls.length;
     if (one === "time") parts.push(count === 1 ? verb : `${verb} ${count} ${many}`);
-    else parts.push(`${verb} ${count === 1 ? (one === "agent" ? "an" : "a") : count} ${count === 1 ? one : many}`);
+    else parts.push(`${verb} ${count === 1 ? (/^a/.test(one) ? "an" : "a") : count} ${count === 1 ? one : many}`);
   }
   if (left.length === 1 && left[0]) parts.push(left[0].title);
   else if (left.length > 1) parts.push(`Used ${left.length} other tools`);

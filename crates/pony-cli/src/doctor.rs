@@ -100,6 +100,14 @@ pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
         report.weak("sandbox", "turned off in the settings");
     }
 
+    match pony_tools::find_browser() {
+        Some(path) => report.good("browser", format!("opens pages with {}", path.display())),
+        None => report.weak(
+            "browser",
+            "Pony cannot look at the pages it makes. Install Chrome, Edge or Chromium",
+        ),
+    }
+
     model(&settings, &mut report).await;
     other_models(&settings, &mut report).await;
 
