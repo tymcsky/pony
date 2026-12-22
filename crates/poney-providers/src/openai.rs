@@ -119,6 +119,29 @@ impl Provider for OpenAi {
         reply.finish(request.model)
     }
 
+    async fn check(&self, model: &str) -> Result<(), ProviderError> {
+        let request = self.client.get(format!("{}/models", self.base_url));
+        let answer = self.authorize(request).send().await;
+        let answer = answer.map_err(|error| connection_error(&error))?;
+        // Not every server has this list.
+        if answer.status() == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if !answer.status().is_success() {
+            return Err(status_error(answer).await);
+        }
+        let body = answer.bytes().await;
+        let body = body.map_err(|error| connection_error(&error))?;
+        let list: Value = serde_json::from_slice(&body).unwrap_or_default();
+        // A server with a single model often takes any name for it.
+        match list["data"].as_array() {
+            Some(models) if models.len() > 1 && !models.iter().any(|m| m["id"] == model) => {
+                Err(broken("The server does not have this model.", false))
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn context_size(&self, model: &str) -> Option<u64> {
         if let Some(info) = model_info(model) {
             return Some(info.context);

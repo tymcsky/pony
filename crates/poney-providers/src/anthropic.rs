@@ -11,6 +11,7 @@ use anthropic::{
         BetaContentBlockStartEventContentBlock as StartBlock, BetaMessage,
         BetaMessageStreamEvent as StreamEvent, BetaStopReason as StopReason,
     },
+    types::models::ModelListParams,
 };
 use async_trait::async_trait;
 use poney_protocol::{
@@ -87,6 +88,21 @@ impl Provider for Anthropic {
             retryable: true,
         })?;
         Ok(reply(&message))
+    }
+
+    async fn check(&self, model: &str) -> Result<(), ProviderError> {
+        let models = self.client.models();
+        if self.is_first_party() {
+            return models.retrieve(model).await.map(drop).map_err(call_error);
+        }
+        // Other servers may describe their models in another way. An answer is enough.
+        let list = models.list(ModelListParams::new()).await;
+        match list.map(drop).map_err(call_error) {
+            Err(error) if matches!(error.kind, ErrorKind::Connection | ErrorKind::Credentials) => {
+                Err(error)
+            }
+            _ => Ok(()),
+        }
     }
 
     async fn context_size(&self, model: &str) -> Option<u64> {

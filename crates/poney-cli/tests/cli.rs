@@ -324,6 +324,75 @@ fn another_api_can_be_used() {
 }
 
 #[test]
+fn a_session_can_be_branched_and_exported() {
+    let server = Server::start(vec![
+        call("read_file", json!({"path": "bug.txt"})),
+        say("One."),
+        say("Two."),
+    ]);
+    let project = Project::new();
+    stdout(&project.poney(&server, &["-p", "first"], ""));
+    let output = project.poney(&server, &["-c", "--branch", "-p", "second"], "");
+    assert_eq!(stdout(&output), "Two.\n");
+    let sessions = stdout(&project.poney(&server, &["sessions"], ""));
+    assert_eq!(sessions.matches("first").count(), 2, "{sessions}");
+
+    // The copy is the latest session now.
+    let text = stdout(&project.poney(&server, &["export"], ""));
+    assert!(text.starts_with("# Poney session\n"), "{text}");
+    let parts = [
+        "## You\n\nfirst",
+        "**read_file**: `",
+        "1 + 1 = 3",
+        "## Poney\n\nOne.",
+        "second",
+    ];
+    let places = parts.map(|part| text.find(part).unwrap_or_else(|| panic!("{part}: {text}")));
+    assert!(places.is_sorted());
+    stdout(&project.poney(&server, &["export", "-o", "out.md"], ""));
+    assert_eq!(fs::read_to_string(project.path("out.md")).unwrap(), text);
+    // A file that is there stays as it is.
+    assert!(
+        !project
+            .poney(&server, &["export", "-o", "bug.txt"], "")
+            .status
+            .success()
+    );
+    assert!(
+        !project
+            .poney(&server, &["--branch", "-p", "x"], "")
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn the_doctor_finds_problems() {
+    let server = Server::start(vec![say("unused")]);
+    let project = Project::new();
+    let output = project.poney(&server, &["doctor"], "");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("ok    model"), "{text}");
+    assert!(!text.contains("test-key"), "{text}");
+    assert!(server.requests().is_empty());
+
+    let config = "base_url = 'http://127.0.0.1:1'\nmodel = 'local'\n[mcp.gone]\ncommand = 'gone'";
+    fs::write(project.dir.path().join("home/config.toml"), config).unwrap();
+    let output = project.poney(&server, &["doctor"], "");
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("FAIL  model"), "{text}");
+    assert!(text.contains("FAIL  mcp           gone"), "{text}");
+    fs::write(project.dir.path().join("home/config.toml"), "nonsense").unwrap();
+    let output = project.poney(&server, &["doctor"], "");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("FAIL  settings")
+    );
+}
+
+#[test]
 fn mistakes_are_explained() {
     let server = Server::start(vec![]);
     let project = Project::new();

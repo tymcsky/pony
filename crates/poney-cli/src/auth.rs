@@ -48,11 +48,11 @@ pub enum Action {
 const ANTHROPIC: &str = "anthropic";
 const OPENAI: &str = "openai";
 
-fn entry(service: &str) -> keyring::Result<Entry> {
+pub fn entry(service: &str) -> keyring::Result<Entry> {
     Entry::new("poney", service)
 }
 
-fn saved_key(service: &str) -> keyring::Result<Option<String>> {
+pub fn saved_key(service: &str) -> keyring::Result<Option<String>> {
     match entry(service).and_then(|entry| entry.get_password()) {
         Ok(key) => Ok(Some(key)),
         Err(Error::NoEntry) => Ok(None),

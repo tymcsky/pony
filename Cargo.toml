@@ -43,6 +43,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls", "system-proxy"] }
 rmcp = { version = "3.16", default-features = false, features = [
+    "auth",
     "client",
     "reqwest",
     "transport-child-process",

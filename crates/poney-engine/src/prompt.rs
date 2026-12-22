@@ -71,7 +71,13 @@ pub fn mode(mode: Mode) -> &'static str {
 }
 
 /// The facts and instructions that go in front of the first message.
-pub fn opening(root: &Path, shell: &Shell, instructions: &Instructions, skills: &Skills) -> String {
+pub fn opening(
+    root: &Path,
+    shell: &Shell,
+    instructions: &Instructions,
+    skills: &Skills,
+    notes: &str,
+) -> String {
     let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     let date = now
         .format(format_description!("[year]-[month]-[day]"))
@@ -98,6 +104,14 @@ pub fn opening(root: &Path, shell: &Shell, instructions: &Instructions, skills: 
             "\n<instructions path=\"{}\">\n{}\n</instructions>\n",
             path.display(),
             content.trim()
+        )
+        .unwrap();
+    }
+    if !notes.is_empty() {
+        write!(
+            text,
+            "\n<memory>\nYour notes from earlier sessions. Some may be out of date, so check them \
+             against the project when it matters.\n{notes}\n</memory>\n"
         )
         .unwrap();
     }

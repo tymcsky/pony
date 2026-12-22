@@ -94,6 +94,8 @@ pub enum Access {
     Fetch(String),
     /// Calls a tool of an MCP server.
     Mcp { server: String, tool: String },
+    /// Changes the notes for later sessions.
+    Remember,
     /// Touches nothing that needs a permission.
     Nothing,
     /// Asks the user to agree to a plan, which ends plan mode.
