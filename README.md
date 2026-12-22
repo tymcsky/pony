@@ -123,6 +123,9 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
   advance. It cannot search the web yet.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
   wildcards or redirections always ask, unless `shell` is allowed as a whole.
+- In PowerShell, pipelines that only read run without asking, such as
+  `Get-ChildItem -Recurse | Where-Object { $_.Length -gt 1MB }`. Pony looks inside the script blocks,
+  and asks if a command could reach files outside the project or files that usually hold secrets.
 - Edits to `.git` and `.pony` always ask.
 - A project can have its own `.pony/config.toml`, and a private `.pony/config.local.toml`. Until
   you run `pony trust` in the folder, only their `ask` and `deny` rules count.
