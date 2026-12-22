@@ -41,6 +41,10 @@ const model = await startModel([
   say("The first sum was wrong. It is **2** now."),
   call("ask_user", { question: "Which sums are next?", choices: [{ label: "Harder ones", explanation: "With three numbers." }, { label: "None" }] }),
   say("I changed it as you asked."),
+  call("agent", { name: "checker", task: "Check the sums." }),
+  say("All sums are right."),
+  say("The agent agrees."),
+  say("Yes, I counted twice."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -91,9 +95,16 @@ async function close() {
 }
 
 const errors = [];
+let current = "start";
+const failed = (text) => {
+  // On Windows, Tauri's own script also runs in the frame of the preview, where it finds nothing.
+  const known = current.includes("preview") && text.endsWith("Cannot read properties of undefined (reading 'plugins')");
+  if (!known) errors.push(`${current}: ${text}`);
+};
 const shot = async (name) => page.screenshot({ path: join(shots, `${name}.png`) });
 const step = async (name, work) => {
   const start = Date.now();
+  current = name;
   await work();
   console.log(`ok  ${name} (${Date.now() - start} ms)`);
 };
@@ -101,8 +112,8 @@ const step = async (name, work) => {
 try {
   await open();
   page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
-  page.on("pageerror", (error) => errors.push(String(error)));
-  page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  page.on("pageerror", (error) => failed(String(error)));
+  page.on("console", (message) => message.type() === "error" && failed(message.text()));
 
   await step("the app starts and shows the page for a new session", async () => {
     // The dialog for folders belongs to the system, so the folder is set as if it was chosen before.
@@ -179,13 +190,27 @@ try {
     assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /3 \+ 3 = 6/);
     await shot("6-file");
   });
+  await step("the user can talk to an agent", async () => {
+    await page.keyboard.press("Control+Backslash");
+    await page.getByLabel("Message", { exact: true }).fill("Let an agent check them");
+    await page.keyboard.press("Enter");
+    await page.getByText("The agent agrees.").waitFor();
+    await page.getByTitle("Open the conversation of checker").click();
+    await page.getByText("All sums are right.").waitFor();
+    await page.getByLabel("Message to checker").fill("Are you sure?");
+    await page.keyboard.press("Enter");
+    await page.getByText("Yes, I counted twice.").waitFor();
+    await shot("7-agent");
+    await page.keyboard.press("Escape");
+    await page.getByText("The agent agrees.").waitFor();
+  });
   await step("the session is still there after the app was closed", async () => {
     await close();
     await open();
     page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
     await page.getByRole("button", { name: /Fix the sums/ }).first().click();
     await page.getByText("I changed it as you asked.").waitFor();
-    await shot("7-again");
+    await shot("8-again");
   });
   assert.deepEqual(errors, []);
 } catch (error) {

@@ -1,5 +1,4 @@
 import { ArrowLeft, ArrowUp, Square } from "lucide-react";
-import { useEffect } from "react";
 import type { AgentInfo, SessionInfo } from "../api";
 import { emptyDraft, openAgent, send, sendTo, setDraft, useStore } from "../store";
 import { ApprovalCard, QuestionCard } from "./Approval";
@@ -14,17 +13,6 @@ export function AgentChat({ session, agent }: { session: SessionInfo; agent: Age
   const Card = approval?.choices?.length ? QuestionCard : ApprovalCard;
   const working = ["working", "waiting"].includes(agent.state);
   const back = () => openAgent(null);
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      back();
-    };
-    // Before the app, where Esc stops the whole session.
-    window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
-  }, []);
   const submit = async () => {
     if (!text.trim()) return;
     setDraft(id, { text: "" });

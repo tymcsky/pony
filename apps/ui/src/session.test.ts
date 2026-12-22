@@ -109,3 +109,8 @@ test("a question is taken apart from its choices", () => {
   });
   expect(splitQuestion({ ...approval, detail: "Which?", choices: ["A", "B"] })).toEqual({ question: "Which?", explanations: [] });
 });
+
+test("the note above the task of an agent is hidden", () => {
+  const view = run(user("<note>\nAnother agent gave you the task below. Decide yourself.\n</note>\n\nCheck."), user("<note>\nMine\n</note>"));
+  expect(view.entries.map((entry) => entry.kind === "user" && entry.text)).toEqual(["Check.", "<note>\nMine\n</note>"]);
+});
