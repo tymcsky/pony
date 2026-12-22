@@ -17,7 +17,7 @@ use crossterm::{
     style::{Color, Stylize},
 };
 use futures_util::StreamExt;
-use poney_engine::{Approvals, Thread};
+use poney_engine::{Approvals, Skill, Thread};
 use poney_protocol::{
     Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Item, ItemKind, Mode,
     NoticeLevel, TurnStatus,
@@ -26,7 +26,10 @@ use poney_providers::{MODELS, model_info};
 use poney_tools::{JobSummary, load_image};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
-use crate::{setup::Session, text};
+use crate::{
+    setup::{self, Session},
+    text,
+};
 use editor::Editor;
 use screen::{Line, Live, Screen, color, dim, plain};
 
@@ -39,6 +42,8 @@ const HELP: &str = "\
 /redo            bring back the files that the last undo changed
 /compact         replace the conversation with a summary, to make room
 /tasks           commands that run in the background. /tasks stop <number> ends one
+/skills          the skills that Poney found. /<name> uses one
+/mcp             the MCP servers and their tools
 /sandbox         whether commands are sandboxed
 /cost            what this session has used
 /image <file>    attach an image to the next message
@@ -72,6 +77,7 @@ pub async fn run(session: Session, images: Vec<ImageData>) -> anyhow::Result<Exi
     app.screen = Some(Screen::open()?);
     let result = app.run(thread).await;
     drop(app.screen.take());
+    app.session.mcp.close().await;
     let id = result?;
     println!("Continue with: poney --resume {id}");
     Ok(ExitCode::SUCCESS)
@@ -774,6 +780,19 @@ impl App {
                 }
             }
             ("redo", _) => thread.send(Command::Redo),
+            ("mcp", _) => self.info(&setup::describe_servers(&self.session.mcp)),
+            ("skills", _) => {
+                let skills = self.session.skills.all.iter();
+                let line = |skill: &Skill| {
+                    let description = text::shorten(&skill.description, 100);
+                    format!("/{}  {description}", skill.name)
+                };
+                let lines: Vec<_> = skills.map(line).collect();
+                match lines.is_empty() {
+                    true => self.info("No skills. They go into .poney/skills/<name>/SKILL.md."),
+                    false => self.info(&lines.join("\n")),
+                }
+            }
             ("sandbox", _) => {
                 let message = match &self.session.sandbox {
                     None => "Commands run without a sandbox. They can do whatever you can do.",
@@ -819,6 +838,13 @@ impl App {
             ("rename", name) => {
                 thread.send(Command::Rename { name: name.into() });
                 self.info(&format!("This session is now called {name}."));
+            }
+            _ if self.session.skills.find(name).is_some() => {
+                let more = match argument {
+                    "" => String::new(),
+                    argument => format!(" Arguments: {argument}"),
+                };
+                self.say(&format!("Use the skill {name}.{more}"), thread);
             }
             _ => {
                 let message = format!("There is no command /{name}. /help lists them.");

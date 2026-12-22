@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc::UnboundedSender, time::timeout};
 
 use super::*;
-use crate::Rules;
+use crate::{
+    Rules, UseSkill,
+    hooks::{Hook, HookEvent},
+};
 
 /// What the scripted model does with one request.
 enum Step {
@@ -135,6 +138,8 @@ impl Fixture {
             ),
             home,
             context: ToolContext::new(self.root.clone(), shell, vec![]),
+            hooks: Hooks::default(),
+            skills: Arc::default(),
             approvals: Approvals::Ask,
             // Each scripted reply claims to have used a million.
             context_tokens: Some(100_000_000),
@@ -685,4 +690,118 @@ async fn the_model_decides_when_a_conversation_is_full() {
         assert_eq!(events.iter().any(compacted), turn == 3, "turn {turn}");
     }
     assert_eq!(client.thread.context_limit(), Some(1_100_000));
+}
+
+fn hook(event: HookEvent, tools: &[&str], posix: &str, powershell: &str) -> Hook {
+    Hook {
+        event,
+        tools: tools.iter().map(|tool| tool.to_string()).collect(),
+        command: if cfg!(windows) { powershell } else { posix }.into(),
+        timeout_seconds: None,
+    }
+}
+
+fn objects(event: HookEvent, tools: &[&str]) -> Hook {
+    let powershell = "[Console]::Error.WriteLine('not today'); exit 2";
+    hook(event, tools, "echo 'not today' >&2; exit 2", powershell)
+}
+
+fn with_hooks(f: &Fixture, hooks: Vec<Hook>) -> Client {
+    let mut config = f.config();
+    config.gate.set_mode(Mode::AcceptEdits);
+    config.hooks = Hooks(hooks.into());
+    Client::new(Thread::start(config).unwrap())
+}
+
+#[tokio::test]
+async fn hooks_can_prevent_calls_and_comment_on_them() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("c.txt"), read("a.txt")]),
+        Step::Say("Done."),
+    ]);
+    let keep_input = hook(
+        HookEvent::AfterTool,
+        &[],
+        "cat > input.json",
+        "[Console]::In.ReadToEnd() | Set-Content -Encoding utf8 input.json",
+    );
+    let mut client = with_hooks(
+        &f,
+        vec![
+            objects(HookEvent::BeforeTool, &["write_*"]),
+            keep_input,
+            objects(HookEvent::AfterTool, &["read_file"]),
+            hook(
+                HookEvent::SessionStart,
+                &[],
+                "echo on call: Kim",
+                "echo 'on call: Kim'",
+            ),
+            hook(HookEvent::TurnEnd, &[], "exit 7", "exit 7"),
+        ],
+    );
+    client.say("go");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    assert!(!f.root.join("c.txt").exists());
+    let requests = f.requests();
+    assert!(requests[0][0].text().contains("on call: Kim"));
+    let results = results(&requests[1][2]);
+    assert!(results[0].1.contains("prevents this call: not today"));
+    assert!(results[1].1.contains("one") && results[1].1.contains("says: not today"));
+    let input = std::fs::read_to_string(f.root.join("input.json")).unwrap();
+    let input: Value = serde_json::from_str(input.trim_start_matches('\u{feff}')).unwrap();
+    assert_eq!(input["event"], "after_tool");
+    assert_eq!(
+        (&input["tool"], &input["mode"]),
+        (&json!("read_file"), &json!("accept-edits"))
+    );
+    assert_eq!(input["input"]["path"], "a.txt");
+    let failed =
+        |e: &Event| matches!(e, Event::Notice { message, .. } if message.contains("exit code 7"));
+    assert!(events.iter().any(failed));
+}
+
+#[tokio::test]
+async fn hooks_can_hold_back_a_message_and_keep_the_model_going() {
+    let f = Fixture::new(vec![Step::Say("never")]);
+    let mut client = with_hooks(&f, vec![objects(HookEvent::BeforePrompt, &[])]);
+    client.say("a secret");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    assert!(f.requests().is_empty());
+
+    // The model is not kept going for ever.
+    let f = Fixture::new((0..9).map(|_| Step::Say("Done.")).collect());
+    let mut client = with_hooks(&f, vec![objects(HookEvent::TurnEnd, &[])]);
+    client.say("go");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = f.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[3].last().unwrap().text().contains("not today"));
+}
+
+#[tokio::test]
+async fn skills_are_loaded_when_they_are_needed() {
+    let call = ("use_skill", json!({"name": "tidy", "arguments": "all"}));
+    let f = Fixture::new(vec![
+        Step::Call(vec![call, ("use_skill", json!({"name": "other"}))]),
+        Step::Say("Done."),
+    ]);
+    let folder = f.root.join(".agents/skills/tidy");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = "---\nname: tidy\ndescription: Cleans up\n---\nClean $ARGUMENTS now.";
+    std::fs::write(folder.join("SKILL.md"), text).unwrap();
+    std::fs::write(folder.join("list.md"), "x").unwrap();
+    let mut config = f.config();
+    config.skills = Arc::new(Skills::load(&config.home, None, &f.root));
+    config.tools.push(Arc::new(UseSkill(config.skills.clone())));
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("tidy up");
+    client.turn().await;
+    let requests = f.requests();
+    assert!(requests[0][0].text().contains("- tidy: Cleans up"));
+    let results = results(&requests[1][2]);
+    assert!(results[0].1.contains("Its other files: list.md"));
+    assert!(results[0].1.ends_with("Clean all now."));
+    assert!(results[1].1.contains("no skill named other"));
 }

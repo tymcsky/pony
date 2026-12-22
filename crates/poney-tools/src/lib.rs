@@ -10,6 +10,7 @@ pub mod paths;
 mod plan;
 mod process;
 mod read;
+mod script;
 mod search;
 mod shell;
 mod tasks;
@@ -31,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 pub use background::{Background, JobSummary};
 pub use poney_sandbox::Sandbox;
 pub use read::load_image;
+pub use script::{Finished, run_script};
 pub use shell::{RunCommand, Shell, ShellKind};
 
 /// What the tools of one session share.
@@ -90,6 +92,8 @@ pub enum Access {
     Unsandboxed(String),
     /// Loads something from this site.
     Fetch(String),
+    /// Calls a tool of an MCP server.
+    Mcp { server: String, tool: String },
     /// Touches nothing that needs a permission.
     Nothing,
     /// Asks the user to agree to a plan, which ends plan mode.
@@ -143,6 +147,16 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// A call without a diff.
+    pub fn new(access: Access, title: String, action: impl Action + 'static) -> Self {
+        Prepared {
+            access,
+            title,
+            diff: None,
+            action: Box::new(action),
+        }
+    }
+
     pub async fn run(self, context: &ToolContext, running: Running) -> ToolOutput {
         self.action.run(context, running).await
     }
@@ -176,7 +190,8 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
-fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+/// Reads the input of a call. The error is a message for the model.
+pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
     if input.get("INVALID_JSON").is_some() {
         return Err(format!("The input was not valid JSON. Received: {input}"));
     }

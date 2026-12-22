@@ -109,8 +109,8 @@ ask = ["shell(git push *)"]
 deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 ```
 
-- A rule names `read`, `edit`, `shell`, `unsandboxed` or `fetch`, with an optional pattern. Deny wins
-  over ask, and ask wins over allow.
+- A rule names `read`, `edit`, `shell`, `unsandboxed`, `fetch` or `mcp`, with an optional pattern.
+  Deny wins over ask, and ask wins over allow.
 - Poney can load web pages, and asks once for each site. `fetch(*.rust-lang.org)` allows sites in
   advance. It cannot search the web yet.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
@@ -169,15 +169,100 @@ base_url = "http://127.0.0.1:8080"
 model = "local"
 ```
 
+### Other providers
+
+Poney also speaks OpenAI's Chat Completions API, which OpenRouter, LM Studio, Ollama, vLLM and most
+other servers have:
+
+```toml
+provider = "openai"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"   # the variable with the key, if the server needs one
+model = "qwen/qwen3-coder"
+```
+
+Without `base_url`, Poney uses OpenAI itself, with the key from `poney auth login --openai` or
+`OPENAI_API_KEY`. These settings only work in `~/.poney/config.toml`, because the server sees
+everything. Poney only knows the prices of Claude models.
+
 ## Instructions
 
 Poney follows `AGENTS.md` and `CLAUDE.md` in the project, in the folders above it up to the top of the
 repository, and in `~/.poney`.
 
+## Skills
+
+A skill is a folder with a `SKILL.md` that says how to do something, in the
+[Agent Skills](https://agentskills.io/specification) format:
+
+```markdown
+---
+name: release
+description: Makes a release. Use it when someone asks for a new version.
+---
+Raise the version in Cargo.toml to $ARGUMENTS, then run ./release.sh.
+```
+
+The model loads a skill when its description fits the task. You can also start one yourself, such as
+with `/release 1.2`. With `disable-model-invocation: true` in the header, only you can.
+
+Poney looks in `.poney/skills`, `.agents/skills` and `.claude/skills`, both in the project and in your
+user folder. `/skills` lists what it found.
+
+## MCP servers
+
+[MCP](https://modelcontextprotocol.io) servers give Poney more tools. A server is a program on your
+computer or an address:
+
+```toml
+[mcp.docs]
+command = "npx"
+args = ["-y", "@example/docs-server"]
+
+[mcp.tracker]
+url = "https://tracker.example.com/mcp"
+headers = { Authorization = "Bearer ${TRACKER_TOKEN}" }   # ${...} is an environment variable
+tools = ["get_issue", "search"]                           # only these, if you set it
+```
+
+- `poney mcp` shows whether they work and what they offer.
+- Each new tool asks. `mcp(tracker/get_*)` allows tools in advance.
+- The programs run outside the sandbox, with your permissions.
+- If the tools need a lot of context, the model looks them up when it needs them.
+- A session keeps the tools that it started with, so a new server needs a new session.
+- Servers that need a sign-in in the browser do not work yet.
+
+## Hooks
+
+A hook is a command of yours that runs when something happens:
+
+```toml
+[[hooks]]
+event = "before_tool"
+tools = ["edit_file", "write_file"]     # all tools if you leave this out
+command = "python check_freeze.py"
+timeout_seconds = 10                    # 60 if you leave this out
+```
+
+| Event | When | If the hook ends with exit code 2 |
+|---|---|---|
+| `session_start` | before the first message | |
+| `before_prompt` | before a message goes to the model | the message is held back |
+| `before_tool` | before a tool call | the call does not happen |
+| `after_tool` | after a tool call | the model sees the reason |
+| `needs_approval` | when Poney waits for you | |
+| `turn_end` | when the model is done | it goes on, at most three times |
+
+The hook gets a JSON object as its input, with `event`, `cwd`, `mode`, `tool`, `input`, `output` or
+`prompt`. What it writes to its error output is the reason. The model also sees the normal output of
+`session_start` and `before_prompt`. If a hook fails in another way, Poney only warns you.
+
+Hooks and MCP servers in the settings of a project only start after `poney trust`.
+
 ## What leaves your computer
 
 Your messages, and the files and command output that the agent looks at, go to the Anthropic API,
-or to the server in `base_url`. A site that Poney loads a page from sees the address of that page.
+or to the provider or server in your settings. MCP servers get the calls that are meant for them. A site that Poney loads a page from sees the address of that page.
 Sessions are stored unencrypted in `~/.poney/sessions`. There is no telemetry.
 
 If a safety check of the model declines a request, the API may answer it with another Claude model.
@@ -196,6 +281,7 @@ cargo clippy --all-targets
 | `poney-store` | saved sessions |
 | `poney-providers` | model APIs |
 | `poney-tools` | files, search, shell, task list and web pages |
+| `poney-mcp` | tools from MCP servers |
 | `poney-sandbox` | limits for commands, one method per system |
 | `poney-engine` | the agent loop, permissions and settings |
 | `poney-cli` | the `poney` program |

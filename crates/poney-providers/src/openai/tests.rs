@@ -1,0 +1,179 @@
+use poney_protocol::model::ToolSpec;
+use tokio::sync::mpsc::unbounded_channel;
+
+use super::*;
+
+fn read(chunks: &[Value]) -> (Result<ModelReply, ProviderError>, Vec<StreamPart>) {
+    let (sender, mut parts) = unbounded_channel();
+    let mut reply = Reply::default();
+    for chunk in chunks {
+        let line = format!("data: {chunk}\r\n");
+        if let Err(error) = reply.line(line.as_bytes(), &sender) {
+            return (Err(error), Vec::new());
+        }
+    }
+    assert!(reply.line(b"data: [DONE]", &sender).unwrap());
+    drop(sender);
+    let mut seen = Vec::new();
+    while let Ok(part) = parts.try_recv() {
+        seen.push(part);
+    }
+    (reply.finish("asked"), seen)
+}
+
+fn delta(delta: Value) -> Value {
+    json!({"model": "m", "choices": [{"index": 0, "delta": delta}]})
+}
+
+fn end(reason: &str) -> Value {
+    json!({"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]})
+}
+
+fn body(messages: &[Message], model: &str, first_party: bool) -> Value {
+    let tools = [ToolSpec {
+        name: "read_file".into(),
+        description: "Reads".into(),
+        input_schema: json!({"type": "object"}),
+    }];
+    let request = ModelRequest {
+        model,
+        effort: Effort::Max,
+        system: "Be kind.",
+        tools: &tools,
+        messages,
+    };
+    request_body(&request, first_party)
+}
+
+#[test]
+fn calls_arrive_in_pieces() {
+    let call = |index: u64, id: &str, name: &str, arguments: &str| {
+        delta(json!({"tool_calls": [{
+            "index": index, "id": id, "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }]}))
+    };
+    let more = |index: u64, arguments: &str| {
+        delta(json!({"tool_calls": [{"index": index, "function": {"arguments": arguments}}]}))
+    };
+    let (reply, parts) = read(&[
+        delta(json!({"role": "assistant", "content": null, "reasoning_content": "Hm."})),
+        delta(json!({"content": "Looking."})),
+        call(0, "a", "read_file", ""),
+        more(0, "{\"path\":"),
+        more(0, "\"x\"}"),
+        call(1, "b", "grep", "{oops"),
+        end("tool_calls"),
+        json!({"choices": [], "usage": {
+            "prompt_tokens": 100, "completion_tokens": 7,
+            "prompt_tokens_details": {"cached_tokens": 60},
+        }}),
+    ]);
+    let reply = reply.unwrap();
+    assert_eq!(reply.stop, Stop::ToolUse);
+    assert_eq!(reply.model, "m");
+    let used = &reply.usage;
+    assert_eq!((used.input, used.cache_read, used.output), (40, 60, 7));
+    let calls: Vec<_> = reply.message.tool_uses().collect();
+    assert_eq!((calls[0].id, calls[0].name), ("a", "read_file"));
+    assert_eq!(calls[0].input, &json!({"path": "x"}));
+    assert_eq!(calls[1].input, &json!({"INVALID_JSON": "{oops"}));
+    assert_eq!(parts.len(), 4);
+    assert_eq!(parts[0], StreamPart::Reasoning("Hm.".into()));
+
+    // The reply goes back with its reasoning, and with arguments that every server can read.
+    let results = Message::user(vec![
+        Block::ToolResult {
+            tool_use_id: "a".into(),
+            text: "gone".into(),
+            image: None,
+            is_error: true,
+        },
+        Block::Text {
+            text: "Use tabs".into(),
+        },
+    ]);
+    let body = body(&[reply.message, results], "local", false);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[1]["reasoning_content"], "Hm.");
+    let arguments = &messages[1]["tool_calls"][1]["function"]["arguments"];
+    assert_eq!(arguments, "{\"INVALID_JSON\":\"{oops\"}");
+    assert_eq!(
+        messages[2],
+        json!({"role": "tool", "tool_call_id": "a", "content": "Error: gone"})
+    );
+    assert_eq!(messages[3], json!({"role": "user", "content": "Use tabs"}));
+    assert_eq!(body["tools"][0]["function"]["name"], "read_file");
+    assert_eq!(body.get("reasoning_effort"), None);
+}
+
+#[test]
+fn servers_differ() {
+    // The whole call at once, without an index or identifier, and with an unusual reason.
+    let (reply, _) = read(&[
+        delta(json!({"tool_calls": [{"function": {"name": "glob", "arguments": {"a": 1}}}]})),
+        end("stop"),
+    ]);
+    let reply = reply.unwrap();
+    assert_eq!(reply.stop, Stop::ToolUse);
+    let call = reply.message.tool_uses().next().unwrap();
+    assert!(!call.id.is_empty());
+    assert_eq!(call.input, &json!({"a": 1}));
+
+    let (reply, _) = read(&[delta(json!({"content": "half"}))]);
+    assert!(reply.unwrap_err().retryable);
+    let (reply, _) = read(&[delta(json!({"content": "x"})), end("length")]);
+    assert_eq!(reply.unwrap().stop, Stop::MaxTokens);
+}
+
+#[test]
+fn errors_are_understood() {
+    let error = |message: &str, code: &str| json!({"error": {"message": message, "code": code}});
+    let long = api_error(400, &error("too many", "context_length_exceeded"));
+    assert!(long.too_long && !long.retryable);
+    let busy = api_error(503, &error("Loading model", ""));
+    assert!(busy.retryable && busy.message.contains("Loading model"));
+    let poor = api_error(429, &error("no money", "insufficient_quota"));
+    assert!(!poor.retryable);
+    assert_eq!(api_error(401, &json!({})).kind, ErrorKind::Credentials);
+    let (reply, _) = read(&[error("boom", "")]);
+    assert!(reply.unwrap_err().retryable);
+}
+
+#[test]
+fn only_openai_gets_an_effort() {
+    let effort = |model, own| body(&[], model, own)["reasoning_effort"].clone();
+    assert_eq!(effort("gpt-5.4", true), "xhigh");
+    assert_eq!(effort("o3", true), "xhigh");
+    assert_eq!(effort("gpt-4o", true), Value::Null);
+    assert_eq!(effort("gpt-5.4", false), Value::Null);
+}
+
+#[test]
+fn images_follow_as_a_message() {
+    let image = ImageData {
+        media_type: "image/png".into(),
+        data: "AAAA".into(),
+    };
+    let result = Message::user(vec![Block::ToolResult {
+        tool_use_id: "a".into(),
+        text: "An image".into(),
+        image: Some(image),
+        is_error: false,
+    }]);
+    let body = body(&[result], "m", false);
+    assert_eq!(body["messages"][1]["content"], "An image");
+    let url = &body["messages"][2]["content"][0]["image_url"]["url"];
+    assert_eq!(url, "data:image/png;base64,AAAA");
+}
+
+#[test]
+fn some_servers_say_how_large_a_model_is() {
+    let list = json!({"data": [
+        {"id": "a", "context_length": 128_000}, {"id": "b", "max_model_len": 4096}, {"id": "c"},
+    ]});
+    assert_eq!(model_size(&list, "a"), Some(128_000));
+    assert_eq!(model_size(&list, "b"), Some(4096));
+    assert_eq!(model_size(&list, "c"), None);
+}

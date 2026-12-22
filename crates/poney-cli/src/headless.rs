@@ -110,6 +110,7 @@ pub async fn run(
         OutputFormat::StreamJson => {}
     }
     thread.close().await;
+    session.mcp.close().await;
     Ok(match status {
         TurnStatus::Completed => ExitCode::SUCCESS,
         TurnStatus::Interrupted => ExitCode::from(130),

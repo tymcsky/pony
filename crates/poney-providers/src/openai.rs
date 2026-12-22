@@ -1,0 +1,515 @@
+//! The OpenAI Chat Completions API, which most other services and local servers speak too.
+
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+
+use async_trait::async_trait;
+use poney_protocol::{
+    Effort, Usage,
+    model::{Block, ImageData, Message, RawReply, Role},
+};
+use reqwest::{RequestBuilder, Response, StatusCode, header};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{
+    ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
+    model_info, server_context,
+};
+
+const NAME: &str = "openai";
+pub const BASE_URL: &str = "https://api.openai.com/v1";
+/// A reply can pause for long while the model thinks or a local server reads the conversation.
+const READ_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+pub struct OpenAi {
+    base_url: String,
+    key: Option<String>,
+    client: reqwest::Client,
+    /// The sizes that the server's list of models gave. That list can be long.
+    sizes: Mutex<HashMap<String, Option<u64>>>,
+}
+
+impl OpenAi {
+    /// `base_url` includes the version, such as `http://127.0.0.1:1234/v1`.
+    pub fn new(base_url: &str, key: Option<String>) -> Result<Self, ProviderError> {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("poney/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(READ_TIMEOUT)
+            // A redirect could take the key to another server.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| connection_error(&error))?;
+        Ok(OpenAi {
+            base_url: base_url.trim_end_matches('/').into(),
+            key,
+            client,
+            sizes: Mutex::default(),
+        })
+    }
+
+    fn authorize(&self, request: RequestBuilder) -> RequestBuilder {
+        match &self.key {
+            Some(key) => request.bearer_auth(key),
+            None => request,
+        }
+    }
+
+    async fn get(&self, url: &str) -> Option<Value> {
+        let request = self.client.get(url).timeout(Duration::from_secs(5));
+        let answer = self.authorize(request).send().await.ok()?;
+        let body = answer.error_for_status().ok()?.bytes().await.ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    async fn listed_size(&self, model: &str) -> Option<u64> {
+        if let Some(size) = self.sizes.lock().unwrap().get(model) {
+            return *size;
+        }
+        let list = self.get(&format!("{}/models", self.base_url)).await?;
+        let size = model_size(&list, model);
+        self.sizes.lock().unwrap().insert(model.into(), size);
+        size
+    }
+}
+
+#[async_trait]
+impl Provider for OpenAi {
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    async fn send(
+        &self,
+        request: ModelRequest<'_>,
+        parts: &UnboundedSender<StreamPart>,
+    ) -> Result<ModelReply, ProviderError> {
+        let body = request_body(&request, self.base_url == BASE_URL);
+        let call = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "text/event-stream")
+            .body(body.to_string());
+        let sent = self.authorize(call).send().await;
+        let mut response = sent.map_err(|error| connection_error(&error))?;
+        if !response.status().is_success() {
+            return Err(status_error(response).await);
+        }
+        let mut reply = Reply::default();
+        let mut buffer = Vec::new();
+        loop {
+            let chunk = response.chunk().await;
+            let Some(chunk) = chunk.map_err(|error| connection_error(&error))? else {
+                break;
+            };
+            buffer.extend_from_slice(&chunk);
+            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = buffer.drain(..=end).collect();
+                if reply.line(&line, parts)? {
+                    return reply.finish(request.model);
+                }
+            }
+            if buffer.len() > MAX_LINE_BYTES {
+                return Err(broken("The server sent a line that is too long.", false));
+            }
+        }
+        reply.line(&buffer, parts)?;
+        reply.finish(request.model)
+    }
+
+    async fn context_size(&self, model: &str) -> Option<u64> {
+        if let Some(info) = model_info(model) {
+            return Some(info.context);
+        }
+        if self.base_url == BASE_URL {
+            return None;
+        }
+        // llama-server says how much context it was started with.
+        let root = self.base_url.trim_end_matches("/v1");
+        let props = self.get(&format!("{root}/props")).await;
+        match props.as_ref().and_then(server_context) {
+            Some(size) => Some(size),
+            None => self.listed_size(model).await,
+        }
+    }
+}
+
+/// The size of a model in the answer to `/models`. The API itself has no field for it, but
+/// OpenRouter and vLLM add one.
+fn model_size(list: &Value, model: &str) -> Option<u64> {
+    let models = list["data"].as_array()?;
+    let model = models.iter().find(|entry| entry["id"] == model)?;
+    ["context_length", "max_model_len"]
+        .iter()
+        .find_map(|name| model[name].as_u64())
+        .filter(|size| *size > 0)
+}
+
+fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
+    let mut messages = vec![json!({ "role": "system", "content": request.system })];
+    for message in request.messages {
+        add_message(&mut messages, message);
+    }
+    let mut body = json!({
+        "model": request.model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+    // Some servers reject an empty list.
+    if !request.tools.is_empty() {
+        let tools = request.tools.iter().map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.input_schema,
+                },
+            })
+        });
+        body["tools"] = tools.collect();
+    }
+    // Other servers can reject optional fields.
+    if first_party && is_reasoning_model(request.model) {
+        body["reasoning_effort"] = match request.effort {
+            Effort::Max => "xhigh",
+            effort => effort.as_str(),
+        }
+        .into();
+    }
+    body
+}
+
+/// Models such as gpt-4o reject an effort.
+fn is_reasoning_model(model: &str) -> bool {
+    let is_o = model.starts_with('o') && model[1..].starts_with(|c: char| c.is_ascii_digit());
+    let version = model.strip_prefix("gpt-").and_then(|rest| {
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+        digits.parse::<u32>().ok()
+    });
+    is_o || version.is_some_and(|version| version >= 5)
+}
+
+/// One message can become several, because each tool result is a message of its own here.
+fn add_message(messages: &mut Vec<Value>, message: &Message) {
+    if let Some(raw) = message.raw.as_ref().filter(|raw| raw.provider == NAME) {
+        messages.push(raw.content.clone());
+        return;
+    }
+    if message.role == Role::Assistant {
+        let calls = message.tool_uses();
+        let calls = calls.map(|call| call_json(call.id, call.name, call.input));
+        messages.push(assistant_json(&message.text(), calls.collect(), ""));
+        return;
+    }
+    let mut parts = Vec::new();
+    for block in &message.content {
+        match block {
+            Block::Text { text } if !text.is_empty() => {
+                parts.push(json!({ "type": "text", "text": text }));
+            }
+            Block::Image { image } => parts.push(image_json(image)),
+            Block::ToolResult {
+                tool_use_id,
+                text,
+                image,
+                is_error,
+            } => {
+                let text = match is_error {
+                    true => format!("Error: {text}"),
+                    false => text.clone(),
+                };
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": tool_use_id,
+                    "content": text,
+                }));
+                // A result can only hold text, so an image follows in a message.
+                parts.extend(image.as_ref().map(image_json));
+            }
+            _ => {}
+        }
+    }
+    // Plain text is what every server understands.
+    let only_text: Option<Vec<_>> = parts.iter().map(|part| part["text"].as_str()).collect();
+    let content = match only_text {
+        _ if parts.is_empty() => return,
+        Some(texts) => texts.join("\n\n").into(),
+        None => Value::Array(parts),
+    };
+    messages.push(json!({ "role": "user", "content": content }));
+}
+
+fn image_json(image: &ImageData) -> Value {
+    let url = format!("data:{};base64,{}", image.media_type, image.data);
+    json!({ "type": "image_url", "image_url": { "url": url } })
+}
+
+fn call_json(id: &str, name: &str, input: &Value) -> Value {
+    json!({
+        "id": id,
+        "type": "function",
+        "function": { "name": name, "arguments": input.to_string() },
+    })
+}
+
+fn assistant_json(text: &str, calls: Vec<Value>, reasoning: &str) -> Value {
+    let mut message = json!({ "role": "assistant", "content": text });
+    if !calls.is_empty() {
+        message["tool_calls"] = calls.into();
+    }
+    // Servers that send reasoning want it back, so that the model can go on with it.
+    if !reasoning.is_empty() {
+        message["reasoning_content"] = reasoning.into();
+    }
+    message
+}
+
+/// A reply while it arrives.
+#[derive(Default)]
+struct Reply {
+    text: String,
+    reasoning: String,
+    calls: Vec<PartialCall>,
+    stop: Option<String>,
+    usage: Usage,
+    model: Option<String>,
+}
+
+#[derive(Default)]
+struct PartialCall {
+    index: Option<u64>,
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl Reply {
+    /// Reads one line of the stream. Returns whether it was the last one.
+    fn line(
+        &mut self,
+        line: &[u8],
+        parts: &UnboundedSender<StreamPart>,
+    ) -> Result<bool, ProviderError> {
+        let line = String::from_utf8_lossy(line);
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            return Ok(false);
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Ok(true);
+        }
+        if data.is_empty() {
+            return Ok(false);
+        }
+        let chunk: Value = serde_json::from_str(data)
+            .map_err(|error| broken(&format!("The server sent invalid data: {error}"), false))?;
+        if !chunk["error"].is_null() {
+            let status = chunk["error"]["code"].as_u64().unwrap_or(500);
+            return Err(api_error(status, &chunk));
+        }
+        self.chunk(&chunk, parts);
+        Ok(false)
+    }
+
+    fn chunk(&mut self, chunk: &Value, parts: &UnboundedSender<StreamPart>) {
+        // The receiver only goes away when the turn was cancelled.
+        let send = |part| drop(parts.send(part));
+        if let Some(model) = chunk["model"].as_str().filter(|model| !model.is_empty()) {
+            self.model = Some(model.into());
+        }
+        if chunk["usage"].is_object() {
+            self.usage = usage(&chunk["usage"]);
+        }
+        let choice = &chunk["choices"][0];
+        if let Some(stop) = choice["finish_reason"].as_str() {
+            self.stop = Some(stop.into());
+        }
+        let delta = &choice["delta"];
+        let reasoning = ["reasoning_content", "reasoning"]
+            .iter()
+            .find_map(|name| delta[name].as_str());
+        if let Some(text) = reasoning.filter(|text| !text.is_empty()) {
+            self.reasoning.push_str(text);
+            send(StreamPart::Reasoning(text.into()));
+        }
+        if let Some(text) = delta["content"].as_str().filter(|text| !text.is_empty()) {
+            self.text.push_str(text);
+            send(StreamPart::Text(text.into()));
+        }
+        for part in delta["tool_calls"].as_array().into_iter().flatten() {
+            let index = part["index"].as_u64();
+            let function = &part["function"];
+            let known = match index {
+                Some(_) => self.calls.iter().position(|call| call.index == index),
+                // Some servers leave out the index and send each call whole.
+                None => None,
+            };
+            let at = known.unwrap_or_else(|| {
+                self.calls.push(PartialCall {
+                    index,
+                    ..PartialCall::default()
+                });
+                self.calls.len() - 1
+            });
+            let call = &mut self.calls[at];
+            if let Some(id) = part["id"].as_str().filter(|_| call.id.is_empty()) {
+                call.id = id.into();
+            }
+            if let Some(name) = function["name"].as_str()
+                && call.name.is_empty()
+                && !name.is_empty()
+            {
+                call.name = name.into();
+                send(StreamPart::ToolCall { name: name.into() });
+            }
+            match &function["arguments"] {
+                Value::String(text) => call.arguments.push_str(text),
+                Value::Object(_) => call.arguments = function["arguments"].to_string(),
+                _ => {}
+            }
+        }
+    }
+
+    fn finish(self, asked: &str) -> Result<ModelReply, ProviderError> {
+        let Some(stop) = self.stop else {
+            return Err(broken("The connection ended before the reply did.", true));
+        };
+        let mut content = Vec::new();
+        if !self.reasoning.trim().is_empty() {
+            let text = self.reasoning.clone();
+            content.push(Block::Reasoning { text });
+        }
+        if !self.text.trim().is_empty() {
+            let text = self.text.clone();
+            content.push(Block::Text { text });
+        }
+        let mut calls = Vec::new();
+        for (index, call) in self.calls.into_iter().enumerate() {
+            let input = match call.arguments.trim() {
+                "" => json!({}),
+                text => serde_json::from_str::<Value>(text)
+                    .ok()
+                    .filter(Value::is_object)
+                    // The tool explains this to the model.
+                    .unwrap_or_else(|| json!({ "INVALID_JSON": text })),
+            };
+            let id = match call.id.is_empty() {
+                true => format!("call_{index}_{}", poney_protocol::new_id()),
+                false => call.id,
+            };
+            calls.push(call_json(&id, &call.name, &input));
+            content.push(Block::ToolUse {
+                id,
+                name: call.name,
+                input,
+            });
+        }
+        let stop = match stop.as_str() {
+            "length" => Stop::MaxTokens,
+            "content_filter" => Stop::Refusal(None),
+            // Some servers report a normal end after a call.
+            "stop" | "tool_calls" | "function_call" => match calls.is_empty() {
+                true => Stop::EndTurn,
+                false => Stop::ToolUse,
+            },
+            other => Stop::Other(other.into()),
+        };
+        let raw = assistant_json(&self.text, calls, &self.reasoning);
+        Ok(ModelReply {
+            message: Message {
+                role: Role::Assistant,
+                content,
+                raw: Some(RawReply {
+                    provider: NAME.into(),
+                    content: raw,
+                }),
+            },
+            stop,
+            usage: self.usage,
+            model: self.model.unwrap_or_else(|| asked.into()),
+        })
+    }
+}
+
+fn usage(usage: &Value) -> Usage {
+    let count = |value: &Value| value.as_u64().unwrap_or(0);
+    let cached = count(&usage["prompt_tokens_details"]["cached_tokens"]);
+    Usage {
+        input: count(&usage["prompt_tokens"]).saturating_sub(cached),
+        output: count(&usage["completion_tokens"]),
+        cache_read: cached,
+        cache_write: 0,
+    }
+}
+
+async fn status_error(response: Response) -> ProviderError {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let json = serde_json::from_str(&body).unwrap_or_else(|_| {
+        let text = body.trim();
+        let text: String = text.chars().take(500).collect();
+        json!({ "error": { "message": text } })
+    });
+    api_error(status.as_u16().into(), &json)
+}
+
+fn api_error(status: u64, body: &Value) -> ProviderError {
+    let error = &body["error"];
+    let message = error["message"].as_str().or(error.as_str());
+    let message = message.or(body["message"].as_str()).unwrap_or_default();
+    let code = error["code"].as_str().unwrap_or_default();
+    let kind = match status {
+        401..=403 => ErrorKind::Credentials,
+        429 => ErrorKind::RateLimit,
+        400..=499 => ErrorKind::InvalidRequest,
+        500..=599 => ErrorKind::Unavailable,
+        _ => ErrorKind::Other,
+    };
+    let too_long = code == "context_length_exceeded" || is_too_long(message);
+    let name = u16::try_from(status)
+        .ok()
+        .and_then(|status| StatusCode::from_u16(status).ok());
+    let name = name.map_or_else(|| status.to_string(), |status| status.to_string());
+    ProviderError {
+        kind,
+        message: match message.is_empty() {
+            true => format!("The server answered {name}."),
+            false => format!("The server answered {name}: {message}"),
+        },
+        too_long,
+        retryable: !too_long
+            && code != "insufficient_quota"
+            && matches!(status, 408 | 409 | 429 | 500..=599),
+    }
+}
+
+fn connection_error(error: &reqwest::Error) -> ProviderError {
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        message = format!("{message}: {cause}");
+        source = cause.source();
+    }
+    ProviderError {
+        kind: ErrorKind::Connection,
+        message,
+        too_long: false,
+        retryable: !error.is_builder(),
+    }
+}
+
+fn broken(message: &str, retryable: bool) -> ProviderError {
+    ProviderError {
+        kind: ErrorKind::Connection,
+        message: message.into(),
+        too_long: false,
+        retryable,
+    }
+}
+
+#[cfg(test)]
+mod tests;
