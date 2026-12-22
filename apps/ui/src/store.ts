@@ -24,6 +24,7 @@ export type Pane = "tasks" | "changes" | "terminal" | "browser" | "files";
 export type Detail = "normal" | "thinking" | "verbose";
 export type Theme = "system" | "light" | "dark";
 export type Grouping = "project" | "state" | "none";
+export type SettingsPage = "general" | "models" | "agents" | "mcp" | "safety" | "hooks" | "file";
 
 export interface Draft {
   text: string;
@@ -74,6 +75,8 @@ interface State extends Preferences {
   /** The model for the next new session, if it is not the default of the project. */
   newModel: string | null;
   newEffort: Effort | null;
+  /** The page of the settings that covers the conversation. */
+  settingsPage: SettingsPage | null;
   pane: Pane | null;
   paneWide: boolean;
   openFile: string | null;
@@ -133,6 +136,7 @@ export const useStore = create<State>(() => ({
   scope: "uncommitted",
   newModel: null,
   newEffort: null,
+  settingsPage: null,
   pane: null,
   paneWide: false,
   openFile: null,
@@ -253,6 +257,7 @@ function sessionChanged(session: SessionInfo) {
   const before = sessions[id];
   set({ sessions: { ...sessions, [id]: session } });
   const away = id !== active || !document.hasFocus();
+  if (session.state === "idle" && outdated.has(id) && !get().settingsPage) void renew(id);
   if (!before || before.state === session.state || !away) return;
   if (session.state === "needs_you") notify(session, "needs your answer");
   if (session.state === "idle" && before.state === "working") {
@@ -328,6 +333,7 @@ async function follow(id: string) {
 }
 
 export function openSession(id: string | null) {
+  closeSettings();
   const unread = { ...get().unread };
   if (id) delete unread[id];
   set({ active: id, agent: null, unread, drawer: false, naming: false, openFile: null, openChange: null });
@@ -338,6 +344,43 @@ export function openSession(id: string | null) {
     void loadProject(cwd);
   }
   if (!get().views[id]) void attempt(() => subscribe(id));
+}
+
+export function openSettings(settingsPage: SettingsPage = "general") {
+  set({ settingsPage, drawer: false });
+}
+
+export function closeSettings() {
+  if (!get().settingsPage) return;
+  set({ settingsPage: null });
+  if (!settingsChanged) return;
+  settingsChanged = false;
+  for (const cwd of Object.keys(get().projects)) void loadProject(cwd);
+  for (const id of Object.keys(get().views)) {
+    if (agentThreads.has(id)) continue;
+    outdated.add(id);
+    void renew(id);
+  }
+}
+
+let settingsChanged = false;
+/** Open sessions get the new settings once the user is done with all of them. */
+export function markSettingsChanged() {
+  settingsChanged = true;
+}
+
+/** Sessions that still have earlier settings. Those that work get the new ones afterwards. */
+const outdated = new Set<string>();
+
+async function renew(id: string) {
+  if (get().sessions[id]?.state !== "idle") return;
+  outdated.delete(id);
+  await attempt(async () => {
+    const session = await call("sessions/open", { session_id: id });
+    // The numbers of its events can start again.
+    set(({ sessions, views }) => ({ sessions: { ...sessions, [id]: session }, views: { ...views, [id]: emptyView } }));
+    await follow(id);
+  });
 }
 
 /** Shows the conversation of an agent instead of the one of its session. */
@@ -628,6 +671,9 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       run: (name) => void (name.trim() ? configure({ model: name.trim() }) : menu("model-menu")),
     },
     { name: "mode", description: "Choose what Pony may do without asking", run: () => void menu("mode-menu") },
+    { name: "config", description: "Open the settings", run: () => openSettings() },
+    { name: "models", description: "Set up models, and start the ones on this computer", run: () => openSettings("models") },
+    { name: "mcp", description: "Set up MCP servers", run: () => openSettings("mcp") },
   );
   const prompt = (text: string, more: string) => void sendMessage(more.trim() ? `${text}\n\n${more.trim()}` : text);
   own.push(

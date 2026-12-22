@@ -252,13 +252,70 @@ try {
     await page.locator(".at-line", { hasText: "2 + 2 = 4" }).waitFor();
     await page.keyboard.press("Control+Backslash");
   });
+  const config = () => readFileSync(join(home, "config.toml"), "utf8");
+  const saved = async (text) => {
+    for (let round = 0; !config().includes(text); round++) {
+      assert.ok(round < 100, `${text} is not in the settings:\n${config()}`);
+      await page.waitForTimeout(50);
+    }
+  };
+  const pageOf = (name) => page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name }).click();
+  await step("a setting goes into the file, and the file into the settings", async () => {
+    await page.keyboard.press("Control+Comma");
+    await pageOf("Agents");
+    await page.getByLabel("How many work at the same time").fill("2");
+    await page.keyboard.press("Enter");
+    await saved("[agents]\nmax_running = 2");
+    await shot("10-agents");
+    await pageOf("Settings file");
+    const text = page.getByLabel("Settings file", { exact: true });
+    await text.fill((await text.inputValue()).replace("max_running = 2", "max_running = 3"));
+    await page.keyboard.press("Control+KeyS");
+    await saved("max_running = 3");
+    await pageOf("Agents");
+    assert.equal(await page.getByLabel("How many work at the same time").inputValue(), "3");
+  });
+  await step("models on this computer are added, and take turns", async () => {
+    await pageOf("Models");
+    const free = createServer();
+    await new Promise((resolve) => free.listen(0, "127.0.0.1", resolve));
+    const { port } = free.address();
+    await new Promise((resolve) => free.close(resolve));
+    const server = join(import.meta.dirname, "local.mjs");
+    for (const name of ["swift", "steady"]) {
+      writeFileSync(join(folder, `${name}-Q4_K_M.gguf`), "");
+      await page.getByRole("button", { name: "From a command" }).click();
+      await page.getByLabel("Command", { exact: true }).fill(`"${process.execPath}" "${server}" -m "${join(folder, `${name}-Q4_K_M.gguf`)}" --port ${port}`);
+      await page.getByRole("button", { name: "Read it" }).click();
+      assert.equal(await page.getByLabel("Name", { exact: true }).inputValue(), name);
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await saved(`[models.${name}.server]`);
+    }
+    const card = (name) => page.locator(".card", { hasText: `${name}-Q4_K_M.gguf` });
+    await card("swift").getByRole("button", { name: "Start" }).click();
+    await card("swift").getByText("33K tokens per conversation · 2 at a time").waitFor();
+    await card("steady").getByRole("button", { name: "Start, and stop swift" }).click();
+    await card("steady").getByText("Running").waitFor();
+    await card("swift").getByText("Not running").waitFor();
+    await card("steady").getByRole("button", { name: "Log" }).click();
+    await card("steady").getByText("The model is loaded.").waitFor();
+    await shot("11-models");
+    await card("steady").getByRole("button", { name: "Stop" }).click();
+    await card("steady").getByText("Not running").waitFor();
+    await card("steady").getByRole("button", { name: "Use steady for" }).click();
+    await page.getByRole("menuitemradio", { name: "Sub-agents" }).click();
+    await saved('model = "steady"');
+    await page.keyboard.press("Control+Comma");
+    // The session is still there, now with the new settings.
+    await page.getByText("The rest is not needed.").waitFor();
+  });
   await step("the session is still there after the app was closed", async () => {
     await close();
     await open();
     page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
     await page.getByRole("button", { name: /Fix the sums/ }).first().click();
     await page.getByText("I changed it as you asked.").waitFor();
-    await shot("10-again");
+    await shot("12-again");
   });
   assert.deepEqual(errors, []);
 } catch (error) {

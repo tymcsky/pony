@@ -1,10 +1,12 @@
 //! The `pony` program.
 
 mod auth;
+mod config;
 mod daemon;
 mod doctor;
 mod export;
 mod headless;
+mod models;
 mod secrets;
 mod setup;
 mod text;
@@ -150,28 +152,24 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Show or change your settings. The desktop app has the same ones
+    Config {
+        #[command(subcommand)]
+        action: Option<config::Action>,
+    },
+    /// Start, stop and add models on this computer
+    Models {
+        #[command(subcommand)]
+        action: Option<models::Action>,
+    },
     /// Show which MCP servers work here, and their tools
     Mcp {
         #[command(subcommand)]
-        action: Option<McpAction>,
+        action: Option<config::McpAction>,
     },
     /// Print the JSON Schema of commands and events
     #[command(hide = true)]
     Schema,
-}
-
-#[derive(Subcommand)]
-enum McpAction {
-    /// Sign in to a server in the browser
-    Login {
-        /// The name of the server in the settings
-        name: String,
-    },
-    /// Forget the sign-in to a server
-    Logout {
-        /// The name of the server in the settings
-        name: String,
-    },
 }
 
 fn main() -> ExitCode {
@@ -225,9 +223,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         },
         Some(Command::Mcp { action }) => match action {
             None => return setup::mcp(&folders).await,
-            Some(McpAction::Login { name }) => setup::mcp_login(&folders, &name).await?,
-            Some(McpAction::Logout { name }) => setup::mcp_logout(&folders, &name)?,
+            Some(action) => config::mcp(&folders, action).await?,
         },
+        Some(Command::Config { action }) => {
+            let action = action.unwrap_or(config::Action::List);
+            println!("{}", text::printable(&config::run(&folders.home, &action)?));
+        }
+        Some(Command::Models { action }) => {
+            models::run(&folders, &action.unwrap_or(models::Action::List)).await?;
+        }
         Some(Command::Schema) => {
             println!(
                 "{}",

@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
@@ -65,6 +66,25 @@ fn default_home(user: &Path) -> PathBuf {
     old
 }
 
+/// Differs once something has changed that a session reads when it starts.
+pub fn settings_mark(folders: &Folders) -> u64 {
+    let Folders { home, root } = folders;
+    let agents = fs::read_dir(home.join("agents"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let mut files: Vec<_> = agents.map(|entry| entry.path()).collect();
+    files.sort();
+    let project = root.join(".pony");
+    files.extend(["config.toml", "trusted.toml"].map(|name| home.join(name)));
+    files.extend(["config.toml", "config.local.toml"].map(|name| project.join(name)));
+    let mut hasher = DefaultHasher::new();
+    for file in files {
+        fs::read(&file).ok().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 pub fn folder(path: &Path) -> anyhow::Result<PathBuf> {
     let found = paths::canonical(path).ok().filter(|path| path.is_dir());
     found.with_context(|| format!("there is no folder {}", path.display()))
@@ -81,9 +101,10 @@ impl Lanes {
             Some(url) => url.trim_end_matches('/').trim_end_matches("/v1").to_owned(),
             None => format!("{api:?}"),
         };
-        let new = || Arc::new(Lane::new(limit));
         let mut lanes = self.0.lock().unwrap();
-        lanes.entry(server).or_insert_with(new).clone()
+        let lane = lanes.entry(server).or_default();
+        lane.fix_limit(limit);
+        lane.clone()
     }
 }
 
@@ -342,7 +363,7 @@ fn web_search(settings: &Settings) -> Result<Option<WebSearch>, String> {
 }
 
 /// Variables with credentials, which neither commands nor MCP servers get to see.
-fn hidden_variables(settings: &Settings) -> Vec<String> {
+pub fn hidden_variables(settings: &Settings) -> Vec<String> {
     let mut hidden = auth::SECRET_VARIABLES.map(String::from).to_vec();
     hidden.extend(settings.api_key_env.clone());
     let models = settings.models.values();
@@ -367,23 +388,57 @@ pub async fn connect(folders: &Folders, settings: &Settings) -> Servers {
 
 fn mcp_server(folders: &Folders, name: &str) -> anyhow::Result<ServerConfig> {
     let mut settings = Settings::load(&folders.home, &folders.root)?;
-    for warning in &settings.warnings {
-        eprintln!("warning: {warning}");
-    }
     let server = settings.mcp.remove(name);
     server.with_context(|| format!("the settings have no MCP server named {name}"))
 }
 
-/// `pony mcp login`
-pub async fn mcp_login(folders: &Folders, name: &str) -> anyhow::Result<()> {
+/// Signs in to an MCP server. `show` gets the address of the page, which also opens.
+pub async fn mcp_sign_in(
+    folders: &Folders,
+    name: &str,
+    show: impl FnOnce(&str),
+) -> anyhow::Result<ServerConfig> {
     let server = mcp_server(folders, name)?;
     let secrets = Arc::new(CredentialStore::new(folders.home.clone()));
     let open = |url: &str| {
-        println!("Sign in on this page:\n\n{url}\n\nWaiting for the browser ...");
+        show(url);
         open_page(url);
     };
     let done = pony_mcp::login(&server, secrets, open).await;
     done.map_err(|error| anyhow::anyhow!("{}", text::printable(&error)))?;
+    Ok(server)
+}
+
+/// Returns whether there was a sign-in to forget.
+pub fn mcp_sign_out(folders: &Folders, name: &str) -> anyhow::Result<bool> {
+    let server = mcp_server(folders, name)?;
+    let secrets = CredentialStore::new(folders.home.clone());
+    pony_mcp::logout(&server, &secrets).map_err(anyhow::Error::msg)
+}
+
+/// Connects to one MCP server, and returns the names of its tools.
+pub async fn check_mcp(folders: &Folders, name: &str) -> anyhow::Result<Vec<String>> {
+    let mut settings = Settings::load(&folders.home, &folders.root)?;
+    let hidden = hidden_variables(&settings);
+    let server = settings.mcp.remove(name);
+    let mut server = server.with_context(|| format!("the settings have no MCP server {name}"))?;
+    // Whoever tries it wants to know whether it would work.
+    server.enabled = None;
+    let secrets: Arc<dyn Secrets> = Arc::new(CredentialStore::new(folders.home.clone()));
+    let only = [(name.to_owned(), server)].into();
+    let servers = Servers::connect(&only, folders.root.clone(), &hidden, &secrets).await;
+    let status = servers.status().first().map(|status| status.tools.clone());
+    servers.close().await;
+    let tools = status.context("the server is gone")?;
+    tools.map_err(|error| anyhow::anyhow!("{}", text::printable(&error)))
+}
+
+/// `pony mcp login`
+pub async fn mcp_login(folders: &Folders, name: &str) -> anyhow::Result<()> {
+    let show = |url: &str| {
+        println!("Sign in on this page:\n\n{url}\n\nWaiting for the browser ...");
+    };
+    let server = mcp_sign_in(folders, name, show).await?;
     println!("Signed in to {name}.");
     if server
         .headers
@@ -397,9 +452,7 @@ pub async fn mcp_login(folders: &Folders, name: &str) -> anyhow::Result<()> {
 
 /// `pony mcp logout`
 pub fn mcp_logout(folders: &Folders, name: &str) -> anyhow::Result<()> {
-    let server = mcp_server(folders, name)?;
-    let secrets = CredentialStore::new(folders.home.clone());
-    match pony_mcp::logout(&server, &secrets).map_err(anyhow::Error::msg)? {
+    match mcp_sign_out(folders, name)? {
         true => println!("Forgot the sign-in to {name}."),
         false => println!("There was no sign-in to {name}."),
     }

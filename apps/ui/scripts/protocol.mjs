@@ -14,15 +14,22 @@ const text = file
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
-const { command, event, session_info, project_info, missed } = JSON.parse(text);
+const schemas = JSON.parse(text);
 
 // One schema for both, so that shared types appear once.
 const types = {
-  Command: command,
-  EventEnvelope: event,
-  SessionInfo: session_info,
-  ProjectInfo: project_info,
-  Missed: missed,
+  Command: schemas.command,
+  EventEnvelope: schemas.event,
+  SessionInfo: schemas.session_info,
+  ProjectInfo: schemas.project_info,
+  Missed: schemas.missed,
+  SettingsInfo: schemas.settings_info,
+  KeyInfo: schemas.key_info,
+  ServerInfo: schemas.server_info,
+  AgentFiles: schemas.agent_files,
+  LocalStatus: schemas.local_status,
+  ModelFile: schemas.model_file,
+  ServerCommand: schemas.server_command,
 };
 const $defs = Object.assign({}, ...Object.values(types).map((schema) => schema.$defs));
 for (const [name, schema] of Object.entries(types)) {

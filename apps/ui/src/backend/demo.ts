@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, Methods, Notification, SessionInfo } from "../api";
+import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -30,6 +30,28 @@ function session(id: string, cwd: string, name: string, change: Partial<SessionI
     ...change,
   };
 }
+
+const falcon = (file: string, context: string) => ({
+  base_url: "http://127.0.0.1:8080",
+  temperature: 1,
+  server: { program: "C:\\llama\\llama-server.exe", args: ["-m", `C:\\llama\\models\\${file}`, "--port", "8080", "--jinja", "-c", context, "--parallel", "2", "-ngl", "99", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"] },
+});
+const VALUES = {
+  model: "falcon",
+  agents: { max_running: 4 },
+  models: {
+    falcon: falcon("Falcon-24B-Q4_K_M.gguf", "196608"),
+    kestrel: falcon("Kestrel-12B-Q5_K_M.gguf", "131072"),
+    cloud: { provider: "openai", base_url: "https://openrouter.ai/api/v1", model: "qwen/qwen3-coder" },
+  },
+  mcp: {
+    docs: { command: "npx", args: ["-y", "@example/docs-server"] },
+    tracker: { url: "https://tracker.example.com/mcp", enabled: false },
+  },
+  permissions: { allow: ["shell(npm test *)"] },
+  hooks: [{ event: "turn_end", command: "npm run lint" }],
+};
+const SETTINGS = 'model = "falcon"\n\n[agents]\nmax_running = 4\n';
 
 const DIFF = `--- a/src/map/route.ts
 +++ b/src/map/route.ts
@@ -184,6 +206,20 @@ export function demo(): Backend {
     handler({ method: "terminal", params: { type: "output", terminal_id: id, text, end: terminal.text.length } });
   };
 
+  const settings = () => ({ path: "C:\\Users\\sam\\.pony\\config.toml", text: SETTINGS, version: "1", values: structuredClone(values), problem: null });
+  const values: Record<string, any> = structuredClone(VALUES);
+  let keys: KeyInfo[] = [
+    { service: "anthropic", source: { type: "variable", name: "ANTHROPIC_API_KEY" } },
+    { service: "openai", source: { type: "none" } },
+    { service: "server https://openrouter.ai/api/v1", source: { type: "saved" } },
+  ];
+  let agentFiles: AgentFiles = {
+    agents: [{ file: "C:\\Users\\sam\\.pony\\agents\\reviewer.md", name: "reviewer", description: "Reviews a change before it is committed", instructions: "Look for mistakes in the logic and for missing tests.", model: null, tools: ["read_file", "grep", "glob"], editable: true }],
+    warnings: [],
+  };
+  let running = "falcon";
+  let loading = false;
+
   const methods: { [M in keyof Methods]: (params: Methods[M][0]) => Methods[M][1] | Promise<Methods[M][1]> } = {
     "sessions/list": () => [...sessions.values()],
     "sessions/start": ({ cwd, mode }) => {
@@ -263,6 +299,56 @@ export function demo(): Backend {
       network_blocked: true,
       warnings: [],
     }),
+    "settings/read": () => settings(),
+    "settings/change": ({ changes }) => {
+      for (const { path, value } of changes) {
+        const parents = path.slice(0, -1);
+        const table = parents.reduce<Record<string, any>>((table, name) => (table[name] ??= {}), values);
+        if (value === null) delete table[path.at(-1)!];
+        else table[path.at(-1)!] = value;
+      }
+      return settings();
+    },
+    "settings/write": () => settings(),
+    "settings/keys": () => keys,
+    "settings/save_key": ({ service, key }) => {
+      keys = keys.map((info) => (info.service === service ? { service, source: { type: key ? "saved" : "none" } } : info));
+      return keys;
+    },
+    "settings/check_server": () => wait(400).then(() => ({ models: ["qwen/qwen3-coder", "z-ai/glm-5"], context: 98_304, slots: 2 })),
+    "settings/check_mcp": () => wait(600).then(() => ["search_docs", "read_page"]),
+    "settings/mcp_sign_in": () => wait(1500),
+    "settings/mcp_sign_out": () => null,
+    "settings/agents": () => agentFiles,
+    "settings/save_agent": ({ file, agent }) => {
+      const saved = { ...agent, file: file ?? `C:\\Users\\sam\\.pony\\agents\\${agent.name}.md`, editable: true };
+      agentFiles = { warnings: [], agents: [...agentFiles.agents.filter((one) => one.file !== saved.file), saved] };
+      return agentFiles;
+    },
+    "settings/delete_agent": ({ file }) => {
+      agentFiles = { warnings: [], agents: agentFiles.agents.filter((one) => one.file !== file) };
+      return agentFiles;
+    },
+    "local/status": () => ({
+      models: Object.entries<any>(values.models)
+        .filter(([, model]) => model.server)
+        .map(([name, { base_url: url }]) => {
+          const state = name !== running ? "stopped" : loading ? "starting" : "running";
+          return { name, url, state, context: state === "running" ? 98_304 : null, slots: state === "running" ? 2 : null };
+        }),
+      gpu: { name: "NVIDIA GeForce RTX 4080", used_mb: running ? 14_890 : 1_310, total_mb: 16_376 },
+    }),
+    "local/start": async ({ name }) => {
+      running = name;
+      loading = true;
+      setTimeout(() => (loading = false), 2500);
+    },
+    "local/stop": () => {
+      running = "";
+    },
+    "local/log": () => "llama_model_loader: loaded meta data\nsrv  update_slots: all slots are idle",
+    "local/files": () => [{ name: "Harrier-9B-Q4_K_M.gguf", path: "C:\\llama\\models\\Harrier-9B-Q4_K_M.gguf", bytes: 5_900_000_000 }],
+    "local/read_command": () => ({ program: "C:\\llama\\llama-server.exe", args: ["-m", "C:\\llama\\models\\Harrier-9B-Q4_K_M.gguf", "-c", "65536", "-np", "2", "--port", "8080", "--jinja"] }),
     "workspace/changes": ({ cwd }) => (cwd === WEB ? changes : { ...changes, branch: "main", base: null, files: [] }),
     "workspace/list": ({ path }) => {
       const entry = (name: string, is_folder: boolean, ignored = false): FileEntry => ({ name, path: path ? `${path}/${name}` : name, is_folder, ignored });
@@ -292,6 +378,7 @@ export function demo(): Backend {
     "terminal/resize": () => null,
     "terminal/close": () => null,
     "app/pick_folder": () => "C:\\Users\\sam\\projects\\new-idea",
+    "app/pick_file": () => "C:\\llama\\models\\Harrier-9B-Q4_K_M.gguf",
     "app/open_url": ({ url }) => window.open(url),
     "app/reveal": () => null,
     "app/notify": () => null,
