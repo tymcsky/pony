@@ -253,6 +253,10 @@ impl Gate {
             Access::Mcp { server, tool } => self.check_mcp(&format!("{server}/{tool}")),
             Access::Remember => self.check_memory(),
             Access::Nothing => Verdict::Allow,
+            Access::Question { .. } => Verdict::Ask {
+                reason: "Pony needs your answer to go on".into(),
+                session: None,
+            },
             Access::Plan(_) if self.mode() == Mode::Plan => {
                 ask("Pony asks to carry out this plan", Some(Grant::AcceptEdits))
             }

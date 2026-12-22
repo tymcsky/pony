@@ -123,6 +123,10 @@ pub enum Decision {
         #[serde(default)]
         reason: Option<String>,
     },
+    /// Answers a question, with one of its choices or in the user's own words.
+    Answer {
+        text: String,
+    },
 }
 
 /// An event with its place in the thread's history.
@@ -306,6 +310,9 @@ pub struct Approval {
     /// What [`Decision::AllowForSession`] would allow. `None` if it is not offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_scope: Option<String>,
+    /// The call is a question to the user, who can pick one of these with [`Decision::Answer`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 /// The JSON Schema of everything that crosses the protocol.

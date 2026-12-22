@@ -1013,3 +1013,40 @@ async fn open_tasks_survive_a_summary() {
     assert!(last.contains("- [in_progress] Read b"), "{last}");
     assert!(last.contains("at least in part: a.txt, b.txt"), "{last}");
 }
+
+#[tokio::test]
+async fn a_question_gets_an_answer() {
+    let question = || {
+        let choices = json!([{"label": "Red", "explanation": "It is warm"}, {"label": "Blue"}]);
+        let input = json!({"question": "Which colour?", "choices": choices});
+        Step::Call(vec![("ask_user", input)])
+    };
+    let f = Fixture::new(vec![question(), question(), Step::Say("Done.")]);
+    let mut client = f.start();
+    client.say("Paint it.");
+    let approval = client.approval().await;
+    assert_eq!(approval.choices, ["Red", "Blue"]);
+    assert_eq!(
+        approval.detail,
+        "Which colour?\n1. Red: It is warm\n2. Blue"
+    );
+    let text = "Blue".into();
+    client.decide(&approval.id, Decision::Answer { text });
+    let approval = client.approval().await;
+    client.decide(&approval.id, Decision::Allow);
+    client.turn().await;
+    let last = |index: usize| texts(f.requests()[index].last().unwrap()).concat();
+    assert_eq!(last(1), "The person answered: Blue");
+    assert!(last(2).contains("leaves this to you"));
+
+    let f = Fixture::new(vec![question(), Step::Say("Done.")]);
+    let config = ThreadConfig {
+        approvals: Approvals::Decline,
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Paint it.");
+    client.turn().await;
+    let told = texts(f.requests()[1].last().unwrap()).concat();
+    assert!(told.contains("Nobody is there to answer"));
+}

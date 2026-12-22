@@ -4,6 +4,7 @@
 //! doing it. The engine then asks its permission gate, and only an allowed call reaches
 //! [`Prepared::run`].
 
+mod ask;
 mod background;
 mod edit;
 pub mod paths;
@@ -119,6 +120,11 @@ pub enum Access {
     Nothing,
     /// Asks the user to agree to a plan, which ends plan mode.
     Plan(String),
+    /// Asks the user something. Each choice has a label and an explanation, which can be empty.
+    Question {
+        question: String,
+        choices: Vec<(String, String)>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -208,6 +214,7 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(web::WebFetch),
         Arc::new(tasks::UpdateTasks),
         Arc::new(plan::PresentPlan),
+        Arc::new(ask::AskUser),
     ]
 }
 
