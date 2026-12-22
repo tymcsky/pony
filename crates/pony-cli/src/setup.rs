@@ -13,14 +13,14 @@ use pony_engine::{
     Approvals, Checkpoints, Gate, Memory, Remember, Settings, Skills, Thread, ThreadConfig,
     UseSkill,
     hooks::Hooks,
-    settings::{self, Api, SandboxSettings},
+    settings::{self, Api, SandboxSettings, SearchSettings},
 };
 use pony_mcp::{Secrets, ServerConfig, Servers};
 use pony_protocol::{Command, Effort, now_ms};
 use pony_providers::{MODELS, Provider};
 use pony_sandbox::{Options as SandboxOptions, Sandbox};
 use pony_store::{SessionSummary, Store};
-use pony_tools::{Shell, ToolContext, builtin, paths};
+use pony_tools::{Shell, ToolContext, WebSearch, builtin, paths};
 
 use crate::{Options, auth, export, secrets::CredentialStore, text};
 
@@ -80,6 +80,8 @@ pub struct Session {
     pub sandbox: Option<Arc<Sandbox>>,
     pub skills: Arc<Skills>,
     pub mcp: Servers,
+    /// `None` if the model cannot search the web.
+    search: Option<WebSearch>,
 }
 
 impl Session {
@@ -134,6 +136,11 @@ impl Session {
                 }
             },
         };
+        let search = web_search(&settings).unwrap_or_else(|error| {
+            let warning = format!("Pony cannot search the web: {error}.");
+            settings.warnings.push(warning);
+            None
+        });
         let mcp = connect(&folders, &settings).await;
         for server in mcp.status() {
             if let Err(error) = &server.tools {
@@ -147,6 +154,7 @@ impl Session {
             provider,
             skills: Arc::new(skills),
             mcp,
+            search,
             folders,
             settings,
             options,
@@ -163,6 +171,9 @@ impl Session {
         let skills = self.skills.all.iter();
         let gate = gate.with_readable(skills.map(|skill| skill.folder.clone()).collect());
         let mut tools = builtin(&shell, sandbox);
+        if let Some(search) = &self.search {
+            tools.push(Arc::new(search.clone()));
+        }
         if !self.skills.all.is_empty() {
             tools.push(Arc::new(UseSkill(self.skills.clone())));
         }
@@ -249,10 +260,27 @@ impl Session {
     }
 }
 
+fn web_search(settings: &Settings) -> Result<Option<WebSearch>, String> {
+    let SearchSettings {
+        service,
+        url,
+        key_env,
+    } = &settings.search;
+    let key = match key_env {
+        None => None,
+        Some(name) => {
+            let key = env::var(name).ok().filter(|key| !key.is_empty());
+            Some(key.ok_or_else(|| format!("the environment variable {name} is not set"))?)
+        }
+    };
+    WebSearch::new(*service, url.as_deref(), key)
+}
+
 /// Variables with credentials, which neither commands nor MCP servers get to see.
 fn hidden_variables(settings: &Settings) -> Vec<String> {
     let mut hidden = auth::SECRET_VARIABLES.map(String::from).to_vec();
     hidden.extend(settings.api_key_env.clone());
+    hidden.extend(settings.search.key_env.clone());
     let servers = settings.mcp.values();
     hidden.extend(servers.flat_map(|server| server.variables()));
     // These are no secrets, and nothing works without them.

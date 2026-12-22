@@ -137,7 +137,10 @@ impl Steer {
             self.add_file(input);
         }
         // The other tools change something, or tell only what is new.
-        if !matches!(name, "read_file" | "glob" | "grep" | "shell" | "web_fetch") {
+        if !matches!(
+            name,
+            "read_file" | "glob" | "grep" | "shell" | "web_fetch" | "web_search"
+        ) {
             return false;
         }
         let call = hash(&(name, input.to_string()));

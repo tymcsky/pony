@@ -15,6 +15,7 @@ mod search;
 mod shell;
 mod tasks;
 mod web;
+mod web_search;
 
 use std::{
     collections::HashMap,
@@ -37,6 +38,7 @@ pub use pony_sandbox::{Sandbox, check_host};
 pub use read::load_image;
 pub use script::{Finished, run_script};
 pub use shell::{RunCommand, Shell, ShellKind};
+pub use web_search::{SearchService, WebSearch};
 
 /// What the tools of one session share.
 pub struct ToolContext {

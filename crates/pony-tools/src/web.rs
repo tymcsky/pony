@@ -30,7 +30,7 @@ struct Fetch {
 }
 
 /// The name of the site, with the port if it is an unusual one.
-fn site(url: &Url) -> String {
+pub(crate) fn site(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
     match url.port() {
         Some(port) => format!("{host}:{port}"),
@@ -143,7 +143,7 @@ async fn load(mut url: Url) -> Result<String, String> {
 }
 
 /// The error with its causes, which say what went wrong.
-fn explain(error: &reqwest::Error) -> String {
+pub(crate) fn explain(error: &reqwest::Error) -> String {
     let mut text = error.to_string();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
