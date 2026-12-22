@@ -5,12 +5,14 @@
 
 pub mod anthropic;
 mod catalog;
+pub mod openai;
 
 use async_trait::async_trait;
 use poney_protocol::{
     Effort, Usage,
     model::{Message, ToolSpec},
 };
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use catalog::{MODELS, ModelInfo, cost_usd, model_info};
@@ -95,4 +97,20 @@ pub trait Provider: Send + Sync {
     async fn context_size(&self, model: &str) -> Option<u64> {
         model_info(model).map(|info| info.context)
     }
+}
+
+/// There is no code for this error. Anthropic says "prompt is too long", llama-server "exceeds the
+/// available context size", and others "maximum context length is".
+fn is_too_long(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("prompt is too long")
+        || message.contains("maximum context length")
+        || (message.contains("exceed") && message.contains("context"))
+}
+
+/// The answer of llama-server to `/props`, as far as it matters here.
+fn server_context(props: &Value) -> Option<u64> {
+    props["default_generation_settings"]["n_ctx"]
+        .as_u64()
+        .filter(|size| *size > 0)
 }

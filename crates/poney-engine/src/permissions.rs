@@ -23,6 +23,7 @@ enum Scope {
     Shell,
     Unsandboxed,
     Fetch,
+    Mcp,
 }
 
 /// A rule such as `read(docs/**)`, `edit(src/**)`, `shell(cargo test *)` or just `shell`.
@@ -58,15 +59,16 @@ impl FromStr for Rule {
             "shell" => Scope::Shell,
             "unsandboxed" => Scope::Unsandboxed,
             "fetch" => Scope::Fetch,
+            "mcp" => Scope::Mcp,
             _ => {
                 return Err(format!(
-                    "invalid rule `{text}`: use read, edit, shell, unsandboxed or fetch"
+                    "invalid rule `{text}`: use read, edit, shell, unsandboxed, fetch or mcp"
                 ));
             }
         };
         let pattern = match (scope, pattern) {
             (_, None) => None,
-            (Scope::Shell | Scope::Unsandboxed | Scope::Fetch, Some(pattern)) => {
+            (Scope::Shell | Scope::Unsandboxed | Scope::Fetch | Scope::Mcp, Some(pattern)) => {
                 Some(Pattern::Command(pattern.into()))
             }
             (_, Some(pattern)) => Some(Pattern::Path(path_glob(pattern)?)),
@@ -121,7 +123,7 @@ impl Rule {
 }
 
 /// Matches text against a pattern in which `*` stands for any characters.
-fn wildcard(pattern: &str, text: &str) -> bool {
+pub fn wildcard(pattern: &str, text: &str) -> bool {
     let Some((start, rest)) = pattern.split_once('*') else {
         return pattern == text;
     };
@@ -167,6 +169,8 @@ pub enum Grant {
     Command(String),
     Unsandboxed(String),
     Fetch(String),
+    /// A tool of an MCP server, as `server/tool`.
+    Mcp(String),
     /// Agreeing to a plan with this switches to [`Mode::AcceptEdits`].
     AcceptEdits,
 }
@@ -177,6 +181,7 @@ impl Grant {
             Grant::ProjectEdits | Grant::AcceptEdits => "all edits inside the project".into(),
             Grant::ReadFile(path) => format!("reading {}", paths::display(root, path)),
             Grant::Fetch(site) => format!("everything from {site}"),
+            Grant::Mcp(tool) => format!("every call of {tool}"),
             Grant::Command(_) | Grant::Unsandboxed(_) => "exactly this command".into(),
         }
     }
@@ -186,6 +191,8 @@ pub struct Gate {
     root: PathBuf,
     /// The folder with Poney's own settings.
     home: PathBuf,
+    /// More folders that may be read, such as those of skills.
+    readable: Vec<PathBuf>,
     shell: ShellKind,
     rules: Rules,
     grants: Mutex<Vec<Grant>>,
@@ -198,11 +205,18 @@ impl Gate {
         Gate {
             root,
             home,
+            readable: Vec::new(),
             shell,
             rules,
             grants: Mutex::default(),
             mode: Mutex::default(),
         }
+    }
+
+    /// Allows reading these folders, which must have their links resolved.
+    pub fn with_readable(mut self, folders: Vec<PathBuf>) -> Self {
+        self.readable = folders;
+        self
     }
 
     pub fn grant(&self, grant: Grant) {
@@ -228,6 +242,7 @@ impl Gate {
             Access::Shell(script) => self.check_shell(script),
             Access::Unsandboxed(script) => self.check_unsandboxed(script),
             Access::Fetch(site) => self.check_fetch(site),
+            Access::Mcp { server, tool } => self.check_mcp(&format!("{server}/{tool}")),
             Access::Nothing => Verdict::Allow,
             Access::Plan(_) if self.mode() == Mode::Plan => ask(
                 "Poney asks to carry out this plan",
@@ -262,6 +277,26 @@ impl Gate {
         ask(format!("It would load a page from {site}"), Some(grant))
     }
 
+    fn check_mcp(&self, tool: &str) -> Verdict {
+        let words = [tool.to_owned()];
+        let matches = |rule: &Rule| rule.matches_command(Scope::Mcp, &words);
+        if let Some(verdict) = self.restrict(matches) {
+            return verdict;
+        }
+        // Whether a tool changes something is not known, so the user decides about each call.
+        if self.mode() == Mode::Plan {
+            return ask(
+                "Plan mode is on, and this tool could change something",
+                None,
+            );
+        }
+        let grant = Grant::Mcp(tool.into());
+        if self.rules.allow.iter().any(matches) || self.has_grant(&grant) {
+            return Verdict::Allow;
+        }
+        ask(format!("It would call the MCP tool {tool}"), Some(grant))
+    }
+
     fn check_read(&self, path: &Path) -> Verdict {
         let name = paths::display(&self.root, path);
         let matches = |rule: &Rule| rule.matches_path(Scope::Read, &name);
@@ -277,7 +312,8 @@ impl Gate {
         if paths::is_sensitive(path) {
             return ask("The file may hold secrets", Some(grant));
         }
-        if path.starts_with(&self.root) || self.rules.allow.iter().any(matches) {
+        let mut folders = self.readable.iter().chain([&self.root]);
+        if folders.any(|folder| path.starts_with(folder)) || self.rules.allow.iter().any(matches) {
             return Verdict::Allow;
         }
         ask("The path is outside the project", Some(grant))
@@ -504,6 +540,13 @@ mod tests {
                 "write" => Access::Write(path()),
                 "outside" => Access::Unsandboxed(target.into()),
                 "fetch" => Access::Fetch(target.into()),
+                "mcp" => {
+                    let (server, tool) = target.split_once('/').unwrap();
+                    Access::Mcp {
+                        server: server.into(),
+                        tool: tool.into(),
+                    }
+                }
                 "plan" => Access::Plan(target.into()),
                 _ => Access::Shell(target.into()),
             };
@@ -675,6 +718,18 @@ mod tests {
         assert_eq!(f.check("outside", "git push --force"), "deny");
         f.gate.grant(Grant::Command("npm install".into()));
         assert_eq!(f.check("outside", "npm install"), "ask");
+    }
+
+    #[test]
+    fn mcp_tools_ask() {
+        let f = fixture(&["mcp(github/get_*)"], &[], &["mcp(github/get_token)"]);
+        assert_eq!(f.check("mcp", "github/get_issue"), "allow");
+        assert_eq!(f.check("mcp", "github/get_token"), "deny");
+        assert_eq!(f.check("mcp", "github/delete"), "ask");
+        f.gate.grant(Grant::Mcp("github/delete".into()));
+        assert_eq!(f.check("mcp", "github/delete"), "allow");
+        f.gate.set_mode(Mode::Plan);
+        assert_eq!(f.check("mcp", "github/get_issue"), "ask");
     }
 
     #[test]

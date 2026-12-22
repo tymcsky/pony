@@ -15,12 +15,17 @@ use poney_protocol::{
 };
 use poney_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd};
 use poney_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{Approvals, History, Job, Shared, ThreadConfig, Totals};
-use crate::{instructions, permissions::Verdict, prompt};
+use super::{Approvals, History, Input, Job, Shared, ThreadConfig, Totals};
+use crate::{
+    hooks::{HookEvent, Outcome},
+    instructions,
+    permissions::Verdict,
+    prompt,
+};
 
 /// How often a reply that broke off is requested again.
 const MAX_RETRIES: u32 = 3;
@@ -30,12 +35,15 @@ const MAX_CUT_OFF: u32 = 3;
 const MAX_DECLINED: u32 = 3;
 /// How many calls in one turn may be declined because nobody is there to approve them.
 const MAX_DECLINED_CALLS: usize = 12;
+/// How often hooks may make the model go on in one turn.
+const MAX_HOOK_ROUNDS: u32 = 3;
 /// How much room a summary needs, for the request and the answer.
 const SUMMARY_ROOM: u64 = 8_000;
 /// How much of each older tool result stays when a conversation is already too long.
 const SHORT_RESULT_BYTES: usize = 1_000;
 
 pub struct Worker {
+    pub session_id: String,
     pub config: ThreadConfig,
     pub shared: Arc<Shared>,
     pub tools: HashMap<String, Arc<dyn Tool>>,
@@ -163,7 +171,12 @@ impl Worker {
             true => {
                 let context = &self.config.context;
                 let instructions = instructions::load(&self.config.home, &context.root);
-                let opening = prompt::opening(&context.root, &context.shell, &instructions);
+                let opening = prompt::opening(
+                    &context.root,
+                    &context.shell,
+                    &instructions,
+                    &self.config.skills,
+                );
                 self.opening = Some(opening);
                 Some(Mode::default())
             }
@@ -243,7 +256,12 @@ impl Worker {
         }
         let context = &self.config.context;
         let instructions = instructions::load(&self.config.home, &context.root);
-        let opening = prompt::opening(&context.root, &context.shell, &instructions);
+        let opening = prompt::opening(
+            &context.root,
+            &context.shell,
+            &instructions,
+            &self.config.skills,
+        );
         let mut text = format!(
             "{opening}\n<summary>\nThe conversation so far was replaced by this summary, which you \
              wrote. Go on from it without mentioning it.\n\n{summary}\n</summary>\n"
@@ -307,7 +325,13 @@ impl Worker {
         let mut declined = 0;
         let mut declined_calls = 0;
         let mut rescued = false;
+        let mut hook_rounds = 0;
         let mut results = Vec::new();
+        if self.messages.is_empty() {
+            let started = self.hooks(HookEvent::SessionStart, None, json!({}), cancel);
+            let started = started.await;
+            self.notes.extend(started.output);
+        }
         loop {
             if self.shared.model.lock().unwrap().0 != self.sized_for {
                 self.find_limit().await;
@@ -327,7 +351,11 @@ impl Worker {
                     Err(message) => self.shared.hub.notice(NoticeLevel::Warning, message),
                 }
             }
-            self.add_user_message(std::mem::take(&mut results))?;
+            let (inputs, held_back) = self.take_inputs(cancel).await;
+            if held_back && inputs.is_empty() && results.is_empty() {
+                return Ok(TurnStatus::Completed);
+            }
+            self.add_user_message(std::mem::take(&mut results), inputs)?;
             self.check_limits(requests)?;
             requests += 1;
             let reply = match self.request(&self.messages, false, cancel).await {
@@ -411,9 +439,24 @@ impl Worker {
                     if !reply.message.content.is_empty() {
                         self.push(reply.message)?;
                     }
-                    if self.shared.inputs.lock().unwrap().is_empty() {
-                        return Ok(TurnStatus::Completed);
+                    if !self.shared.inputs.lock().unwrap().is_empty() {
+                        continue;
                     }
+                    let ended = self
+                        .hooks(HookEvent::TurnEnd, None, json!({}), cancel)
+                        .await;
+                    let Some(why) = ended.objection.filter(|_| hook_rounds < MAX_HOOK_ROUNDS)
+                    else {
+                        return Ok(TurnStatus::Completed);
+                    };
+                    hook_rounds += 1;
+                    let message = format!("A hook lets Poney go on: {why}");
+                    self.shared.hub.notice(NoticeLevel::Info, message);
+                    let text = format!(
+                        "<note>\nA hook that the person set up finds that you are not done:\n\
+                         {why}\n</note>"
+                    );
+                    results = vec![Block::Text { text }];
                 }
                 Stop::Pause => self.push(reply.message)?,
                 // These replies are not kept, because they can hold half a tool call.
@@ -451,15 +494,39 @@ impl Worker {
         saved.map_err(|error| error.to_string())
     }
 
-    /// Sends tool results together with everything the user wrote meanwhile.
-    fn add_user_message(&mut self, mut blocks: Vec<Block>) -> Result<(), String> {
+    /// Runs the user's hooks for an event, and shows what went wrong.
+    async fn hooks(
+        &self,
+        event: HookEvent,
+        tool: Option<&str>,
+        mut input: Value,
+        cancel: &CancellationToken,
+    ) -> Outcome {
+        let hooks = &self.config.hooks;
+        if !hooks.has(event, tool) {
+            return Outcome::default();
+        }
+        let context = &self.config.context;
+        input["event"] = json!(event);
+        input["session_id"] = self.session_id.as_str().into();
+        input["cwd"] = context.root.display().to_string().into();
+        input["mode"] = self.shared.gate.mode().to_string().into();
+        if let Some(tool) = tool {
+            input["tool"] = tool.into();
+        }
+        let outcome = hooks.run(event, tool, &input, context, cancel).await;
+        for warning in &outcome.warnings {
+            let warning = warning.as_str();
+            self.shared.hub.notice(NoticeLevel::Warning, warning);
+        }
+        outcome
+    }
+
+    /// Takes what the user wrote, without what a hook holds back. Also returns whether one did.
+    async fn take_inputs(&mut self, cancel: &CancellationToken) -> (Vec<Input>, bool) {
         let inputs: Vec<_> = self.shared.inputs.lock().unwrap().drain(..).collect();
-        if let Some(input) = inputs.last() {
-            self.last_input.clone_from(&input.text);
-        }
-        if !blocks.is_empty() || !inputs.is_empty() {
-            blocks.extend(self.take_notes());
-        }
+        let mut kept = Vec::new();
+        let mut held_back = false;
         for input in inputs {
             self.shared.hub.emit(Event::ItemCompleted {
                 item: Item {
@@ -470,6 +537,35 @@ impl Worker {
                     },
                 },
             });
+            let prompt = json!({ "prompt": input.text });
+            let checked = self.hooks(HookEvent::BeforePrompt, None, prompt, cancel);
+            let checked = checked.await;
+            self.notes.extend(checked.output);
+            match checked.objection {
+                None => kept.push(input),
+                Some(why) => {
+                    held_back = true;
+                    let message = format!("A hook held this message back: {why}");
+                    self.shared.hub.notice(NoticeLevel::Error, message);
+                }
+            }
+        }
+        (kept, held_back)
+    }
+
+    /// Sends tool results together with everything the user wrote meanwhile.
+    fn add_user_message(
+        &mut self,
+        mut blocks: Vec<Block>,
+        inputs: Vec<Input>,
+    ) -> Result<(), String> {
+        if let Some(input) = inputs.last() {
+            self.last_input.clone_from(&input.text);
+        }
+        if !blocks.is_empty() || !inputs.is_empty() {
+            blocks.extend(self.take_notes());
+        }
+        for input in inputs {
             if let Some(text) = self.opening.take() {
                 blocks.push(Block::Text { text });
             }
@@ -638,6 +734,13 @@ impl Worker {
         };
         item.title.clone_from(&prepared.title);
         item.diff.clone_from(&prepared.diff);
+        let name = Some(call.name.as_str());
+        let input = json!({ "title": prepared.title, "input": call.input });
+        let checked = self.hooks(HookEvent::BeforeTool, name, input.clone(), cancel);
+        if let Some(why) = checked.await.objection {
+            let text = format!("A hook that the person set up prevents this call: {why}");
+            return (ToolStatus::Denied, ToolOutput::error(text));
+        }
         match self.permission(item, &prepared, cancel).await {
             Some(Decision::Allow | Decision::AllowForSession) => {}
             Some(Decision::Deny { reason }) => {
@@ -658,7 +761,7 @@ impl Worker {
         };
         let run = prepared.run(&self.config.context, running);
         tokio::pin!(run);
-        let output = loop {
+        let mut output = loop {
             tokio::select! {
                 output = &mut run => break output,
                 Some(text) = chunks.recv() => hub.emit(Event::ItemDelta {
@@ -672,6 +775,14 @@ impl Worker {
             (true, true) => ToolStatus::Cancelled,
             (true, false) => ToolStatus::Failed,
         };
+        let mut input = input;
+        input["output"] = output.text.as_str().into();
+        input["is_error"] = output.is_error.into();
+        let checked = self.hooks(HookEvent::AfterTool, name, input, cancel).await;
+        if let Some(why) = checked.objection {
+            let note = format!("\n\n[A hook that the person set up says: {why}]");
+            output.text.push_str(&note);
+        }
         (status, output)
     }
 
@@ -719,6 +830,10 @@ impl Worker {
             (Access::Shell(text) | Access::Unsandboxed(text) | Access::Plan(text), _) => {
                 text.clone()
             }
+            (Access::Mcp { .. }, _) => {
+                let input = serde_json::to_string_pretty(&item.input).unwrap_or_default();
+                format!("{}\n{input}", prepared.title)
+            }
             (_, Some(diff)) => diff.clone(),
             (_, None) => prepared.title.clone(),
         };
@@ -734,10 +849,18 @@ impl Worker {
                 session_scope: session.as_ref().map(|grant| grant.describe(root)),
             },
         });
+        let input = json!({ "title": item.title, "input": item.input });
+        let tell = self.hooks(HookEvent::NeedsApproval, Some(&item.tool), input, cancel);
+        // The hook must not delay the answer.
+        let told = async {
+            tell.await;
+            std::future::pending::<()>().await;
+        };
         let decision = tokio::select! {
             biased;
             () = cancel.cancelled() => return None,
             decision = answer => decision.ok()?,
+            () = told => return None,
         };
         let mode = match decision {
             Decision::Allow if plan => Some(Mode::Ask),

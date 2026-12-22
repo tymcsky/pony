@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, model_info,
+    ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
+    model_info, server_context,
 };
 
 const NAME: &str = "anthropic";
@@ -348,21 +349,6 @@ fn stream_error(error: StreamError) -> ProviderError {
         message,
         retryable,
     }
-}
-
-/// There is no code for this error. Anthropic says "prompt is too long", and llama-server "exceeds
-/// the available context size".
-fn is_too_long(message: &str) -> bool {
-    let message = message.to_lowercase();
-    message.contains("prompt is too long")
-        || (message.contains("exceed") && message.contains("context"))
-}
-
-/// The answer of llama-server to `/props`, as far as it matters here.
-fn server_context(props: &Value) -> Option<u64> {
-    props["default_generation_settings"]["n_ctx"]
-        .as_u64()
-        .filter(|size| *size > 0)
 }
 
 fn kind(kind: ApiErrorKind) -> ErrorKind {

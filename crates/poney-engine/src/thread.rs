@@ -24,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Checkpoints, Gate, instructions, prompt};
+use crate::{Checkpoints, Gate, Skills, hooks::Hooks, instructions, prompt};
 use hub::Hub;
 use turn::Worker;
 
@@ -55,6 +55,8 @@ pub struct ThreadConfig {
     pub gate: Arc<Gate>,
     /// `None` if the files are not saved before each turn.
     pub checkpoints: Option<Checkpoints>,
+    pub hooks: Hooks,
+    pub skills: Arc<Skills>,
     pub approvals: Approvals,
     /// How long a conversation can be if the provider does not know the size of the model.
     pub context_tokens: Option<u64>,
@@ -138,7 +140,12 @@ impl Thread {
         };
         let writer = config.store.create(meta.clone())?;
         let instructions = instructions::load(&config.home, &config.context.root);
-        let opening = prompt::opening(&config.context.root, &config.context.shell, &instructions);
+        let opening = prompt::opening(
+            &config.context.root,
+            &config.context.shell,
+            &instructions,
+            &config.skills,
+        );
         let hub = Hub::new(meta.id.clone(), Vec::new(), writer);
         let thread = Self::spawn(config, meta, Vec::new(), Some(opening), hub, false);
         for message in instructions.warnings {
@@ -159,7 +166,12 @@ impl Thread {
         } = session;
         let opening = messages.is_empty().then(|| {
             let instructions = instructions::load(&config.home, &config.context.root);
-            prompt::opening(&config.context.root, &config.context.shell, &instructions)
+            prompt::opening(
+                &config.context.root,
+                &config.context.shell,
+                &instructions,
+                &config.skills,
+            )
         });
         let hub = Hub::new(meta.id.clone(), events, writer);
         Ok(Self::spawn(config, meta, messages, opening, hub, true))
@@ -223,6 +235,7 @@ impl Thread {
         }
         let closing = CancellationToken::new();
         let worker = Worker {
+            session_id: meta.id.clone(),
             tools: offered_tools(&config.tools, &meta.tools),
             specs: meta.tools,
             system: meta.system,

@@ -22,6 +22,7 @@ dirs.workspace = true
 futures-util.workspace = true
 keyring.workspace = true
 poney-engine.workspace = true
+poney-mcp.workspace = true
 poney-protocol.workspace = true
 poney-providers.workspace = true
 poney-sandbox.workspace = true

@@ -19,6 +19,7 @@ poney-protocol = { path = "crates/poney-protocol" }
 poney-store = { path = "crates/poney-store" }
 poney-providers = { path = "crates/poney-providers" }
 poney-sandbox = { path = "crates/poney-sandbox" }
+poney-mcp = { path = "crates/poney-mcp" }
 poney-tools = { path = "crates/poney-tools" }
 poney-engine = { path = "crates/poney-engine" }
 
@@ -34,12 +35,19 @@ globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 htmd = "0.8"
+http = "1"
 ignore = "0.4"
 keyring = "4"
 nix = { version = "0.32", features = ["signal"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls", "system-proxy"] }
+rmcp = { version = "3.16", default-features = false, features = [
+    "client",
+    "reqwest",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+] }
 rpassword = "7"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
@@ -54,6 +62,7 @@ toml = "1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v7"] }
+which = "8"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -64,6 +73,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
 ] }
+yaml_serde = "0.10"
 
 [profile.dev]
 debug = "line-tables-only"
