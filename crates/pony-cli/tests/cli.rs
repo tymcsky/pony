@@ -254,7 +254,7 @@ fn a_session_in_a_copy_leaves_the_project_alone() {
 
 #[test]
 fn an_agent_does_a_part_of_the_work() {
-    let task = json!({"name": "reader", "task": "What does bug.txt say?", "background": true});
+    let task = json!({"name": "reader", "task": "What does bug.txt say?"});
     let server = Server::start(vec![
         call("agent", task),
         call("read_file", json!({"path": "bug.txt"})),

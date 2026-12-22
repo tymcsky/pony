@@ -310,6 +310,11 @@ impl Gate {
         self.grants.lock().unwrap().push(grant);
     }
 
+    /// Whether nothing may be changed, whatever the mode is.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     pub fn mode(&self) -> Mode {
         *self.mode.lock().unwrap()
     }

@@ -1,6 +1,6 @@
 //! The tools with which a thread uses its agents.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use async_trait::async_trait;
 use pony_protocol::{AgentState, model::ToolSpec};
@@ -160,7 +160,9 @@ impl Tool for MessageAgent {
             description:
                 "Tells one of your agents something and returns its next answer. An agent \
                           that is done still knows its task and what it found, so use this for a \
-                          question about its answer or for more work on the same thing."
+                          question about its answer or for more work on the same thing. One \
+                          that still works, or has not begun, gets the message too. Use that, in \
+                          the background, to pass on what another agent found."
                     .into(),
             input_schema: json!({
                 "type": "object",
@@ -205,7 +207,7 @@ impl Tool for MessageAgent {
 #[async_trait]
 impl Action for Message {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
-        match self.agents.tell(&self.agent, &self.text) {
+        match self.agents.tell(&self.agent, &self.text, false) {
             Err(message) => ToolOutput::error(message),
             Ok(()) => {
                 let wait = !self.background;
@@ -223,12 +225,20 @@ async fn answer(
     context: &ToolContext,
     running: &Running,
 ) -> ToolOutput {
-    // Without a user, Pony ends with the parent's answer, so nothing can go on after it.
-    if !wait && agents.base().approvals == Approvals::Ask {
+    if !wait {
+        // Without a user, Pony ends with the parent's turn, so that has to go on until then.
+        if agents.base().approvals == Approvals::Decline {
+            agent.awaited.store(true, Ordering::Relaxed);
+        }
         return ToolOutput::ok("It works in the background now. You get its answer in a note.");
     }
     let mut report = agent.report.subscribe();
     let mut user = agents.user_waits.subscribe();
+    let mut finished = agents.finished.subscribe();
+    let another = async {
+        let _ = finished.changed().await;
+        tokio::time::sleep(agents.grace).await;
+    };
     let stopped = tokio::select! {
         biased;
         _ = report.wait_for(Option::is_some) => false,
@@ -238,6 +248,16 @@ async fn answer(
                 "The person wrote something, so you no longer wait for this agent. It goes on in \
                  the background, and you get its answer in a note.",
             );
+        }
+        () = another => {
+            agent.awaited.store(true, Ordering::Relaxed);
+            // It may have finished just now.
+            if agent.report.borrow().is_none() {
+                return ToolOutput::ok(
+                    "It is not done yet, but another agent is. You get its answer in a note.",
+                );
+            }
+            false
         }
     };
     if stopped {

@@ -178,7 +178,7 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
         case "tool_call": {
           const { tool, title, input, output, diff } = item;
           // For the model it is an error that the answer is missing. For the user nothing failed.
-          const stopped = item.status === "failed" && /^\[(?:The person stopped this agent|It was stopped)\./.test(output);
+          const stopped = item.status === "failed" && /^\[(?:The person stopped this agent|It was stopped)[. ]/.test(output);
           const status = stopped ? "cancelled" : item.status;
           const startedAt = old?.kind === "tool" ? old.startedAt : at_ms;
           const endedAt = done ? at_ms : undefined;
@@ -345,6 +345,7 @@ const KINDS: [string[], string, string, string][] = [
   [["web_fetch"], "Loaded", "page", "pages"],
   [["web_search"], "Searched the web", "time", "times"],
   [["agent"], "Started", "agent", "agents"],
+  [["message_agent"], "Wrote to", "agent", "agents"],
 ];
 
 /** One line for a group of tool calls, such as "Read 3 files, ran a command". */

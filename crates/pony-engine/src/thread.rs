@@ -687,6 +687,12 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
             true => worker.compact(&cancel, false).await,
             false => worker.run(&cancel).await,
         };
+        // Nobody waits for them any more.
+        if !matches!(result, Ok(TurnStatus::Completed))
+            && let Some(agents) = &worker.config.agents
+        {
+            agents.stop_awaited().await;
+        }
         let status = match result {
             Ok(status) => status,
             Err(message) => {

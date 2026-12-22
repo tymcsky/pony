@@ -26,7 +26,7 @@ const MAX_LIST_BYTES: usize = 3_000;
 /// Tools with which something can be changed.
 const CHANGING: [&str; 3] = ["edit_file", "write_file", "shell"];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Role {
     pub name: String,
     pub description: String,

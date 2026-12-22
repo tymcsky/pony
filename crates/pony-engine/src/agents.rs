@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -24,7 +24,7 @@ use pony_protocol::{
 use pony_store::Store;
 use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
 use tokio::sync::{
-    OnceCell, Semaphore,
+    OnceCell, Semaphore, SemaphorePermit,
     mpsc::{UnboundedReceiver, unbounded_channel},
     watch,
 };
@@ -103,6 +103,7 @@ pub struct Agents {
     list: Mutex<Vec<Arc<Agent>>>,
     /// Limits how many work at the same time.
     places: Semaphore,
+    max_running: usize,
     /// Held while an agent changes the project: by one that has no copy as long as it works, and by
     /// the others while their changes are merged.
     changing: Semaphore,
@@ -117,6 +118,13 @@ pub struct Agents {
     copying: tokio::sync::Mutex<bool>,
     /// Whether the user wrote something that the parent has not seen. The parent then stops waiting.
     user_waits: watch::Sender<bool>,
+    /// How many answers there were. A call that waits for one agent ends when another one is done,
+    /// so that the parent can use that answer, and pass on what the others need.
+    finished: watch::Sender<u64>,
+    /// How many of them there were when the parent last heard who still works.
+    told: AtomicU64,
+    /// How long such a call still waits, because agents often finish together.
+    pub(crate) grace: Duration,
     closing: CancellationToken,
 }
 
@@ -137,6 +145,13 @@ struct Agent {
     stop: Mutex<CancellationToken>,
     /// Whether it was the person who stopped it.
     stopped_by_person: AtomicBool,
+    /// Whether its answer does not make an idle parent work. That is so if the person gave it the
+    /// work, or stopped the parent. The parent then hears about it together with the next message.
+    quiet: AtomicBool,
+    /// Whether the parent's turn goes on until it is done, although the call has ended.
+    awaited: AtomicBool,
+    /// What it was told before it began, and whether the person said it.
+    early: Mutex<Vec<(String, bool)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +166,7 @@ impl Agents {
             base: OnceLock::new(),
             list: Mutex::default(),
             places: Semaphore::new(settings.max_running.max(1)),
+            max_running: settings.max_running.max(1),
             changing: Semaphore::new(1),
             copies: settings.copies,
             model: settings.model.clone(),
@@ -158,6 +174,10 @@ impl Agents {
             roles,
             copying: tokio::sync::Mutex::default(),
             user_waits: watch::Sender::new(false),
+            finished: watch::Sender::new(0),
+            told: AtomicU64::new(0),
+            // Slow machines must not change the order in tests.
+            grace: Duration::from_secs(if cfg!(test) { 60 } else { 1 }),
             closing: CancellationToken::new(),
         }
     }
@@ -291,10 +311,28 @@ impl Agents {
         }
     }
 
-    /// Whether an agent has finished whose answer the parent does not know yet.
+    /// Whether an agent has finished whose answer the parent has to go on with.
     pub(crate) fn has_news(&self) -> bool {
         let list = self.list.lock().unwrap();
-        list.iter().any(|agent| agent.has_news())
+        let counts = |agent: &Arc<Agent>| agent.has_news() && !agent.quiet.load(Ordering::Relaxed);
+        list.iter().any(counts)
+    }
+
+    /// How many agents work at the same time, as far as that is known.
+    pub(crate) async fn at_once(&self) -> usize {
+        let base = self.base();
+        let model = match (&self.model, base.parent.upgrade()) {
+            (Some(model), _) => model.clone(),
+            (None, Some(parent)) => parent.model().0,
+            (None, None) => return self.max_running,
+        };
+        let server = find_server(&base.server, &base.other_servers, &base.models, &model);
+        let Ok((Server { provider, lane }, _)) = server else {
+            return self.max_running;
+        };
+        lane.set_limit(provider.parallel_requests().await);
+        let limit = lane.limit().unwrap_or(self.max_running);
+        limit.min(self.max_running)
     }
 
     /// The answers of agents that finished in the background, for the parent.
@@ -305,13 +343,69 @@ impl Agents {
             if let Some(report) = agent.take_report() {
                 let name = agent.info().name;
                 let text = clip(&agent.for_parent(&report), max_bytes.min(MAX_ANSWER_BYTES));
-                news.push(format!(
-                    "The agent {name} is no longer working. This is its answer, not a message from \
-                     the person:\n{text}"
-                ));
+                let by_person = agent.quiet.load(Ordering::Relaxed);
+                let what = match by_person && report.state == AgentState::Done {
+                    true => {
+                        format!("The person gave the agent {name} more to do. This is its answer")
+                    }
+                    false => format!("The agent {name} is no longer working. This is its answer"),
+                };
+                news.push(format!("{what}, not a message from the person:\n{text}"));
             }
         }
         news
+    }
+
+    fn awaited(&self) -> Vec<Arc<Agent>> {
+        let list = self.list.lock().unwrap();
+        let mut agents = list.clone();
+        agents.retain(|a| a.awaited.load(Ordering::Relaxed) && a.report.borrow().is_none());
+        agents
+    }
+
+    /// Whether the parent's turn has to go on because of an agent that is not done.
+    pub(crate) fn awaits_any(&self) -> bool {
+        !self.awaited().is_empty()
+    }
+
+    /// Lets the parent's turn end before its agents are done. Their answers start a new one.
+    pub(crate) fn let_go(&self) {
+        for agent in self.awaited() {
+            agent.awaited.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops the agents that a turn was waiting for.
+    pub(crate) async fn stop_awaited(&self) {
+        let agents = self.awaited();
+        for agent in &agents {
+            agent.quiet.store(true, Ordering::Relaxed);
+            agent.stop.lock().unwrap().cancel();
+        }
+        for agent in agents {
+            let _ = agent.report.subscribe().wait_for(Option::is_some).await;
+        }
+    }
+
+    /// Tells the parent what to do with an answer while other agents still work. `None` if there was
+    /// no answer since the last time.
+    pub(crate) fn still_working(&self) -> Option<String> {
+        let finished = *self.finished.borrow();
+        if self.told.swap(finished, Ordering::Relaxed) == finished {
+            return None;
+        }
+        let line = |agent: &Arc<Agent>| {
+            let AgentInfo {
+                name, state, task, ..
+            } = agent.info();
+            let state = match state {
+                AgentState::Waiting => "has not begun",
+                _ => "working",
+            };
+            format!("- {name} ({state}): {task}")
+        };
+        let lines: Vec<_> = self.awaited().iter().map(line).collect();
+        (!lines.is_empty()).then(|| prompt::still_working(&lines.join("\n")))
     }
 
     /// What a summary of the parent's conversation must not lose.
@@ -366,14 +460,17 @@ impl Agents {
             list.push(agent.clone());
             agent
         };
-        self.begin(&agent, first);
+        self.begin(&agent, first, false);
         Ok(agent)
     }
 
-    fn begin(self: &Arc<Self>, agent: &Arc<Agent>, text: String) {
+    fn begin(self: &Arc<Self>, agent: &Arc<Agent>, text: String, by_person: bool) {
         let stop = self.closing.child_token();
         *agent.stop.lock().unwrap() = stop.clone();
         agent.stopped_by_person.store(false, Ordering::Relaxed);
+        agent.quiet.store(by_person, Ordering::Relaxed);
+        agent.awaited.store(false, Ordering::Relaxed);
+        agent.early.lock().unwrap().clear();
         *agent.reported.lock().unwrap() = false;
         agent.report.send_replace(None);
         self.set_state(agent, AgentState::Waiting);
@@ -382,6 +479,7 @@ impl Agents {
             let report = agents.work(&agent, text, &stop).await;
             agents.set_state(&agent, report.state);
             agent.report.send_replace(Some(report));
+            agents.finished.send_modify(|count| *count += 1);
             if let Some(parent) = agents.base().parent.upgrade() {
                 parent.wake();
             }
@@ -450,7 +548,7 @@ impl Agents {
         };
         match command {
             Command::SendMessage { text, images } if images.is_empty() => {
-                self.tell(&agent, &text)?;
+                self.tell(&agent, &text, true)?;
             }
             Command::SendMessage { .. } => return Err("Agents cannot get images.".into()),
             Command::Interrupt => agent.stop_for_person(),
@@ -459,31 +557,52 @@ impl Agents {
         Ok(true)
     }
 
-    /// Tells an agent something. One that is done takes up its work again.
+    /// Passes on what the user tells an agent. One that is done takes up its work again.
     pub fn message(self: &Arc<Self>, name: &str, text: &str) -> Result<(), String> {
         let agent = self.find(name)?;
-        self.tell(&agent, text)
+        self.tell(&agent, text, true)
     }
 
-    fn tell(self: &Arc<Self>, agent: &Arc<Agent>, text: &str) -> Result<(), String> {
+    fn tell(
+        self: &Arc<Self>,
+        agent: &Arc<Agent>,
+        text: &str,
+        by_person: bool,
+    ) -> Result<(), String> {
         // While this is held, an agent that is about to finish cannot do so.
         let state = agent.info.lock().unwrap();
         match state.state {
             AgentState::Working => {
-                if let Some(thread) = &*agent.thread.lock().unwrap() {
-                    thread.send(Command::SendMessage {
-                        text: text.into(),
-                        images: Vec::new(),
-                    });
-                }
+                self.pass_on(agent, text, by_person);
                 Ok(())
             }
-            AgentState::Waiting => Err("It has not started yet. Tell it later.".into()),
+            AgentState::Waiting => {
+                let mut early = agent.early.lock().unwrap();
+                early.push((text.into(), by_person));
+                Ok(())
+            }
             _ => {
                 drop(state);
-                self.begin(agent, text.into());
+                self.begin(agent, text.into(), by_person);
                 Ok(())
             }
+        }
+    }
+
+    /// Tells an agent something in the middle of its work.
+    fn pass_on(&self, agent: &Agent, text: &str, by_person: bool) {
+        let text = match by_person {
+            true => text.into(),
+            false => {
+                let in_copy = matches!(agent.copy.get(), Some(Some(_)));
+                prompt::from_lead(in_copy.then_some(&self.base().root), text)
+            }
+        };
+        if let Some(thread) = &*agent.thread.lock().unwrap() {
+            thread.send(Command::SendMessage {
+                text,
+                images: Vec::new(),
+            });
         }
     }
 
@@ -506,6 +625,12 @@ impl Agents {
             effort = own.and_then(|own| own.effort).unwrap_or(effort);
         }
         (model, effort)
+    }
+
+    /// Waits until one more agent may work.
+    async fn place(&self, agent: &Agent) -> (Option<SemaphorePermit<'_>>, Option<Place>) {
+        let place = self.places.acquire().await.ok();
+        (place, self.place_at_server(agent).await)
     }
 
     /// Waits until the agent's server has time for it. `None` if the model cannot be used, which its
@@ -596,12 +721,7 @@ impl Agents {
                 (Kind::Work, None) => Some(self.changing.acquire().await),
                 _ => None,
             };
-            let place = async || {
-                (
-                    self.places.acquire().await,
-                    self.place_at_server(agent).await,
-                )
-            };
+            let place = async || self.place(agent).await;
             // One that waits for the folder should not take a place. But others that have a place
             // may need the folder to merge their copies, and then the place has to come first.
             let (changing, place) = match self.copies {
@@ -613,7 +733,7 @@ impl Agents {
             };
             (changing, place, copy)
         };
-        let (_changing, _place, copy) = tokio::select! {
+        let (_changing, place, copy) = tokio::select! {
             biased;
             () = stop.cancelled() => return stopped(),
             places = places => places,
@@ -645,9 +765,25 @@ impl Agents {
             });
             events
         };
+        {
+            // From here on, messages go to its thread.
+            let mut info = agent.info.lock().unwrap();
+            info.state = AgentState::Working;
+            for (text, by_person) in agent.early.lock().unwrap().drain(..) {
+                self.pass_on(agent, &text, by_person);
+            }
+        }
         self.set_state(agent, AgentState::Working);
         let mut rounds = 0;
+        let mut place = Some(place);
         loop {
+            if place.is_none() {
+                place = tokio::select! {
+                    biased;
+                    () = stop.cancelled() => None,
+                    place = self.place(agent) => Some(place),
+                };
+            }
             let mut report = self.follow(agent, &mut events, stop).await;
             let more = || {
                 let thread = agent.thread.lock().unwrap();
@@ -658,6 +794,8 @@ impl Agents {
             }
             if let Some(copy) = copy {
                 rounds += 1;
+                // The user may have to agree first, and others can work until then.
+                place = None;
                 match self.bring_back(agent, copy, report, rounds, stop).await {
                     Ok(done) => report = done,
                     Err(conflicts) => {
@@ -823,6 +961,9 @@ impl Agent {
             reported: Mutex::new(true),
             stop: Mutex::default(),
             stopped_by_person: AtomicBool::new(false),
+            quiet: AtomicBool::new(false),
+            awaited: AtomicBool::new(false),
+            early: Mutex::default(),
         }
     }
 
@@ -872,7 +1013,10 @@ impl Agent {
                 "[The person stopped this agent. Do not start it or its task again unless they \
                  ask. Go on with the rest, and say what is missing without it.] {text}"
             ),
-            AgentState::Stopped => format!("[It was stopped.] {text}"),
+            AgentState::Stopped => format!(
+                "[It was stopped together with your turn. You can use agents again for what the \
+                 person asks next.] {text}"
+            ),
             _ => text.into(),
         }
     }

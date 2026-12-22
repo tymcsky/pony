@@ -1,5 +1,7 @@
 //! Sub-agents, with a scripted model.
 
+use std::time::Duration;
+
 use pony_protocol::{AgentState, model::Block};
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
@@ -526,8 +528,13 @@ async fn the_user_can_open_the_conversation_of_an_agent() {
     assert!(client.thread.subscribe_agent("other", 0).is_none());
     assert!(client.thread.send_to_agent(&id, message("more")).unwrap());
     while !said(&[later.recv().await.unwrap()], "second") {}
-    // The main conversation hears about it.
+    // The main conversation does not work because of it, but hears about it with the next message.
+    let done =
+        |e: &Event| matches!(e, Event::AgentChanged { agent } if agent.state == AgentState::Done);
+    client.until(done).await;
+    client.say("and?");
     client.turn().await;
+    assert_eq!(main_requests(&f).len(), 3);
     assert!(
         main_requests(&f)
             .last()
@@ -600,4 +607,173 @@ async fn an_agent_can_use_a_model_on_another_server() {
     let requests = f.requests();
     let answer = results(&requests[3][2])[0].1;
     assert!(answer.contains("cloud cannot be used: no key"), "{answer}");
+}
+
+#[tokio::test]
+async fn an_answer_can_be_passed_on_to_agents_that_still_work_or_have_not_begun() {
+    let tell = |name: &str| {
+        let input = json!({"name": name, "message": "It is called fire().", "background": true});
+        ("message_agent", input)
+    };
+    let barrier = Arc::new(Barrier::new(2));
+    let f = fixture(
+        vec![
+            Step::Call(vec![
+                agent("quick", "TASK-1", "explore"),
+                agent("slow", "TASK-2", "explore"),
+                agent("late", "TASK-3", "explore"),
+            ]),
+            Step::Call(vec![tell("slow"), tell("late")]),
+            Step::Say("Waiting."),
+            Step::Say("Waiting for the last one."),
+            Step::Say("Done."),
+        ],
+        vec![
+            ("TASK-1", vec![Step::Say("It is fire().")]),
+            (
+                "TASK-2",
+                vec![Step::Meet(barrier.clone(), "hm"), Step::Say("used it")],
+            ),
+            ("TASK-3", vec![Step::Say("used it too")]),
+        ],
+        None,
+    );
+    let settings = AgentSettings {
+        max_running: 1,
+        ..AgentSettings::default()
+    };
+    let mut agents = Agents::new(&settings, Roles::default());
+    agents.grace = Duration::ZERO;
+    let config = ThreadConfig {
+        agents: Some(Arc::new(agents)),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let waits = |e: &Event| matches!(e, Event::Activity { message } if message.contains("agents"));
+    client.until(waits).await;
+    let requests = main_requests(&f);
+    let text = requests[1][2].content.iter().filter_map(|b| match b {
+        Block::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    let text: String = text.collect();
+    let answers = results(&requests[1][2]);
+    assert_eq!(answers[0].1, "It is fire().");
+    assert!(answers[1].1.contains("not done yet"));
+    assert!(text.contains("- late (has not begun): TASK-3"), "{text}");
+    // It is not told again who works, because there is nothing new.
+    let last = requests[2].last().unwrap();
+    assert!(
+        last.content
+            .iter()
+            .all(|b| matches!(b, Block::ToolResult { .. }))
+    );
+
+    barrier.wait().await;
+    let (status, _) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    for task in ["TASK-2", "TASK-3"] {
+        let told = f.requests().into_iter().any(|messages| {
+            let heard = |m: &Message| m.text().contains("It is called fire().");
+            messages[0].text().contains(task) && messages.iter().any(heard)
+        });
+        assert!(told, "{task}");
+    }
+    let last = main_requests(&f).pop().unwrap();
+    assert!(last.iter().any(|m| m.text().contains("used it too")));
+    assert!(
+        client
+            .thread
+            .agents()
+            .iter()
+            .all(|a| a.state == AgentState::Done)
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_turn_that_waits_stops_its_agents() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![
+                agent("quick", "TASK-1", "explore"),
+                agent("slow", "TASK-2", "explore"),
+            ]),
+            Step::Say("Waiting."),
+            Step::Say("Yes."),
+        ],
+        vec![
+            ("TASK-1", vec![Step::Say("found it")]),
+            ("TASK-2", vec![Step::Hang("hm")]),
+        ],
+        None,
+    );
+    let mut agents = Agents::new(&AgentSettings::default(), Roles::default());
+    agents.grace = Duration::ZERO;
+    let config = ThreadConfig {
+        agents: Some(Arc::new(agents)),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let waits = |e: &Event| matches!(e, Event::Activity { message } if message.contains("agents"));
+    client.until(waits).await;
+    client.thread.send(Command::Interrupt);
+    assert_eq!(client.turn().await.0, TurnStatus::Interrupted);
+    assert_eq!(client.thread.agents()[1].state, AgentState::Stopped);
+    // It begins to work again only when the person writes.
+    client.say("still there?");
+    client.turn().await;
+    let requests = main_requests(&f);
+    assert_eq!(requests.len(), 3);
+    let last = requests[2].last().unwrap().text();
+    assert!(last.contains("You can use agents again"), "{last}");
+}
+
+#[tokio::test]
+async fn an_agent_that_explores_goes_on_in_plan_mode() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![agent("reader", "TASK-1", "explore")]),
+            Step::Say("Done."),
+        ],
+        vec![("TASK-1", vec![Step::Say("found it")])],
+        Some(2),
+    );
+    let config = with_agents(&f);
+    config.gate.set_mode(Mode::Plan);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    client.turn().await;
+    let requests = f.requests();
+    let task = requests.iter().find(|m| m[0].text().contains("TASK-1"));
+    assert!(!task.unwrap()[0].text().contains("The permission mode"));
+    assert!(
+        main_requests(&f)[0][0]
+            .text()
+            .contains("2 agents work at the same time")
+    );
+}
+
+#[tokio::test]
+async fn without_a_user_a_turn_goes_on_until_agents_in_the_background_are_done() {
+    let input = json!({"name": "one", "task": "TASK-1", "background": true});
+    let f = fixture(
+        vec![
+            Step::Call(vec![("agent", input)]),
+            Step::Say("Waiting."),
+            Step::Say("Done."),
+        ],
+        vec![("TASK-1", vec![Step::Say("found it")])],
+        None,
+    );
+    let mut config = with_agents(&f);
+    config.approvals = Approvals::Decline;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = main_requests(&f);
+    assert!(results(&requests[1][2])[0].1.contains("in the background"));
+    let heard = |m: &Message| m.text().contains("found it");
+    assert!(requests.last().unwrap().iter().any(heard));
 }

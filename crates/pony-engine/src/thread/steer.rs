@@ -9,6 +9,8 @@ use std::{
 use pony_protocol::model::Message;
 use serde_json::Value;
 
+use crate::prompt::without_notes;
+
 /// How often in a row the model is asked to go on after it stopped too early.
 const MAX_NUDGES: u32 = 2;
 /// After how many replies in a row with nothing but repeated calls the model is told.
@@ -275,11 +277,12 @@ impl Steer {
             return Course::Fine;
         }
         if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.requests.is_empty() {
-            let short = |text: &String| match text.char_indices().nth(MAX_REQUEST_CHARS) {
+            let short = |text: &str| match text.char_indices().nth(MAX_REQUEST_CHARS) {
                 Some((end, _)) => format!("{} [...]", &text[..end]),
-                None => text.clone(),
+                None => text.to_owned(),
             };
-            let requests: Vec<String> = self.requests.iter().map(short).collect();
+            let requests = self.requests.iter().map(|text| short(without_notes(text)));
+            let requests: Vec<String> = requests.collect();
             return Course::Note(format!(
                 "You have taken {} steps. The request was:\n{}\nLook at it as a whole. If it needs \
                  parts that do not exist yet, write a simple version of them next, before you \

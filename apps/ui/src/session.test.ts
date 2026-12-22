@@ -134,6 +134,8 @@ test("files that an answer names are told apart from other code", () => {
 test("an agent that the user stopped has not failed", () => {
   const item = { ...tool("a", "agent"), status: "failed", output: "[The person stopped this agent. Do not start it again.]" } as Item;
   expect(run(done(item)).entries).toMatchObject([{ status: "cancelled" }]);
+  const together = { ...item, output: "[It was stopped together with your turn.] Hm" } as Item;
+  expect(run(done(together)).entries).toMatchObject([{ status: "cancelled" }]);
 });
 
 test("the side chat keeps to itself", () => {

@@ -99,6 +99,11 @@ impl Lane {
         self.changed.notify_waiters();
     }
 
+    /// How many requests the server works on at once. `None` if that is not known, or has no limit.
+    pub fn limit(&self) -> Option<usize> {
+        self.state().limit
+    }
+
     /// Takes in what the user set, after the settings have changed.
     pub fn fix_limit(&self, limit: Option<usize>) {
         let changed = std::mem::replace(&mut self.state().fixed, limit) != limit;
