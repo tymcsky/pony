@@ -101,6 +101,10 @@ impl Shell {
                 let encoding = if is_old { OLD_ENCODING } else { "" };
                 let translated = is_old.then(|| and_then(script)).flatten();
                 let script = translated.as_deref().unwrap_or(script);
+                let script = match is_old {
+                    true => without_mark(script),
+                    false => script.into(),
+                };
                 args.extend(["-OutputFormat", "Text", "-Command"].map(OsString::from));
                 // Write UTF-8, and report whether the last command failed, as Bash does. `exit` would
                 // throw away a table that is not printed yet, so the code is only set. Windows
@@ -137,6 +141,26 @@ foreach ($PonyType in [Text.Encoding], [psobject].Assembly.GetType('System.Manag
 foreach ($PonyField in $PonyType.GetFields('NonPublic, Static')) { \
 if ($PonyField.Name -like '*defaultEncoding') { $PonyField.SetValue($null, $PonyUtf8) } } }; \
 $PSDefaultParameterValues['Out-File:Encoding'] = 'Default' } catch { $Error.Clear() }\n";
+
+/// Asks for the encoding that [`OLD_ENCODING`] sets instead of `-Encoding utf8`, which puts a mark in
+/// front of the file.
+fn without_mark(script: &str) -> String {
+    const OPTION: &str = "-encoding";
+    let lower = script.to_ascii_lowercase();
+    let (mut output, mut done) = (String::new(), 0);
+    for (start, _) in lower.match_indices(OPTION) {
+        let rest = &lower[start + OPTION.len()..];
+        let value = rest.trim_start_matches([' ', ':']);
+        let end = value.find(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        if value.len() < rest.len() && matches!(&value[..end.unwrap_or(value.len())], "utf8") {
+            let value = lower.len() - value.len();
+            output.push_str(&script[done..value]);
+            output.push_str("Default");
+            done = value + "utf8".len();
+        }
+    }
+    output + &script[done..]
+}
 
 /// Writes `a && b` so that Windows PowerShell understands it. `None` if there is nothing to do, or if
 /// the script is not plain enough to be sure.
@@ -660,6 +684,12 @@ mod tests {
                     "bθ—",
                     false,
                 ),
+                (
+                    "Set-Content m.txt 'mark' -Encoding utf8; \
+                     \"first $([IO.File]::ReadAllBytes(\"$PWD/m.txt\")[0])\"",
+                    "first 109",
+                    false,
+                ),
             ] {
                 if command.contains("u.txt") {
                     std::fs::write(context.root.join("u.txt"), "aθ—").unwrap();
@@ -678,6 +708,21 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn utf8_is_written_without_a_mark() {
+        for (script, expected) in [
+            ("sc a.js x -Encoding utf8", "sc a.js x -Encoding Default"),
+            (
+                "gc a -encoding:UTF8 | Out-File é -Encoding  utf8 -Append",
+                "gc a -encoding:Default | Out-File é -Encoding  Default -Append",
+            ),
+            ("sc a x -Encoding utf8BOM", "sc a x -Encoding utf8BOM"),
+            ("sc a x -Encoding ascii", "sc a x -Encoding ascii"),
+        ] {
+            assert_eq!(without_mark(script), expected);
+        }
     }
 
     #[cfg(unix)]
