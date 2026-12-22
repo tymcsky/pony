@@ -1,0 +1,461 @@
+//! The background process: it holds sessions for all clients, so that they outlive a terminal.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use clap::Subcommand;
+use pony_daemon::{Client, Listener, Service, build_of, serve};
+use pony_engine::{Approvals, Lane, Settings, Skills, Thread, settings};
+use pony_protocol::{
+    Effort, Event, EventEnvelope,
+    daemon::{
+        BackgroundCommand, ModelChoice, PROTOCOL, ProjectInfo, Request, SessionInfo, SessionState,
+        SkillChoice, Welcome,
+    },
+};
+use pony_providers::MODELS;
+use pony_store::{KnownInfos, Store};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
+
+use crate::{
+    Options,
+    setup::{self, Folders, Session},
+};
+
+/// How long the process stays when nobody uses it.
+const IDLE: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Subcommand)]
+pub enum Action {
+    /// Show whether it runs, and its sessions
+    Status,
+    /// Stop it, with everything that it works on. The sessions stay saved
+    Stop,
+    /// Be the background process
+    #[command(hide = true)]
+    Run,
+}
+
+pub async fn run(folders: &Folders, action: &Action) -> anyhow::Result<ExitCode> {
+    match action {
+        Action::Status => status(&folders.home).await,
+        Action::Stop => match Client::stop(&folders.home).await {
+            Ok(true) => println!("Stopped the background process."),
+            Ok(false) => println!("The background process does not run."),
+            Err(message) => anyhow::bail!(message),
+        },
+        Action::Run => {
+            // Another one may have been faster.
+            if let Some(listener) = Listener::open(&folders.home)? {
+                let service = Arc::new(Daemon::new(folders.home.clone())?);
+                serve(listener, service, IDLE).await?;
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn status(home: &Path) {
+    let (client, welcome, _incoming) = match Client::connect_running(home, "status").await {
+        Ok(connection) => connection,
+        Err(error) => return println!("Not connected: {error}."),
+    };
+    println!(
+        "Runs as process {}, version {}, from {}",
+        welcome.pid,
+        welcome.version,
+        welcome.program.display()
+    );
+    let sessions = client.list(None).await.unwrap_or_default();
+    for session in sessions.iter().filter(|session| session.loaded) {
+        let state = match session.state {
+            SessionState::Idle => "idle",
+            SessionState::Working => "working",
+            SessionState::NeedsYou => "needs you",
+        };
+        let title = session.name.as_ref().unwrap_or(&session.preview);
+        let title = crate::text::printable(title);
+        println!("  {state:<9}  {title}  ({})", session.cwd.display());
+    }
+}
+
+struct Daemon {
+    home: PathBuf,
+    store: Store,
+    program: PathBuf,
+    /// Taken at the start, because an update replaces the file.
+    build: String,
+    loaded: Mutex<HashMap<String, Arc<Loaded>>>,
+    /// Held while a session is loaded or unloaded, so that this happens only once.
+    loading: tokio::sync::Mutex<()>,
+    known: Mutex<KnownInfos>,
+    /// Sessions that use the same server wait for each other.
+    lanes: Mutex<HashMap<String, Arc<Lane>>>,
+    changes: broadcast::Sender<SessionInfo>,
+}
+
+struct Loaded {
+    session: Session,
+    /// `None` once it is closed.
+    thread: Mutex<Option<Thread>>,
+    info: Mutex<SessionInfo>,
+}
+
+impl Loaded {
+    /// What the session looks like now.
+    fn info(&self) -> SessionInfo {
+        let mut info = self.info.lock().unwrap().clone();
+        if let Some(thread) = &*self.thread.lock().unwrap() {
+            let totals = thread.totals();
+            (info.model, info.effort) = thread.model();
+            info.mode = thread.mode();
+            info.usage = totals.usage;
+            info.cost_usd = totals.cost_usd;
+            info.cost_incomplete = totals.cost_incomplete;
+            info.context_limit = thread.context_limit();
+            info.agents = thread.agents();
+            let commands = thread.background().list().into_iter();
+            let commands = commands.map(|job| BackgroundCommand {
+                id: job.id,
+                title: job.title,
+                end: job.end,
+            });
+            info.background = commands.collect();
+        }
+        info
+    }
+
+    fn is_busy(&self) -> bool {
+        let info = self.info();
+        info.state != SessionState::Idle
+            || info.agents.iter().any(|agent| agent.state.is_active())
+            || info.background.iter().any(|command| command.end.is_none())
+    }
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    format!("{error:#}")
+}
+
+impl Daemon {
+    fn new(home: PathBuf) -> anyhow::Result<Self> {
+        let program = std::env::current_exe()?;
+        Ok(Daemon {
+            store: Store::new(home.join("sessions")),
+            home,
+            build: build_of(&program),
+            program,
+            loaded: Mutex::default(),
+            loading: tokio::sync::Mutex::default(),
+            known: Mutex::default(),
+            lanes: Mutex::default(),
+            changes: broadcast::channel(256).0,
+        })
+    }
+
+    fn find(&self, id: &str) -> Result<Arc<Loaded>, String> {
+        let loaded = self.loaded.lock().unwrap().get(id).cloned();
+        loaded.ok_or_else(|| "This session is not open.".into())
+    }
+
+    fn list(&self, cwd: Option<PathBuf>) -> Result<Vec<SessionInfo>, String> {
+        let cwd = cwd.map(|cwd| setup::folder(&cwd).unwrap_or(cwd));
+        let mut infos = {
+            let mut known = self.known.lock().unwrap();
+            self.store.infos(&mut known).map_err(text)?
+        };
+        let loaded = self.loaded.lock().unwrap().clone();
+        for info in &mut infos {
+            if let Some(loaded) = loaded.get(&info.session_id) {
+                *info = loaded.info();
+            }
+        }
+        infos.retain(|info| cwd.as_ref().is_none_or(|cwd| info.cwd == *cwd));
+        infos.sort_by_key(|info| std::cmp::Reverse(info.updated_ms));
+        Ok(infos)
+    }
+
+    fn lane(&self, settings: &Settings) -> Arc<Lane> {
+        let server = settings.base_url.clone().unwrap_or_default();
+        let new = || Arc::new(Lane::new(settings.parallel_requests));
+        let mut lanes = self.lanes.lock().unwrap();
+        lanes.entry(server).or_insert_with(new).clone()
+    }
+
+    async fn load(&self, cwd: PathBuf, options: Options) -> Result<SessionInfo, String> {
+        let folders = Folders {
+            home: self.home.clone(),
+            root: setup::folder(&cwd).map_err(text)?,
+        };
+        let mut session = Session::prepare(folders, options).await.map_err(text)?;
+        session.lane = self.lane(&session.settings);
+        let thread = session.start(Approvals::Ask).map_err(text)?;
+        let id = thread.id().to_owned();
+        let (history, events) = thread.subscribe(0);
+        let saved = self.store.read(&id).map_err(text)?;
+        let mut info = pony_store::info(&saved);
+        info.loaded = true;
+        let last = history.last().map_or(0, |event| event.seq);
+        let loaded = Arc::new(Loaded {
+            session,
+            thread: Mutex::new(Some(thread)),
+            info: Mutex::new(info),
+        });
+        self.loaded.lock().unwrap().insert(id, loaded.clone());
+        tokio::spawn(follow(loaded.clone(), events, last, self.changes.clone()));
+        let info = loaded.info();
+        let _ = self.changes.send(info.clone());
+        Ok(info)
+    }
+
+    async fn open(&self, id: &str) -> Result<SessionInfo, String> {
+        let _loading = self.loading.lock().await;
+        if let Ok(loaded) = self.find(id) {
+            return Ok(loaded.info());
+        }
+        let saved = self.store.read(id).map_err(text)?;
+        let options = Options {
+            // The user left it in this mode, and sees it.
+            mode: Some(pony_store::info(&saved).mode),
+            resume: Some(saved.meta.id.clone()),
+            ..Options::default()
+        };
+        self.load(saved.meta.cwd, options).await
+    }
+
+    async fn unload(&self, id: &str) -> Result<(), String> {
+        let _loading = self.loading.lock().await;
+        // A session that was closed already is what the client wants.
+        let Ok(loaded) = self.find(id) else {
+            return Ok(());
+        };
+        let thread = loaded.thread.lock().unwrap().take();
+        if let Some(thread) = thread {
+            thread.close().await;
+        }
+        loaded.session.mcp.close().await;
+        self.loaded.lock().unwrap().remove(id);
+        let mut info = loaded.info();
+        info.loaded = false;
+        info.state = SessionState::Idle;
+        info.background.clear();
+        let _ = self.changes.send(info);
+        Ok(())
+    }
+
+    async fn archive(&self, id: &str, archived: bool) -> Result<(), String> {
+        if let Ok(loaded) = self.find(id) {
+            if let Some(thread) = &*loaded.thread.lock().unwrap() {
+                thread.archive(archived);
+            }
+            return Ok(());
+        }
+        self.store.archive(id, archived).map_err(text)?;
+        let saved = self.store.read(id).map_err(text)?;
+        let _ = self.changes.send(pony_store::info(&saved));
+        Ok(())
+    }
+
+    fn project(&self, cwd: &Path) -> Result<ProjectInfo, String> {
+        let folders = Folders {
+            home: self.home.clone(),
+            root: setup::folder(cwd).map_err(text)?,
+        };
+        let mut settings = Settings::load(&folders.home, &folders.root).map_err(text)?;
+        let user = dirs::home_dir();
+        let mut skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
+        let mut warnings = std::mem::take(&mut settings.warnings);
+        warnings.append(&mut skills.warnings);
+        let sandbox = match settings.sandbox.enabled {
+            false => None,
+            true => match setup::open_sandbox(&folders, &settings, &skills) {
+                Ok(sandbox) => Some(sandbox),
+                Err(reason) => {
+                    warnings.push(format!("Commands run without a sandbox: {reason}."));
+                    None
+                }
+            },
+        };
+        let is_anthropic = settings.provider == settings::Api::Anthropic;
+        // Another provider's models are not known, except for the one in the settings.
+        let mut ids: Vec<String> = match is_anthropic {
+            true => MODELS.iter().map(|model| model.id.into()).collect(),
+            false => Vec::new(),
+        };
+        let model = settings.model.or_else(|| ids.first().cloned());
+        if let Some(model) = &model
+            && !ids.contains(model)
+        {
+            ids.insert(0, model.clone());
+        }
+        let models = ids.into_iter().map(|id| ModelChoice {
+            name: id.clone(),
+            id,
+            efforts: Effort::ALL.to_vec(),
+        });
+        Ok(ProjectInfo {
+            model,
+            effort: settings.effort.unwrap_or_default(),
+            models: models.collect(),
+            skills: skills
+                .all
+                .iter()
+                .map(|skill| SkillChoice {
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                })
+                .collect(),
+            trusted: settings::is_trusted(&folders.home, &folders.root).map_err(text)?,
+            sandboxed: sandbox.is_some(),
+            network_blocked: sandbox.is_some_and(|sandbox| sandbox.blocks_network()),
+            warnings,
+            cwd: folders.root,
+        })
+    }
+}
+
+/// Keeps what the list shows about a session up to date, until the session is closed.
+async fn follow(
+    loaded: Arc<Loaded>,
+    mut events: UnboundedReceiver<EventEnvelope>,
+    last: u64,
+    changes: broadcast::Sender<SessionInfo>,
+) {
+    let mut questions = HashSet::new();
+    let mut works = false;
+    while let Some(envelope) = events.recv().await {
+        if envelope.seq <= last {
+            continue;
+        }
+        match &envelope.event {
+            Event::TurnStarted { .. } => works = true,
+            Event::TurnCompleted { .. } => {
+                works = false;
+                // The questions of agents in the background stay open.
+                questions.retain(|(_, of_agent)| *of_agent);
+            }
+            Event::ApprovalRequested { approval } => {
+                questions.insert((approval.id.clone(), approval.agent.is_some()));
+            }
+            Event::ApprovalResolved { approval_id, .. } => {
+                questions.retain(|(id, _)| id != approval_id);
+            }
+            _ => {}
+        }
+        if !envelope.event.is_durable() {
+            continue;
+        }
+        let state = match (questions.is_empty(), works) {
+            (false, _) => SessionState::NeedsYou,
+            (true, true) => SessionState::Working,
+            (true, false) => SessionState::Idle,
+        };
+        {
+            let mut info = loaded.info.lock().unwrap();
+            pony_store::follow(&mut info, &envelope);
+            info.state = state;
+        }
+        // The thread counts what was used, and this must not hide a later change.
+        let shows = !matches!(
+            envelope.event,
+            Event::ItemStarted { .. } | Event::CheckpointSaved { .. }
+        );
+        if shows && loaded.thread.lock().unwrap().is_some() {
+            let _ = changes.send(loaded.info());
+        }
+    }
+}
+
+#[async_trait]
+impl Service for Daemon {
+    async fn welcome(&self) -> Welcome {
+        let loaded = self.loaded.lock().unwrap().clone();
+        Welcome {
+            protocol: PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").into(),
+            program: self.program.clone(),
+            build: self.build.clone(),
+            pid: std::process::id(),
+            busy: loaded.values().any(|loaded| loaded.is_busy()),
+        }
+    }
+
+    async fn call(&self, request: Request) -> Result<Value, String> {
+        Ok(match request {
+            Request::List { cwd } => json!(self.list(cwd)?),
+            Request::Start {
+                cwd,
+                model,
+                effort,
+                mode,
+            } => {
+                let options = Options {
+                    model,
+                    effort,
+                    mode,
+                    ..Options::default()
+                };
+                json!(self.load(cwd, options).await?)
+            }
+            Request::Open { session_id } => json!(self.open(&session_id).await?),
+            Request::Send {
+                session_id,
+                command,
+            } => {
+                let loaded = self.find(&session_id)?;
+                let thread = loaded.thread.lock().unwrap();
+                let thread = thread.as_ref().ok_or("This session was just closed.")?;
+                thread.send(command);
+                Value::Null
+            }
+            Request::Branch { session_id, name } => {
+                let id = self.store.branch(&session_id, name.as_deref());
+                json!(self.open(&id.map_err(text)?).await?)
+            }
+            Request::Archive {
+                session_id,
+                archived,
+            } => json!(self.archive(&session_id, archived).await?),
+            Request::Close { session_id } => json!(self.unload(&session_id).await?),
+            Request::Project { cwd } => json!(self.project(&cwd)?),
+            Request::Trust { cwd, trusted } => {
+                let root = setup::folder(&cwd).map_err(text)?;
+                json!(settings::set_trusted(&self.home, &root, trusted).map_err(text)?)
+            }
+            Request::Hello { .. }
+            | Request::Subscribe { .. }
+            | Request::Unsubscribe { .. }
+            | Request::Shutdown {} => {
+                return Err("This is about the connection.".into());
+            }
+        })
+    }
+
+    async fn subscribe(
+        &self,
+        session_id: &str,
+        after: u64,
+    ) -> Result<(Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>), String> {
+        let loaded = self.find(session_id)?;
+        let thread = loaded.thread.lock().unwrap();
+        let thread = thread.as_ref().ok_or("This session was just closed.")?;
+        Ok(thread.subscribe(after))
+    }
+
+    fn changes(&self) -> broadcast::Receiver<SessionInfo> {
+        self.changes.subscribe()
+    }
+
+    async fn close(&self) {
+        let ids: Vec<_> = self.loaded.lock().unwrap().keys().cloned().collect();
+        let closing = ids.iter().map(|id| self.unload(id));
+        futures_util::future::join_all(closing).await;
+    }
+}

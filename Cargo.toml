@@ -22,6 +22,7 @@ pony-sandbox = { path = "crates/pony-sandbox" }
 pony-mcp = { path = "crates/pony-mcp" }
 pony-tools = { path = "crates/pony-tools" }
 pony-engine = { path = "crates/pony-engine" }
+pony-daemon = { path = "crates/pony-daemon" }
 
 anthropic = "0.4"
 anyhow = "1"
@@ -39,7 +40,7 @@ htmd = "0.8"
 http = "1"
 ignore = "0.4"
 keyring = "4"
-nix = { version = "0.32", features = ["signal"] }
+nix = { version = "0.32", features = ["signal", "user"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls", "system-proxy"] }
@@ -63,7 +64,7 @@ tokio-util = "0.7"
 toml = "1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
-uuid = { version = "1", features = ["v7"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 which = "8"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

@@ -50,6 +50,10 @@ const NETWORK: &str = r#"(allow network*)
   (global-name "com.apple.trustd.agent"))
 "#;
 
+/// Pony's background process could approve calls for a command that reaches it.
+const NO_DAEMON: &str = r##"(deny network-outbound (remote unix-socket (path-regex #"/pony-daemon-")))
+"##;
+
 #[derive(Debug)]
 pub struct System;
 
@@ -118,6 +122,7 @@ impl System {
         }
         if options.network {
             profile.push_str(NETWORK);
+            profile.push_str(NO_DAEMON);
         }
         let mut command = Command::new(PROGRAM);
         for define in names {
