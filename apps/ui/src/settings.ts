@@ -97,6 +97,8 @@ export interface ModelForm {
   port: string;
   more: string;
   effort: string;
+  /** `true`, `false` or empty. */
+  images: string;
   numbers: Record<ModelNumber, string>;
 }
 
@@ -151,6 +153,7 @@ export function modelForm(name: string, table: Table): ModelForm {
     port: readOption(args, "port") ?? portOf(table.base_url) ?? "",
     more: joinWords(more),
     effort: table.effort ?? "",
+    images: String(table.images ?? ""),
     numbers: Object.fromEntries(MODEL_NUMBERS.map((key) => [key, String(table[key] ?? "")])) as Record<ModelNumber, string>,
   };
 }
@@ -188,6 +191,7 @@ export function modelTable(form: ModelForm, before: Table): Table {
   if (!form.name.trim()) throw new Error("Give the model a name.");
   put("model", form.model.trim());
   put("effort", form.effort);
+  put("images", form.images && form.images === "true");
   for (const key of MODEL_NUMBERS) {
     const text = form.numbers[key].trim();
     const value = Number(text);

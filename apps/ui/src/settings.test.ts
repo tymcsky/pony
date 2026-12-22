@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, readMcpJson, readPairs, splitWords } from "./settings";
 
 const ARGS = ["-m", "C:\\llama\\models\\Glimmer 1.5.gguf", "--host", "127.0.0.1", "--port", "8080", "--jinja", "--parallel", "2", "--no-kv-unified", "-ngl", "99", "-c", "196608", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--temp", "1.0", "--model-draft", "C:\\llama\\models\\dflash.gguf", "-ngld", "99", "--spec-type", "draft-dflash"];
-const GLIMMER = { base_url: "http://127.0.0.1:8080", top_k: 64, server: { program: "C:\\llama\\llama-server.exe", args: ARGS } };
+const GLIMMER = { base_url: "http://127.0.0.1:8080", top_k: 64, images: false, server: { program: "C:\\llama\\llama-server.exe", args: ARGS } };
 
 test("a model that nobody changed stays as it is", () => {
   const form = modelForm("glimmer", GLIMMER);

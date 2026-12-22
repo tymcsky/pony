@@ -151,6 +151,11 @@ const KEYS: &[(&str, Kind, &str)] = &[
         "how long a conversation can be",
     ),
     (
+        "models.<name>.images",
+        Switch,
+        "whether it can see pictures, if Pony gets that wrong",
+    ),
+    (
         "models.<name>.max_output_tokens",
         Number,
         "how long one reply can be",

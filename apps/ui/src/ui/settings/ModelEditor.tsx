@@ -153,6 +153,11 @@ export function ModelEditor({ name: before, table, isNew, onClose }: { name: str
           </Row>
         </Section>
       )}
+      <Section title="Pictures">
+        <Row label="The model can see pictures" hint="Pony asks the server. Choose it here if that is wrong.">
+          {(id) => <Select id={id} value={form.images} onChange={(images) => put({ images })} options={[["", "As the server says"], ["true", "Yes"], ["false", "No"]]} />}
+        </Row>
+      </Section>
       <Section title="Thinking">
         <Row label="Effort">{(id) => <Select id={id} value={form.effort} options={effortOptions("As in the session")} onChange={(effort) => put({ effort })} />}</Row>
         {number("max_thinking_tokens", "Thinking limit", "In tokens, for llama-server. 0 turns thinking off.", "No limit")}

@@ -578,6 +578,7 @@ cargo clippy --all-targets
 | `pony-providers` | model APIs |
 | `pony-tools` | files, search, shell, task list and web pages |
 | `pony-mcp` | tools from MCP servers |
+| `pony-local` | starts and stops the servers of local models |
 | `pony-apps` | opens and uses web pages, terminal programs and windows |
 | `pony-sandbox` | limits for commands, one method per system |
 | `pony-engine` | the agent loop, permissions and settings |
