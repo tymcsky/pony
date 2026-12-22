@@ -10,7 +10,10 @@ mod tools;
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -131,6 +134,8 @@ struct Agent {
     reported: Mutex<bool>,
     /// Stops the current work.
     stop: Mutex<CancellationToken>,
+    /// Whether it was the person who stopped it.
+    stopped_by_person: AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -297,7 +302,7 @@ impl Agents {
         for agent in agents.iter().filter(|agent| agent.has_news()) {
             if let Some(report) = agent.take_report() {
                 let name = agent.info().name;
-                let text = clip(&report.for_parent(), max_bytes.min(MAX_ANSWER_BYTES));
+                let text = clip(&agent.for_parent(&report), max_bytes.min(MAX_ANSWER_BYTES));
                 news.push(format!(
                     "The agent {name} is no longer working. This is its answer, not a message from \
                      the person:\n{text}"
@@ -366,6 +371,7 @@ impl Agents {
     fn begin(self: &Arc<Self>, agent: &Arc<Agent>, text: String) {
         let stop = self.closing.child_token();
         *agent.stop.lock().unwrap() = stop.clone();
+        agent.stopped_by_person.store(false, Ordering::Relaxed);
         *agent.reported.lock().unwrap() = false;
         agent.report.send_replace(None);
         self.set_state(agent, AgentState::Waiting);
@@ -445,7 +451,7 @@ impl Agents {
                 self.tell(&agent, &text)?;
             }
             Command::SendMessage { .. } => return Err("Agents cannot get images.".into()),
-            Command::Interrupt => agent.stop.lock().unwrap().cancel(),
+            Command::Interrupt => agent.stop_for_person(),
             _ => return Err("That is only possible in the main conversation.".into()),
         }
         Ok(true)
@@ -480,8 +486,7 @@ impl Agents {
     }
 
     pub fn stop(&self, name: &str) -> Result<(), String> {
-        let agent = self.find(name)?;
-        agent.stop.lock().unwrap().cancel();
+        self.find(name)?.stop_for_person();
         Ok(())
     }
 
@@ -813,11 +818,19 @@ impl Agent {
             report: watch::Sender::new(report),
             reported: Mutex::new(true),
             stop: Mutex::default(),
+            stopped_by_person: AtomicBool::new(false),
         }
     }
 
     fn info(&self) -> AgentInfo {
         self.info.lock().unwrap().clone()
+    }
+
+    fn stop_for_person(&self) {
+        if self.info().state.is_active() {
+            self.stopped_by_person.store(true, Ordering::Relaxed);
+        }
+        self.stop.lock().unwrap().cancel();
     }
 
     fn has_news(&self) -> bool {
@@ -840,15 +853,22 @@ impl Report {
             state: AgentState::Failed,
         }
     }
+}
 
-    fn for_parent(&self) -> String {
-        let text = match self.text.trim() {
+impl Agent {
+    /// The report as the parent gets it.
+    fn for_parent(&self, report: &Report) -> String {
+        let text = match report.text.trim() {
             "" => "(It gave no answer.)",
             text => text,
         };
-        match self.state {
+        match report.state {
             AgentState::Failed => format!("[It failed.] {text}"),
-            AgentState::Stopped => format!("[The person or you stopped it.] {text}"),
+            AgentState::Stopped if self.stopped_by_person.load(Ordering::Relaxed) => format!(
+                "[The person stopped this agent. Do not start it or its task again unless they \
+                 ask. Go on with the rest, and say what is missing without it.] {text}"
+            ),
+            AgentState::Stopped => format!("[It was stopped.] {text}"),
             _ => text.into(),
         }
     }

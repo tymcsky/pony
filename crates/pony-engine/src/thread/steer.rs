@@ -154,7 +154,12 @@ impl Steer {
             let status = entry["status"].as_str().unwrap_or("pending");
             open += usize::from(!matches!(status, "done" | "completed"));
             let title = entry["title"].as_str().unwrap_or_default();
-            list.push_str(&format!("- [{status}] {}\n", title.replace('\n', " ")));
+            let agent = match entry["agent"].as_str().map(str::trim) {
+                None | Some("") => String::new(),
+                Some(name) => format!(" (agent {name})"),
+            };
+            let line = format!("{title}{agent}").replace('\n', " ");
+            list.push_str(&format!("- [{status}] {line}\n"));
         }
         self.open = open;
         self.tasks = Some(Tasks {

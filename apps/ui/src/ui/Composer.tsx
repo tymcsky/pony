@@ -56,6 +56,17 @@ export function Composer({ view }: { view?: SessionView }) {
   const [sending, setSending] = useState(false);
   const { text, images } = draft;
   const working = !!view?.workingSince;
+  // What the user wrote before, the latest first.
+  const recalled = useRef(-1);
+  const recall = (by: number): boolean => {
+    const sent = (view?.entries ?? []).flatMap((entry) => (entry.kind === "user" && entry.text ? [entry.text] : [])).reverse();
+    if (text && text !== sent[recalled.current]) return false;
+    const next = (text ? recalled.current : -1) + by;
+    if (next < -1 || next >= sent.length) return false;
+    recalled.current = next;
+    setDraft(key, { text: sent[next] ?? "" });
+    return true;
+  };
 
   useLayoutEffect(() => {
     const area = field.current!;
@@ -238,6 +249,11 @@ export function Composer({ view }: { view?: SessionView }) {
                 return;
               }
             }
+            const by = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+            const { selectionStart, selectionEnd, value } = event.currentTarget;
+            // The arrows still move in a text of several lines.
+            const atEdge = selectionStart === selectionEnd && !value.slice(...(by === 1 ? [0, selectionStart] : [selectionEnd])).includes("\n");
+            if (by && atEdge && recall(by)) return event.preventDefault();
             if (event.key === "Tab" && event.shiftKey) {
               event.preventDefault();
               const modes = Object.keys(MODES) as Mode[];

@@ -4,6 +4,9 @@ import { createServer } from "node:http";
 export const say = (text) => [{ type: "text", text }];
 export const call = (name, input) => [{ type: "tool_use", id: `toolu_${Math.random().toString(36).slice(2)}`, name, input }];
 
+/** An answer that never ends. */
+export const hang = () => null;
+
 export async function startModel(replies) {
   const requests = [];
   const server = createServer(async (request, response) => {
@@ -12,12 +15,14 @@ export async function startModel(replies) {
     if (request.method !== "POST") return response.writeHead(404).end();
     const asked = JSON.parse(body);
     requests.push(asked);
-    const content = replies.shift() ?? say("There is nothing left to say.");
+    const reply = replies.shift();
+    const content = reply ?? (reply === null ? [] : say("There is nothing left to say."));
     response.writeHead(200, { "content-type": "text/event-stream" });
     const send = (event) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     const usage = { input_tokens: 1000, output_tokens: 1 };
     const message = { id: "msg_1", type: "message", role: "assistant", model: asked.model, content: [], stop_reason: null, stop_sequence: null, usage };
     send({ type: "message_start", message });
+    if (reply === null) return;
     for (const [index, block] of content.entries()) {
       const isText = block.type === "text";
       send({ type: "content_block_start", index, content_block: isText ? { type: "text", text: "" } : { ...block, input: {} } });
@@ -34,5 +39,5 @@ export async function startModel(replies) {
     response.end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${server.address().port}`, requests, close: () => server.close() };
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, close: () => { server.close(); server.closeAllConnections(); } };
 }

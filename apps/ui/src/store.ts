@@ -20,7 +20,7 @@ import type {
 import { type Comment, commentsMessage } from "./diff";
 import { applyEvents, emptyView, localAddresses, type SessionView } from "./session";
 
-export type Pane = "changes" | "terminal" | "browser" | "files";
+export type Pane = "tasks" | "changes" | "terminal" | "browser" | "files";
 export type Detail = "normal" | "thinking" | "verbose";
 export type Theme = "system" | "light" | "dark";
 export type Grouping = "project" | "state" | "none";
@@ -77,6 +77,10 @@ interface State extends Preferences {
   pane: Pane | null;
   paneWide: boolean;
   openFile: string | null;
+  /** The line of the open file to show. */
+  openLine: number | null;
+  /** Whether the title of the active session is being changed. */
+  naming: boolean;
   openChange: string | null;
   browserUrl: Record<string, string>;
   foundUrls: Record<string, string[]>;
@@ -132,6 +136,8 @@ export const useStore = create<State>(() => ({
   pane: null,
   paneWide: false,
   openFile: null,
+  openLine: null,
+  naming: false,
   openChange: null,
   browserUrl: {},
   foundUrls: {},
@@ -324,7 +330,7 @@ async function follow(id: string) {
 export function openSession(id: string | null) {
   const unread = { ...get().unread };
   if (id) delete unread[id];
-  set({ active: id, agent: null, unread, drawer: false, openFile: null, openChange: null });
+  set({ active: id, agent: null, unread, drawer: false, naming: false, openFile: null, openChange: null });
   if (!id) return;
   const cwd = get().sessions[id]?.cwd;
   if (cwd) {
@@ -336,7 +342,8 @@ export function openSession(id: string | null) {
 
 /** Shows the conversation of an agent instead of the one of its session. */
 export function openAgent(id: string | null) {
-  set({ agent: id });
+  // In a narrow window, the panel covers the conversation.
+  set(({ pane }) => ({ agent: id, pane: id && window.innerWidth <= 900 ? null : pane }));
   if (id && !get().views[id]) void attempt(() => subscribeAgent(id));
 }
 
@@ -371,6 +378,11 @@ function refreshChangesSoon(cwd: string) {
 
 export function send(id: string, command: Command) {
   return attempt(() => call("sessions/send", { session_id: id, command }));
+}
+
+/** The others go on, and so does the session. */
+export function stopAgent(session: string, name: string) {
+  void send(session, { type: "stop_agent", name });
 }
 
 export const NEW = "new";
@@ -485,8 +497,31 @@ export function togglePane(pane: Pane) {
   set((state) => ({ pane: state.pane === pane ? null : pane }));
 }
 
-export function showFile(path: string) {
-  set({ pane: "files", openFile: path });
+/** Opens a file that a text names. The name can leave out the folders above it. */
+export async function openFile(name: string, line?: number) {
+  const { active, sessions, folder } = get();
+  const cwd = active ? sessions[active]?.cwd : folder;
+  if (!cwd) return;
+  let path = name.replace(/\\/g, "/");
+  const root = `${cwd.replace(/\\/g, "/").replace(/\/$/, "")}/`;
+  if (path.toLowerCase().startsWith(root.toLowerCase())) path = path.slice(root.length);
+  else {
+    const found = await call("workspace/find", { cwd, query: path }).catch((): string[] => []);
+    if (!found.includes(path)) path = found.find((one) => one.endsWith(`/${path}`)) ?? path;
+  }
+  set({ pane: "files", openFile: path, openLine: line ?? null });
+}
+
+/** Returns whether it worked. */
+export async function copy(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied.");
+    return true;
+  } catch {
+    toast("The clipboard cannot be used right now.", true);
+    return false;
+  }
 }
 
 export function addComment(cwd: string, comment: Comment) {
@@ -565,12 +600,8 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       },
       {
         name: "tasks",
-        description: "Show what runs in the background",
-        run: () => {
-          const all = get().sessions[active]?.background ?? [];
-          const titles = all.filter(({ end }) => end == null).map(({ title }) => title);
-          toast(titles.length > 0 ? `In the background: ${titles.join(", ")}` : "Nothing runs in the background.");
-        },
+        description: "Show the agents, the commands in the background and the steps",
+        run: () => set({ pane: "tasks" }),
       },
       {
         name: "rename",
@@ -588,6 +619,16 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       { name: "new", description: "Start a new session", run: () => openSession(null) },
     );
   }
+  // Without a name, they open the menu that the prompt box has for it.
+  const menu = (id: "model-menu" | "mode-menu") => setTimeout(() => document.getElementById(id)?.click());
+  own.push(
+    {
+      name: "model",
+      description: "Choose the model. /model <name> takes one that is not in the list",
+      run: (name) => void (name.trim() ? configure({ model: name.trim() }) : menu("model-menu")),
+    },
+    { name: "mode", description: "Choose what Pony may do without asking", run: () => void menu("mode-menu") },
+  );
   const prompt = (text: string, more: string) => void sendMessage(more.trim() ? `${text}\n\n${more.trim()}` : text);
   own.push(
     {
