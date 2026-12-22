@@ -7,7 +7,7 @@
 mod tools;
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -24,7 +24,8 @@ use tokio::sync::{Semaphore, mpsc::UnboundedReceiver, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, Gate, Lane, Skills, Thread, ThreadConfig, hooks::Hooks, prompt, thread::Shared,
+    Approvals, Gate, Lane, Skills, Thread, ThreadConfig, hooks::Hooks, prompt,
+    settings::ModelSettings, thread::Shared,
 };
 
 pub use tools::NAMES as TOOL_NAMES;
@@ -78,6 +79,7 @@ struct Base {
     skills: Arc<Skills>,
     approvals: Approvals,
     context_tokens: Option<u64>,
+    models: BTreeMap<String, ModelSettings>,
     max_requests: Option<u32>,
     max_cost_usd: Option<f64>,
     parent_id: String,
@@ -167,6 +169,7 @@ impl Agents {
             skills: config.skills.clone(),
             approvals: config.approvals,
             context_tokens: config.context_tokens,
+            models: config.models.clone(),
             max_requests: config.max_requests,
             max_cost_usd: config.max_cost_usd,
             parent_id: id.into(),
@@ -395,6 +398,7 @@ impl Agents {
             memory: None,
             approvals: base.approvals,
             context_tokens: base.context_tokens,
+            models: base.models.clone(),
             max_requests: base.max_requests,
             max_cost_usd: base.max_cost_usd,
             agents: None,

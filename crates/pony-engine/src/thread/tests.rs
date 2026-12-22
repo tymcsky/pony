@@ -170,6 +170,7 @@ impl Fixture {
             approvals: Approvals::Ask,
             // Each scripted reply claims to have used a million.
             context_tokens: Some(100_000_000),
+            models: BTreeMap::new(),
             max_requests: None,
             max_cost_usd: None,
             lane: Arc::default(),

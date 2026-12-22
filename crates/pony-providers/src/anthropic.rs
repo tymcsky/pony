@@ -1,6 +1,9 @@
 //! The Anthropic Messages API, through the official SDK.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use anthropic::{
     ApiErrorKind, CallError, Client, StreamError, Unvalidated,
@@ -31,11 +34,16 @@ const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
 pub struct Anthropic {
     client: Client,
+    /// Whether the server is a llama-server, which has fields of its own.
+    is_llama: AtomicBool,
 }
 
 impl Anthropic {
     pub fn new(client: Client) -> Self {
-        Anthropic { client }
+        Anthropic {
+            client,
+            is_llama: AtomicBool::new(false),
+        }
     }
 
     /// Gateways can reject optional fields, so those are only sent to Anthropic itself.
@@ -68,7 +76,13 @@ impl Provider for Anthropic {
         parts: &UnboundedSender<StreamPart>,
     ) -> Result<ModelReply, ProviderError> {
         let first_party = self.is_first_party();
-        let body = request_body(&request, first_party);
+        let mut body = request_body(&request, first_party);
+        if self.limits_thinking() {
+            let fields = request.tuning.for_llama();
+            if !fields.is_empty() {
+                body["extra_params"] = fields.into();
+            }
+        }
         let mut call = self
             .client
             .post::<EventStream<StreamEvent>>("/v1/messages")
@@ -123,7 +137,13 @@ impl Provider for Anthropic {
         if self.is_first_party() {
             return None;
         }
-        server_context(&self.props().await?)
+        let size = server_context(&self.props().await?);
+        self.is_llama.store(size.is_some(), Ordering::Relaxed);
+        size
+    }
+
+    fn limits_thinking(&self) -> bool {
+        self.is_llama.load(Ordering::Relaxed)
     }
 
     async fn parallel_requests(&self) -> Option<usize> {
@@ -197,6 +217,10 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
     if info.is_none_or(|info| info.adaptive_thinking) {
         body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
         body["output_config"] = json!({ "effort": request.effort.as_str() });
+    }
+    request.tuning.add_to(&mut body);
+    if let Some(top_k) = request.tuning.top_k {
+        body["top_k"] = top_k.into();
     }
     if first_party && info.is_some_and(|info| info.fallback) {
         body["fallbacks"] = "default".into();

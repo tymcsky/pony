@@ -12,7 +12,7 @@ use pony_protocol::{
     Effort, Usage,
     model::{Message, ToolSpec},
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use catalog::{MODELS, ModelInfo, cost_usd, model_info};
@@ -28,6 +28,51 @@ pub struct ModelRequest<'a> {
     pub messages: &'a [Message],
     /// How long the reply can be, with what the model thinks. `None` leaves it to the adapter.
     pub max_output: Option<u64>,
+    pub tuning: Tuning,
+}
+
+/// How a model writes. What is not set is left to the server.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tuning {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    /// Only llama-server knows this one.
+    pub min_p: Option<f64>,
+    /// After how many tokens the model has to stop thinking and act.
+    pub max_thinking_tokens: Option<u64>,
+}
+
+/// What ends the thoughts of a model that thought for too long. llama-server puts it there.
+const ENOUGH: &str = "\n\nI have thought about this for long enough. I will take the best option \
+                      that I have now and act on it.\n";
+
+impl Tuning {
+    /// The fields that all servers share.
+    fn add_to(&self, body: &mut Value) {
+        if let Some(temperature) = self.temperature {
+            body["temperature"] = temperature.into();
+        }
+        if let Some(top_p) = self.top_p {
+            body["top_p"] = top_p.into();
+        }
+    }
+
+    /// The fields that only llama-server has.
+    fn for_llama(&self) -> Map<String, Value> {
+        let mut fields = Map::new();
+        if let Some(top_k) = self.top_k {
+            fields.insert("top_k".into(), top_k.into());
+        }
+        if let Some(min_p) = self.min_p {
+            fields.insert("min_p".into(), min_p.into());
+        }
+        if let Some(max) = self.max_thinking_tokens {
+            fields.insert("reasoning_budget_tokens".into(), max.into());
+            fields.insert("reasoning_budget_message".into(), ENOUGH.into());
+        }
+        fields
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +142,12 @@ pub trait Provider: Send + Sync {
 
     /// Whether the server can be reached and knows the model. This uses no tokens.
     async fn check(&self, model: &str) -> Result<(), ProviderError>;
+
+    /// Whether the server can end the thoughts of a model. It is known after
+    /// [`Provider::context_size`].
+    fn limits_thinking(&self) -> bool {
+        false
+    }
 
     /// How many tokens a conversation with the model can have. `None` if that is not known.
     async fn context_size(&self, model: &str) -> Option<u64> {
