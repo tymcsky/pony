@@ -540,7 +540,10 @@ impl App {
 
     fn status(&self, width: usize) -> Vec<Line> {
         if self.declining {
-            let text = "What should Pony do instead? Enter sends it, Esc goes back.";
+            let text = match self.asks_question() {
+                true => "Write your answer. Enter sends it, Esc goes back.",
+                false => "What should Pony do instead? Enter sends it, Esc goes back.",
+            };
             return vec![Line::new(text, color(Color::Yellow))];
         }
         if let Some(approval) = self.approvals.front() {
@@ -556,6 +559,14 @@ impl App {
                 line.add(key, plain().bold())
                     .add(format!(" {text}   "), plain())
             };
+            if !approval.choices.is_empty() {
+                let keys = format!("1-{}", approval.choices.len());
+                let mut options = option(Line::default(), &keys, "choose");
+                options = option(options, "t", "answer in your own words");
+                options = option(options, "n", "let Pony decide");
+                lines.push(option(options, "Esc", "stop"));
+                return view::wrap_all(lines, width, "");
+            }
             let once = match approval.tool.as_str() {
                 "present_plan" => "approve, and ask about each change",
                 _ => "allow once",
@@ -689,8 +700,15 @@ impl App {
                 KeyCode::Esc => self.declining = false,
                 KeyCode::Enter => {
                     let reason = self.editor.take().trim().to_owned();
-                    let reason = (!reason.is_empty()).then_some(reason);
-                    self.answer_approval(Decision::Deny { reason }, thread);
+                    let decision = match self.asks_question() {
+                        // An empty answer is none.
+                        true if reason.is_empty() => return Ok(Next::Go),
+                        true => Decision::Answer { text: reason },
+                        false => Decision::Deny {
+                            reason: (!reason.is_empty()).then_some(reason),
+                        },
+                    };
+                    self.answer_approval(decision, thread);
                 }
                 _ => {
                     self.editor.key(key);
@@ -701,8 +719,14 @@ impl App {
         if let Some(approval) = self.approvals.front()
             && (settled || key.code == KeyCode::Esc)
         {
+            let choice = match key.code {
+                KeyCode::Char(key @ '1'..='9') => approval.choices.get(key as usize - '1' as usize),
+                _ => None,
+            };
             let decision = match key.code {
-                KeyCode::Char('y') => Decision::Allow,
+                _ if let Some(text) = choice => Decision::Answer { text: text.clone() },
+                KeyCode::Char('n') if !approval.choices.is_empty() => Decision::Allow,
+                KeyCode::Char('y') if approval.choices.is_empty() => Decision::Allow,
                 KeyCode::Char('a') if approval.session_scope.is_some() => Decision::AllowForSession,
                 KeyCode::Char('n') => Decision::Deny { reason: None },
                 KeyCode::Char('t') => {
@@ -750,6 +774,12 @@ impl App {
             }
         }
         Ok(Next::Go)
+    }
+
+    /// Whether the user is asked a question, rather than for a permission.
+    fn asks_question(&self) -> bool {
+        let approval = self.approvals.front();
+        approval.is_some_and(|approval| !approval.choices.is_empty())
     }
 
     fn answer_approval(&mut self, decision: Decision, thread: &Thread) {
