@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowUp, Square } from "lucide-react";
 import type { AgentInfo, SessionInfo } from "../api";
-import { emptyDraft, openAgent, sendTo, setDraft, stopAgent, useStore } from "../store";
+import { emptyDraft, openAgent, sendTo, setDraft, stopAgent, toast, useStore } from "../store";
 import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat } from "./Chat";
 
@@ -15,6 +15,8 @@ export function AgentChat({ session, agent }: { session: SessionInfo; agent: Age
   const back = () => openAgent(null);
   const submit = async () => {
     if (!text.trim()) return;
+    // The agent would take it for a task.
+    if (/^\/[\w-]+(\s|$)/.test(text)) return toast("Commands only work in the session itself.", true);
     setDraft(id, { text: "" });
     if (!(await sendTo(id, text.trim()))) setDraft(id, { text });
   };

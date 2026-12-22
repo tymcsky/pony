@@ -109,6 +109,8 @@ function useKeys(showKeys: () => void) {
         action();
       };
       if (event.key === "Escape") {
+        // Holding the key to leave an agent must not stop the session too.
+        if (event.repeat) return;
         // In a terminal and in dialogs it has its own meaning.
         const inside = (event.target as HTMLElement).closest?.(".terminal, dialog, .editor");
         if (useStore.getState().agent && !inside) done(() => openAgent(null));

@@ -28,6 +28,7 @@ use super::{
     steer::{Course, Steer},
 };
 use crate::{
+    agents::TOOL_NAMES,
     hooks::{HookEvent, Outcome},
     instructions,
     permissions::Verdict,
@@ -376,7 +377,10 @@ impl Worker {
         });
         let context = &self.config.context;
         let instructions = instructions::load(&self.config.home, &context.root);
-        let opening = self.config.opening(&instructions);
+        let mut opening = self.config.opening(&instructions);
+        if let Some(agents) = &self.config.agents {
+            opening.push_str(&prompt::at_once(agents.at_once().await));
+        }
         let mut text = format!(
             "{opening}\n<summary>\nThe conversation so far was replaced by this summary. Go on \
              from it without mentioning it.\n\n{summary}\n</summary>\n"
@@ -412,21 +416,46 @@ impl Worker {
         agents.is_some_and(|agents| agents.has_news())
     }
 
+    /// Waits for the answer of an agent or for what the user writes. Returns whether the turn goes
+    /// on, or was stopped.
+    async fn wait_for_news(&self, cancel: &CancellationToken) -> bool {
+        let message = "Waiting for its agents".to_owned();
+        self.shared.hub.emit(Event::Activity { message });
+        let awaits = || self.config.agents.as_ref().is_some_and(|a| a.awaits_any());
+        while self.shared.inputs.lock().unwrap().is_empty() && !self.has_news() && awaits() {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return false,
+                () = self.shared.wake.notified() => {}
+            }
+        }
+        true
+    }
+
     /// The answers of sub-agents that finished in the background.
     fn take_news(&self) -> Option<Block> {
         let limit = *self.shared.limit.lock().unwrap();
         let max = limit.map_or(usize::MAX, |limit| {
             usize::try_from(limit / 8 * 3).unwrap_or(usize::MAX)
         });
-        let news = self.config.agents.as_ref()?.take_news(max);
-        let text = format!("<note>\n{}\n</note>", news.join("\n\n"));
-        (!news.is_empty()).then_some(Block::Text { text })
+        let agents = self.config.agents.as_ref()?;
+        let news = agents.take_news(max);
+        if news.is_empty() {
+            return None;
+        }
+        let mut text = format!("<note>\n{}\n</note>", news.join("\n\n"));
+        if let Some(rest) = agents.still_working() {
+            text.push_str(&format!("\n<note>\n{rest}\n</note>"));
+        }
+        Some(Block::Text { text })
     }
 
     /// Tells the model what changed, in front of or after what it gets anyway.
     fn take_notes(&mut self) -> Option<Block> {
         let mode = self.shared.gate.mode();
-        if self.told.lock().unwrap().replace(mode) != Some(mode) {
+        let changed = self.told.lock().unwrap().replace(mode) != Some(mode);
+        // An agent that only looks does so in every mode.
+        if changed && !self.shared.gate.is_read_only() {
             self.notes.push(match (&self.config.parent, mode) {
                 (Some(_), Mode::Plan) => prompt::AGENT_PLAN_MODE.into(),
                 _ => prompt::mode(mode).into(),
@@ -505,6 +534,11 @@ impl Worker {
             if held_back && inputs.is_empty() && results.is_empty() {
                 return Ok(TurnStatus::Completed);
             }
+            if let Some(opening) = &mut self.opening
+                && let Some(agents) = &self.config.agents
+            {
+                opening.push_str(&prompt::at_once(agents.at_once().await));
+            }
             self.add_user_message(std::mem::take(&mut results), inputs)?;
             if !self.check_limits(requests, cancel).await? {
                 return Ok(TurnStatus::Interrupted);
@@ -549,6 +583,11 @@ impl Worker {
                     let statuses;
                     (results, statuses) = self.run_calls(&calls, cancel).await;
                     let course = self.steer(&calls, &mut results, &statuses);
+                    if let Some(agents) = &self.config.agents
+                        && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
+                    {
+                        self.notes.extend(agents.still_working());
+                    }
                     if cancel.is_cancelled() {
                         self.push(Message::user(results))?;
                         return Ok(TurnStatus::Interrupted);
@@ -602,6 +641,11 @@ impl Worker {
                     // Providers reject a message without content.
                     if !reply.message.content.is_empty() {
                         self.push(reply.message)?;
+                    }
+                    // This comes first, because an agent could finish right now.
+                    let awaits = self.config.agents.as_ref().is_some_and(|a| a.awaits_any());
+                    if awaits && !self.wait_for_news(cancel).await {
+                        return Ok(TurnStatus::Interrupted);
                     }
                     if !self.shared.inputs.lock().unwrap().is_empty() || self.has_news() {
                         continue;
@@ -758,6 +802,9 @@ impl Worker {
         let inputs: Vec<_> = self.shared.inputs.lock().unwrap().drain(..).collect();
         if let Some(agents) = &self.config.agents {
             agents.user_waits(false);
+            if !inputs.is_empty() {
+                agents.let_go();
+            }
         }
         let mut kept = Vec::new();
         let mut held_back = false;

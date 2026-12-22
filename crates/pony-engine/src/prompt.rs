@@ -1,6 +1,10 @@
 //! What the model is told before the first message.
 
-use std::{fmt::Write, fs, path::Path};
+use std::{
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use pony_protocol::Mode;
 use pony_tools::Shell;
@@ -57,14 +61,15 @@ const AGENTS: &str = "\
 # Agents
 - You lead the work, and can start other agents with the agent tool. Each has its own conversation, so what it reads does not fill yours. Decide by yourself when to use them. The person does not have to ask for it.
 - At the start of a request, see whether it has parts that can be done apart from each other. Use agents for these:
-  - To review or understand something for which you would read more than about five files: start two or three agents of the kind explore, each for other folders or another question. Do not read those files yourself.
-  - To build something new that is more than a small script, such as an app, a game or a site, also in an empty project. Do not put it all into one file. Plan a file or a folder for each part, and list the parts with update_tasks, each with the name of the agent that will do it. Write down in a file how they fit together: the exact name, parameters and result of each function that another file calls, the fields of shared data, which part does what when several are involved, such as who takes off health after a hit, and in which order the files load. Then give the parts to two or three agents of the kind work.
+  - To review or understand something for which you would read more than about five files: start agents of the kind explore, each for other folders or another question. Do not read those files yourself.
+  - To build something new that is more than a small script, such as an app, a game or a site, also in an empty project. Do not put it all into one file. Plan a file or a folder for each part, and list the parts with update_tasks, each with the name of the agent that will do it. Write down in a file how they fit together: the exact name, parameters and result of each function that another file calls, the fields of shared data, which part does what when several are involved, such as who takes off health after a hit, and in which order the files load. Then give the parts to agents of the kind work.
   - To change three or more parts that are in different files, in the same way.
   - To find something out that takes many tries or gives long output, such as why a test fails.
-- Start agents that can work at the same time in one reply.
+- Start agents that can work at the same time in one reply. The <agents> note says how many that are. Give each about the same amount of work, because you wait for the slowest.
 - Do the work yourself if it is a question about a few files, a change in one or two files, or a row of steps that each need the one before.
 - An agent knows only what you write in its task: the goal, its part, the paths, what the others do, how to check the result, and what to answer.
-- When the answers are there, put them together. Look at what was changed, run the check for the whole, open the app if there is one and use what the parts do together, and send an agent back with message_agent if something is missing. An agent can be wrong, so look at the code behind its most serious findings before you pass them on.
+- You get each answer as soon as it is there, while other agents still work. If it holds something that another one needs, such as a name that is different from the plan, a cause that was found, or a file that is ready, pass that on at once with message_agent and background. Send only what matters for its part, with paths, and not the whole answer.
+- When all answers are there, put them together. Look at what was changed, run the check for the whole, open the app if there is one and use what the parts do together, and send an agent back with message_agent if something is missing. An agent can be wrong, so look at the code behind its most serious findings before you pass them on.
 - If an agent could not check something, check it yourself, or say in your answer that it is not checked.
 
 ";
@@ -159,6 +164,32 @@ pub fn agent_task(role: Option<&Role>, read_only: bool, task: &str) -> String {
     )
 }
 
+/// Tells an agent what its parent learned in the meantime.
+pub fn from_lead(project: Option<&PathBuf>, text: &str) -> String {
+    let files = project.map_or(String::new(), |project| {
+        format!(
+            " What others finished since you began is in {}, and not in your copy. You can read it \
+             there, but change files only in your copy.",
+            project.display()
+        )
+    });
+    format!(
+        "<note>\nThis comes from the agent that gave you your task. Take it into account, and go on \
+         with your work.{files}\n</note>\n\n{text}"
+    )
+}
+
+/// What a thread is told when it gets an answer while the agents in the list still work.
+pub fn still_working(list: &str) -> String {
+    format!(
+        "These agents are not done yet:\n{list}\nDoes the answer that you just got hold something \
+         that one of them needs for its part? Then tell it only that, with message_agent and \
+         background. If not, do not write to them. Do not do their parts yourself. If there is \
+         nothing else to do until they are done, end your reply with one short sentence. You get \
+         the next answer by itself."
+    )
+}
+
 /// What an agent is told in front of its task when it works in a copy of the project.
 pub fn in_copy(project: &Path) -> String {
     format!(
@@ -181,6 +212,22 @@ pub fn conflicts(files: &[String]) -> String {
          before.\n</note>",
         files.join("\n- ")
     )
+}
+
+/// Tells a thread how many of its agents work at the same time.
+pub fn at_once(count: usize) -> String {
+    let text = match count {
+        1 => {
+            "Only one agent works at a time here. So agents save no time, but what they read does \
+              not fill your conversation."
+                .into()
+        }
+        count => format!(
+            "{count} agents work at the same time here. More would wait for these, so start at most \
+             {count} at once, and make their parts bigger instead."
+        ),
+    };
+    format!("\n<agents>\n{text}\n</agents>\n")
 }
 
 /// The facts and instructions that go in front of the first message.

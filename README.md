@@ -95,6 +95,8 @@ itself when that helps. You can also ask for it ("use agents to review each crat
 - An agent never may do more than the main one. If it needs your approval, the question names it.
 - `/agents` lists them, `/agents stop <name>` ends the work of one, and `/agents tell <name> <message>`
   tells it something. If you write a message while Pony waits for its agents, it answers you first.
+- Pony gets each answer as soon as it is there. If another agent needs something from it, Pony tells
+  that agent, also while it works.
 - `/coordinate <goal>` lets Pony split a larger goal into parts, give each one to an agent, and check
   the results.
 - What agents use counts towards `max_cost_usd`.

@@ -96,6 +96,11 @@ impl Lane {
         self.changed.notify_waiters();
     }
 
+    /// How many requests the server works on at once. `None` if that is not known, or has no limit.
+    pub fn limit(&self) -> Option<usize> {
+        self.state().limit
+    }
+
     /// Waits until fewer agents work than the server takes requests. If more of them took turns, each
     /// would stand still in the middle of its work, and the server would read conversations again.
     pub async fn work(self: &Arc<Self>) -> Place {
