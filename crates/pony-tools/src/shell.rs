@@ -343,7 +343,7 @@ impl Action for Run {
         };
         let mut text = clip(
             &without_colors(&String::from_utf8_lossy(&kept)),
-            MAX_OUTPUT_BYTES,
+            context.result_limit(MAX_OUTPUT_BYTES),
         );
         if dropped > 0 {
             text.push_str(&format!("\n[{dropped} more bytes were dropped]"));

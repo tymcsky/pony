@@ -103,7 +103,7 @@ impl Tool for Grep {
             name: "grep".into(),
             description: "Searches file contents with a regular expression (Rust syntax). Hidden \
                  files, binary files and files that Git ignores are left out, unless `path` names \
-                 one of them."
+                 one of them. To find where something is used, start with files_only."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -199,7 +199,10 @@ impl Action for FindFiles {
 impl FindFiles {
     fn find(&self, root: &Path, cancel: &CancellationToken) -> ToolOutput {
         if !self.base.is_dir() {
-            return ToolOutput::error("The path is not a folder.");
+            return ToolOutput::error(format!(
+                "There is no folder {}. Use glob without a path to see the project's files.",
+                paths::display(root, &self.base)
+            ));
         }
         let mut found: Vec<(SystemTime, PathBuf)> = walk(&self.base)
             .take_while(|_| !cancel.is_cancelled())
@@ -231,17 +234,23 @@ impl FindFiles {
 impl Action for SearchFiles {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
         let root = context.root.clone();
-        blocking(move || self.search(&root, &running.cancel)).await
+        let max = context.result_limit(MAX_OUTPUT_BYTES);
+        blocking(move || self.search(&root, max, &running.cancel)).await
     }
 }
 
 impl SearchFiles {
-    fn search(&self, root: &Path, cancel: &CancellationToken) -> ToolOutput {
+    fn search(&self, root: &Path, max: usize, cancel: &CancellationToken) -> ToolOutput {
         let single = self.base.is_file();
         let files: Box<dyn Iterator<Item = PathBuf>> = match single {
             true => Box::new(std::iter::once(self.base.clone())),
             false if self.base.is_dir() => Box::new(walk(&self.base)),
-            false => return ToolOutput::error("The path does not exist."),
+            false => {
+                return ToolOutput::error(format!(
+                    "{} does not exist. Use glob to find it.",
+                    paths::display(root, &self.base)
+                ));
+            }
         };
         let mut searcher = SearcherBuilder::new()
             .binary_detection(BinaryDetection::quit(0))
@@ -250,7 +259,7 @@ impl SearchFiles {
             .build();
         let mut output = String::new();
         for path in files {
-            if cancel.is_cancelled() || output.len() > MAX_OUTPUT_BYTES {
+            if cancel.is_cancelled() || output.len() > max {
                 break;
             }
             let relative = path.strip_prefix(&self.base).unwrap_or(&path);
@@ -266,6 +275,7 @@ impl SearchFiles {
                 name: paths::display(root, &path),
                 files_only: self.files_only,
                 found: false,
+                max,
                 output: &mut output,
             };
             // A file that cannot be read is skipped, as other search tools do.
@@ -274,8 +284,10 @@ impl SearchFiles {
         if output.is_empty() {
             return ToolOutput::ok("No matches.");
         }
-        if output.len() > MAX_OUTPUT_BYTES {
-            output.push_str("[more matches left out; narrow the search]\n");
+        if output.len() > max {
+            output.push_str(
+                "[There are more matches. Narrow the search with path or glob, or set files_only.]\n",
+            );
         }
         ToolOutput::ok(output)
     }
@@ -285,6 +297,7 @@ struct Hits<'a> {
     name: String,
     files_only: bool,
     found: bool,
+    max: usize,
     output: &'a mut String,
 }
 
@@ -295,7 +308,7 @@ impl Hits<'_> {
         let short: String = text.chars().take(MAX_LINE_CHARS).collect();
         let number = number.unwrap_or(0);
         writeln!(self.output, "{}{mark}{number}{mark}{short}", self.name).unwrap();
-        self.output.len() <= MAX_OUTPUT_BYTES
+        self.output.len() <= self.max
     }
 }
 
