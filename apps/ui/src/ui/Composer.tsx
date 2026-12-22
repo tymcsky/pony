@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, Folder, ImagePlus, Plus, Slash, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Folder, ImagePlus, Plus, Settings2, Slash, Square, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Effort, ImageData, Mode } from "../api";
 import type { SessionView } from "../session";
@@ -8,6 +8,7 @@ import {
   configure,
   emptyDraft,
   NEW,
+  openSettings,
   pickFolder,
   trust,
   send,
@@ -18,6 +19,7 @@ import {
   toast,
   useStore,
 } from "../store";
+import { LocalBar } from "./LocalBar";
 import { folderName, IconButton, Menu, type MenuItem, Meter, shortNumber } from "./parts";
 
 export const MODES: Record<Mode, [string, string]> = {
@@ -169,6 +171,7 @@ export function Composer({ view }: { view?: SessionView }) {
 
   return (
     <div className="composer-area">
+      <LocalBar model={useModel(view, folder)} />
       {suggestions.length > 0 && (
         <ul className="suggestions" role="listbox" id="suggestions" aria-label="Suggestions">
           {suggestions.map((suggestion, index) => (
@@ -336,13 +339,21 @@ function readImage(file: File): Promise<ImageData> {
   });
 }
 
+/** The model of the session, or the one that a new session gets. */
+function useModel(view: SessionView | undefined, folder: string | null): string {
+  return useStore(({ active, sessions, projects, newModel }) => {
+    if (active) return view?.model || sessions[active]?.model || "";
+    return newModel ?? (folder ? projects[folder]?.model : undefined) ?? "";
+  });
+}
+
 function Controls({ view, folder }: { view?: SessionView; folder: string | null }) {
-  const { active, sessions, projects, newModel, newEffort } = useStore();
+  const { active, sessions, projects, newEffort } = useStore();
   const project = folder ? projects[folder] : undefined;
   const session = active ? sessions[active] : undefined;
   const chosenMode = useStore((state) => state.mode);
   const mode = active ? (view?.lastSeq ? view.mode : (session?.mode ?? "ask")) : chosenMode;
-  const model = active ? view?.model || session?.model || "" : (newModel ?? project?.model ?? "");
+  const model = useModel(view, folder);
   const effort = active ? (view?.lastSeq ? view.effort : session?.effort) : (newEffort ?? project?.effort);
   const known = project?.models ?? [];
   const models = known.some(({ id }) => id === model) || !model ? known : [{ id: model, name: model, efforts: [] }, ...known];
@@ -435,6 +446,8 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
             checked: value === effort,
             onPick: () => configure({ effort: value }),
           })),
+          "line",
+          { label: "Set up models", icon: <Settings2 size={15} />, onPick: () => openSettings("models") },
         ]}
       />
       {active && limit ? (

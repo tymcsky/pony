@@ -1,6 +1,21 @@
 // Everything the interface can ask for. The messages about sessions go to Pony's background
 // process. The app itself answers the ones about a project's files and terminals.
-import type { Command, Effort, EventEnvelope, Missed, Mode, ProjectInfo, SessionInfo } from "./protocol.gen";
+import type {
+  AgentFiles,
+  Command,
+  Effort,
+  EventEnvelope,
+  KeyInfo,
+  LocalStatus,
+  Missed,
+  Mode,
+  ModelFile,
+  ProjectInfo,
+  ServerCommand,
+  ServerInfo,
+  SessionInfo,
+  SettingsInfo,
+} from "./protocol.gen";
 
 export type * from "./protocol.gen";
 
@@ -59,6 +74,21 @@ export interface TerminalInfo {
   title: string;
 }
 
+export interface SettingChange {
+  /** The names on the way to the setting. */
+  path: string[];
+  /** `null` removes it, so that the default counts. */
+  value: unknown;
+}
+
+export interface AgentText {
+  name: string;
+  description: string;
+  instructions: string;
+  model?: string | null;
+  tools?: string[] | null;
+}
+
 /** Each method with its parameters and its result. */
 export interface Methods {
   "sessions/list": [{ cwd?: string }, SessionInfo[]];
@@ -78,6 +108,28 @@ export interface Methods {
   "daemon/retry": [Record<string, never>, unknown];
   /** Stops a background process of another version, so that the right one can start. */
   "daemon/restart": [Record<string, never>, unknown];
+
+  "settings/read": [Record<string, never>, SettingsInfo];
+  "settings/change": [{ version: string; changes: SettingChange[] }, SettingsInfo];
+  "settings/write": [{ version: string; text: string }, SettingsInfo];
+  "settings/keys": [Record<string, never>, KeyInfo[]];
+  "settings/save_key": [{ service: string; key?: string | null }, KeyInfo[]];
+  "settings/check_server": [
+    { provider?: string | null; base_url?: string | null; api_key_env?: string | null },
+    ServerInfo,
+  ];
+  "settings/check_mcp": [{ name: string }, string[]];
+  "settings/mcp_sign_in": [{ name: string }, unknown];
+  "settings/mcp_sign_out": [{ name: string }, unknown];
+  "settings/agents": [{ cwd?: string | null }, AgentFiles];
+  "settings/save_agent": [{ file?: string | null; agent: AgentText }, AgentFiles];
+  "settings/delete_agent": [{ file: string }, AgentFiles];
+  "local/status": [Record<string, never>, LocalStatus];
+  "local/start": [{ name: string }, unknown];
+  "local/stop": [{ name: string }, unknown];
+  "local/log": [{ name: string }, string];
+  "local/files": [Record<string, never>, ModelFile[]];
+  "local/read_command": [{ script?: string; text?: string }, ServerCommand];
 
   "workspace/changes": [{ cwd: string; scope: Scope }, Changes];
   "workspace/list": [{ cwd: string; path: string }, FileEntry[]];
@@ -105,6 +157,8 @@ export interface Methods {
   "terminal/close": [{ terminal_id: string }, unknown];
 
   "app/pick_folder": [Record<string, never>, string | null];
+  /** Only shows files with these endings. */
+  "app/pick_file": [{ title: string; kind: string; extensions: string[] }, string | null];
   "app/open_url": [{ url: string }, unknown];
   "app/notify": [{ title: string; body: string }, unknown];
   "app/reveal": [{ cwd: string; path: string }, unknown];

@@ -25,8 +25,10 @@ import {
   branch,
   call,
   chooseFolder,
+  closeSettings,
   openAgent,
   openSession,
+  openSettings,
   sessionTitle,
   stopAgent,
   type Theme,
@@ -55,6 +57,7 @@ function groups(sessions: SessionInfo[], grouping: string): [string, string, Ses
 
 export function Sidebar() {
   const { sessions, active, grouping, showArchived, theme, notify } = useStore();
+  const settingsOpen = useStore((state) => state.settingsPage !== null);
   const [query, setQuery] = useState("");
   // The ages of the sessions go on without events.
   const [, tick] = useState(0);
@@ -77,7 +80,7 @@ export function Sidebar() {
       <div className="sidebar-top">
         <button
           type="button"
-          className={`new ${active === null ? "active" : ""}`}
+          className={`new ${active === null && !settingsOpen ? "active" : ""}`}
           title="New session (Ctrl+N)"
           onClick={() => openSession(null)}
         >
@@ -128,12 +131,15 @@ export function Sidebar() {
       <div className="sidebar-bottom">
         <img src="/icon.svg" alt="" width={22} height={22} />
         <strong>Pony</strong>
+        <IconButton label="Settings" keys="Ctrl+," active={settingsOpen} onClick={() => (settingsOpen ? closeSettings() : openSettings())}>
+          <Settings size={16} />
+        </IconButton>
         <Menu
           up
           end
-          label="Settings"
+          label="Theme and notifications"
           className="icon"
-          button={<Settings size={16} />}
+          button={theme === "dark" ? <Moon size={16} /> : theme === "light" ? <Sun size={16} /> : <Monitor size={16} />}
           items={[
             { heading: "Theme" },
             ...themes.map(([value, label, Icon]) => ({

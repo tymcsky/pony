@@ -246,7 +246,20 @@ function serverArgs(form: ModelForm, before: string[], port: string): string[] {
   return writeOption(args, "port", port);
 }
 
-export const emptyModel: Table = {};
+/** A name for the model in a file, without the parts that only say how it was packed. */
+export function nameOfFile(path: string): string {
+  const file = path.split(/[\\/]/).at(-1) ?? path;
+  const name = file.replace(/\.(gguf|cmd|bat|ps1|sh|exe)$/i, "").replace(/-\d{5}-of-\d{5}$/, "");
+  return name.replace(/[-_.](?:ud-)?(?:i?q\d\w*|bf16|f16|f32)$/i, "").toLowerCase().replace(/\s+/g, "-");
+}
+
+export function freeName(name: string, taken: string[]): string {
+  if (!name || !taken.includes(name)) return name;
+  let number = 2;
+  while (taken.includes(`${name}-${number}`)) number++;
+  return `${name}-${number}`;
+}
+
 /** A good start for a model file on a computer with a graphics card. */
 export const newLocalModel = (file: string, program: string): Table => ({
   base_url: "http://127.0.0.1:8080",

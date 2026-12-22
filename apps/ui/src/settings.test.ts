@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { contextPerChat, joinWords, modelForm, modelTable, readMcpJson, readPairs, splitWords } from "./settings";
+import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, readMcpJson, readPairs, splitWords } from "./settings";
 
 const ARGS = ["-m", "C:\\llama\\models\\Glimmer 1.5.gguf", "--host", "127.0.0.1", "--port", "8080", "--jinja", "--parallel", "2", "--no-kv-unified", "-ngl", "99", "-c", "196608", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--temp", "1.0", "--model-draft", "C:\\llama\\models\\dflash.gguf", "-ngld", "99", "--spec-type", "draft-dflash"];
 const GLIMMER = { base_url: "http://127.0.0.1:8080", top_k: 64, server: { program: "C:\\llama\\llama-server.exe", args: ARGS } };
@@ -36,6 +36,13 @@ test("mistakes in a model are explained", () => {
   expect(() => modelTable({ ...form, numbers }, {})).toThrow("Top K has to be a whole number.");
   expect(() => modelTable({ ...form, place: "server", url: "localhost" }, {})).toThrow("http://");
   expect(() => modelTable({ ...form, name: " " }, {})).toThrow("name");
+});
+
+test("a file gives a model its name", () => {
+  expect(nameOfFile("C:\\llama\\models\\Muse-Glimmer-1.5-UD-Q4_K_XL.gguf")).toBe("muse-glimmer-1.5");
+  expect(nameOfFile("/models/big-Q8_0-00001-of-00003.gguf")).toBe("big");
+  expect(nameOfFile("C:\\llama\\start-inkling-2-mini.cmd")).toBe("start-inkling-2-mini");
+  expect(freeName("a", ["a", "a-2"])).toBe("a-3");
 });
 
 test("words with spaces survive", () => {
