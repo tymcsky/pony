@@ -321,9 +321,11 @@ fn find_account(program: &Path, identity: &str) -> Result<Account, String> {
     }
 }
 
-/// Takes the sandbox user out of the permissions of all folders that Pony opened for it.
+/// Takes the sandbox user out of the permissions of all folders that Pony opened for it. What is
+/// left over in a folder that cannot be changed does no harm once the user is gone, so problems
+/// here do not stop the rest.
 pub fn close_folders(home: &Path) -> io::Result<()> {
-    let Some(account) = Account::load()? else {
+    let Ok(Some(account)) = Account::load() else {
         return Ok(());
     };
     let user = Sid::parse(&account.sid)?;
@@ -331,8 +333,10 @@ pub fn close_folders(home: &Path) -> io::Result<()> {
     if let Ok(notes) = fs::read_dir(home.join("sandbox")) {
         for note in notes.flatten() {
             if note.file_name().to_string_lossy().starts_with("user-") {
-                folders.push(fs::read_to_string(note.path())?.into());
-                fs::remove_file(note.path())?;
+                if let Ok(folder) = fs::read_to_string(note.path()) {
+                    folders.push(folder.into());
+                }
+                let _ = fs::remove_file(note.path());
             }
         }
     }
@@ -345,14 +349,14 @@ pub fn close_folders(home: &Path) -> io::Result<()> {
     let mut remove = entry(&user, 0, false, false);
     remove.grfAccessMode = REVOKE_ACCESS;
     for folder in folders {
-        if folder.exists() && has_entry(&folder, &user, false)? {
-            change(&folder, &[remove])?;
+        if has_entry(&folder, &user, false).unwrap_or(false) {
+            let _ = change(&folder, &[remove]);
         }
     }
     for folder in above {
         // Those outside the person's own folder were never changed, and may not be readable.
         if has_entry(&folder, &user, false).unwrap_or(false) {
-            change_only(&folder, &[remove])?;
+            let _ = change_only(&folder, &[remove]);
         }
     }
     Ok(())
