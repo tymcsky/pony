@@ -90,6 +90,58 @@ impl ToolContext {
         self.seen.lock().unwrap().insert(path.into(), bytes);
     }
 
+    /// The files that are still as the model last saw them.
+    fn unchanged_files(&self) -> Vec<PathBuf> {
+        let seen = self.seen.lock().unwrap();
+        let same = |(path, bytes): &(&PathBuf, &Vec<u8>)| is_same(path, bytes);
+        let mut files: Vec<_> = seen.iter().filter(same).map(|(p, _)| p.clone()).collect();
+        files.sort();
+        files
+    }
+
+    /// Which of these files a command changed, with the lines that are new, for the model. They count
+    /// as seen from then on, so its next edit is not refused for its own change.
+    fn report_changes(&self, files: &[PathBuf]) -> Option<String> {
+        let mut seen = self.seen.lock().unwrap();
+        let mut report = String::new();
+        let mut others = Vec::new();
+        for path in files {
+            let Some(before) = seen.get(path).filter(|bytes| !is_same(path, bytes)) else {
+                continue;
+            };
+            let name = paths::display(&self.root, path);
+            let Ok(after) = std::fs::read(path) else {
+                seen.remove(path);
+                continue;
+            };
+            if report.len() < MAX_REPORT {
+                let lines = edit::changed_lines(before, &after);
+                report.push_str(&format!(
+                    "\n[The command changed {name}. This is how it looks now:]\n{lines}"
+                ));
+            } else {
+                others.push(name);
+            }
+            seen.insert(path.clone(), after);
+        }
+        if !others.is_empty() {
+            report.push_str(&format!("\n[It also changed {}]\n", others.join(", ")));
+        }
+        (!report.is_empty()).then_some(report)
+    }
+
+    /// The only file that the model knows with this text in it.
+    fn only_file_with(&self, text: &str) -> Option<PathBuf> {
+        let seen = self.seen.lock().unwrap();
+        let has_it = |bytes: &[u8]| {
+            let whole = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+            whole.contains(&text.replace("\r\n", "\n"))
+        };
+        let mut found = seen.iter().filter(|(_, bytes)| has_it(bytes));
+        let (path, _) = found.next()?;
+        found.next().is_none().then(|| path.clone())
+    }
+
     fn was_seen(&self, path: &Path, bytes: &[u8]) -> Option<bool> {
         self.seen
             .lock()
@@ -97,6 +149,15 @@ impl ToolContext {
             .get(path)
             .map(|seen| seen == bytes)
     }
+}
+
+/// How many bytes about changed files a command adds to its result, more or less.
+const MAX_REPORT: usize = 2_000;
+
+fn is_same(path: &Path, bytes: &[u8]) -> bool {
+    // Most files that changed have another size, which is quicker to find out.
+    let same_size = std::fs::metadata(path).is_ok_and(|meta| meta.len() == bytes.len() as u64);
+    same_size && std::fs::read(path).is_ok_and(|now| now == bytes)
 }
 
 /// What a call touches. The permission gate decides on this alone.

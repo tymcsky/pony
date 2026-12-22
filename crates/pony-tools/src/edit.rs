@@ -23,7 +23,9 @@ pub struct WriteFile;
 
 #[derive(Deserialize)]
 struct EditInput {
-    path: String,
+    /// Small models forget it at times.
+    #[serde(default)]
+    path: Option<String>,
     old_text: String,
     new_text: String,
     #[serde(default)]
@@ -69,12 +71,22 @@ impl Tool for EditFile {
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: EditInput = parse(input)?;
-        let path = paths::resolve(&context.root, &input.path)?;
-        let before = existing(&path, &input.path)?
-            .ok_or_else(|| format!("{} does not exist. Use write_file.", input.path))?;
-        check_seen(context, &path, &before, &input.path)?;
-        let text = std::str::from_utf8(&before)
-            .map_err(|_| format!("{} is not UTF-8 text.", input.path))?;
+        let (path, name) = match &input.path {
+            Some(name) => (paths::resolve(&context.root, name)?, name.clone()),
+            None => {
+                let found = (!input.old_text.trim().is_empty())
+                    .then(|| context.only_file_with(&input.old_text))
+                    .flatten();
+                let path = found.ok_or("Nothing was changed: path is missing.")?;
+                let name = paths::display(&context.root, &path);
+                (path, name)
+            }
+        };
+        let before = existing(&path, &name)?
+            .ok_or_else(|| format!("{name} does not exist. Use write_file."))?;
+        check_seen(context, &path, &before, &name)?;
+        let text =
+            std::str::from_utf8(&before).map_err(|_| format!("{name} is not UTF-8 text."))?;
         let after = replace(text, &input)?;
         Ok(prepared(context, path, Some(before), after.into_bytes()))
     }
@@ -124,8 +136,12 @@ fn existing(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
 fn check_seen(ctx: &ToolContext, path: &Path, bytes: &[u8], name: &str) -> Result<(), String> {
     match ctx.was_seen(path, bytes) {
         Some(true) => Ok(()),
-        Some(false) => Err(format!("{name} changed since you read it. Read it again.")),
-        None => Err(format!("Read {name} before you change it.")),
+        Some(false) => Err(format!(
+            "Nothing was written: {name} changed since you read it. Read it again, then repeat this."
+        )),
+        None => Err(format!(
+            "Nothing was written: read {name} before you change it, then repeat this."
+        )),
     }
 }
 
@@ -210,7 +226,7 @@ impl Action for Change {
 }
 
 /// The lines that changed and a few around them, with their numbers.
-fn changed_lines(before: &[u8], after: &[u8]) -> String {
+pub fn changed_lines(before: &[u8], after: &[u8]) -> String {
     let (before, after) = (
         String::from_utf8_lossy(before),
         String::from_utf8_lossy(after),
@@ -296,6 +312,20 @@ mod tests {
                 .text
                 .contains("changed since")
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_path_is_found_if_it_is_clear() {
+        let project = Project::new(&[("a.txt", "one\nboth\n"), ("b.txt", "two\nboth\n")]);
+        let input = |old: &str| json!({"old_text": old, "new_text": "new"});
+        assert!(project.call(&EditFile, input("one")).await.is_error);
+        project.call(&ReadFile, json!({"path": "a.txt"})).await;
+        project.call(&ReadFile, json!({"path": "b.txt"})).await;
+        let unclear = project.call(&EditFile, input("both")).await;
+        assert!(unclear.text.contains("path is missing"));
+        let output = project.call(&EditFile, input("two")).await;
+        assert!(output.text.starts_with("Changed b.txt"), "{}", output.text);
+        assert_eq!(project.text("b.txt"), "new\nboth\n");
     }
 
     #[tokio::test]
