@@ -1,0 +1,222 @@
+import {
+  Archive,
+  ArchiveRestore,
+  Bell,
+  BellOff,
+  Copy,
+  Ellipsis,
+  FolderOpen,
+  ListFilter,
+  Monitor,
+  Moon,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import type { SessionInfo } from "../api";
+import {
+  archive,
+  attempt,
+  branch,
+  call,
+  chooseFolder,
+  openSession,
+  sessionTitle,
+  type Theme,
+  useStore,
+} from "../store";
+import { age, folderName, IconButton, Menu } from "./parts";
+
+const STATES = { needs_you: "Needs you", working: "Working", idle: "Idle" } as const;
+
+function groups(sessions: SessionInfo[], grouping: string): [string, string, SessionInfo[]][] {
+  if (grouping === "none") return [["all", "Sessions", sessions]];
+  const found = new Map<string, SessionInfo[]>();
+  if (grouping === "state") for (const state of Object.keys(STATES)) found.set(state, []);
+  for (const session of sessions) {
+    const key = grouping === "state" ? session.state : session.cwd;
+    found.set(key, [...(found.get(key) ?? []), session]);
+  }
+  return [...found]
+    .filter(([, group]) => group.length > 0)
+    .map(([key, group]) => {
+      const title = grouping === "state" ? STATES[key as keyof typeof STATES] : folderName(key);
+      return [key, title, group];
+    });
+}
+
+export function Sidebar() {
+  const { sessions, active, grouping, showArchived, theme, notify } = useStore();
+  const [query, setQuery] = useState("");
+  // The ages of the sessions go on without events.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick((count) => count + 1), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const wanted = query.trim().toLowerCase();
+  const shown = Object.values(sessions)
+    .filter((session) => !!session.archived === showArchived)
+    .filter((s) => !wanted || `${sessionTitle(s)} ${s.cwd}`.toLowerCase().includes(wanted))
+    .sort((a, b) => b.updated_ms - a.updated_ms);
+  const themes: [Theme, string, typeof Sun][] = [
+    ["system", "Like the system", Monitor],
+    ["light", "Light", Sun],
+    ["dark", "Dark", Moon],
+  ];
+  return (
+    <nav className="sidebar" aria-label="Sessions">
+      <div className="sidebar-top">
+        <button
+          type="button"
+          className={`new ${active === null ? "active" : ""}`}
+          title="New session (Ctrl+N)"
+          onClick={() => openSession(null)}
+        >
+          <Plus size={16} /> New session
+        </button>
+        <label className="search">
+          <Search size={14} />
+          <input
+            type="search"
+            placeholder="Find a session"
+            aria-label="Find a session"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      </div>
+      <div className="session-list">
+        {groups(shown, grouping).map(([key, title, group], index) => (
+          <section key={key}>
+            <div className="group-heading">
+              <h2 title={grouping === "project" ? key : undefined}>{title}</h2>
+              {grouping === "project" && (
+                <IconButton
+                  label={`New session in ${title}`}
+                  className="on-hover"
+                  onClick={() => {
+                    openSession(null);
+                    chooseFolder(key);
+                  }}
+                >
+                  <Plus size={14} />
+                </IconButton>
+              )}
+              {index === 0 && <ListOptions />}
+            </div>
+            {group.map((session) => (
+              <Row key={session.session_id} session={session} />
+            ))}
+          </section>
+        ))}
+        {shown.length === 0 && (
+          <div className="no-sessions">
+            {wanted ? "No session matches." : showArchived ? "Nothing is archived." : "Your sessions appear here."}
+            <ListOptions />
+          </div>
+        )}
+      </div>
+      <div className="sidebar-bottom">
+        <img src="/icon.svg" alt="" width={22} height={22} />
+        <strong>Pony</strong>
+        <Menu
+          up
+          end
+          label="Settings"
+          className="icon"
+          button={<Settings size={16} />}
+          items={[
+            { heading: "Theme" },
+            ...themes.map(([value, label, Icon]) => ({
+              label,
+              icon: <Icon size={15} />,
+              checked: theme === value,
+              onPick: () => useStore.setState({ theme: value }),
+            })),
+            "line",
+            {
+              label: notify ? "Turn notifications off" : "Turn notifications on",
+              icon: notify ? <BellOff size={15} /> : <Bell size={15} />,
+              onPick: () => useStore.setState({ notify: !notify }),
+            },
+          ]}
+        />
+      </div>
+    </nav>
+  );
+}
+
+function ListOptions() {
+  const { grouping, showArchived } = useStore();
+  const group = (value: "project" | "state" | "none", label: string) => ({
+    label,
+    checked: grouping === value,
+    onPick: () => useStore.setState({ grouping: value }),
+  });
+  return (
+    <Menu
+      end
+      label="Group and filter"
+      className="icon"
+      button={<ListFilter size={14} />}
+      items={[
+        { heading: "Group by" },
+        group("project", "Project"),
+        group("state", "State"),
+        group("none", "Nothing"),
+        "line",
+        {
+          label: showArchived ? "Show current sessions" : "Show archived sessions",
+          icon: <Archive size={15} />,
+          onPick: () => useStore.setState({ showArchived: !showArchived }),
+        },
+      ]}
+    />
+  );
+}
+
+function Row({ session }: { session: SessionInfo }) {
+  const id = session.session_id;
+  const active = useStore((state) => state.active === id);
+  const unread = useStore((state) => !!state.unread[id]);
+  const name = useStore((state) => state.views[id]?.name);
+  const title = name ?? sessionTitle(session);
+  const state = session.state === "idle" && unread ? "unread" : session.state;
+  const label = { needs_you: "Needs you", working: "Working", unread: "Done", idle: "" }[state];
+  return (
+    <div className={`session ${active ? "active" : ""}`}>
+      <button type="button" className="session-open" aria-current={active} onClick={() => openSession(id)}>
+        <span className={`dot ${state}`} role="img" aria-label={label || "Idle"} title={label} />
+        <span className="session-title">{title}</span>
+        <span className="session-age">{state === "needs_you" ? "Needs you" : age(session.updated_ms)}</span>
+      </button>
+      <Menu
+        end
+        label={`More for ${title}`}
+        className="icon on-hover"
+        button={<Ellipsis size={15} />}
+        items={sessionMenu(session)}
+      />
+    </div>
+  );
+}
+
+export function sessionMenu(session: SessionInfo) {
+  const id = session.session_id;
+  return [
+    { label: "Continue in a copy", icon: <Copy size={15} />, onPick: () => void branch(id) },
+    {
+      label: "Show the folder",
+      icon: <FolderOpen size={15} />,
+      onPick: () => void attempt(() => call("app/reveal", { cwd: session.cwd, path: "" })),
+    },
+    {
+      label: session.archived ? "Take out of the archive" : "Archive",
+      icon: session.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />,
+      onPick: () => void archive(id, !session.archived),
+    },
+  ];
+}

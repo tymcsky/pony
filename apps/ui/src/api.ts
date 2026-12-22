@@ -1,0 +1,135 @@
+// Everything the interface can ask for. The messages about sessions go to Pony's background
+// process. The app itself answers the ones about a project's files and terminals.
+import type { Command, Effort, EventEnvelope, Missed, Mode, ProjectInfo, SessionInfo } from "./protocol.gen";
+
+export type * from "./protocol.gen";
+
+export type Scope = "uncommitted" | "branch";
+
+export interface FileChange {
+  path: string;
+  old_path?: string | null;
+  status: "added" | "modified" | "deleted" | "renamed";
+  added: number;
+  removed: number;
+  binary: boolean;
+  patch?: string | null;
+}
+
+export interface Changes {
+  repository: boolean;
+  branch?: string | null;
+  base?: string | null;
+  files: FileChange[];
+  omitted: number;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  is_folder: boolean;
+  ignored: boolean;
+}
+
+export interface FileContent {
+  path: string;
+  size: number;
+  text?: string | null;
+  image?: string | null;
+  version: string;
+}
+
+export interface ProgramCommand {
+  program: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+export interface Launch {
+  name: string;
+  command: ProgramCommand;
+  cwd: string;
+  url?: string | null;
+  source: string;
+}
+
+export interface TerminalInfo {
+  terminal_id: string;
+  cwd: string;
+  title: string;
+}
+
+/** Each method with its parameters and its result. */
+export interface Methods {
+  "sessions/list": [{ cwd?: string }, SessionInfo[]];
+  "sessions/start": [
+    { cwd: string; model?: string | null; effort?: Effort | null; mode?: Mode },
+    SessionInfo,
+  ];
+  "sessions/open": [{ session_id: string }, SessionInfo];
+  "sessions/subscribe": [{ session_id: string; after: number }, Missed];
+  "sessions/unsubscribe": [{ session_id: string }, unknown];
+  "sessions/send": [{ session_id: string; command: Command }, unknown];
+  "sessions/branch": [{ session_id: string; name?: string }, SessionInfo];
+  "sessions/archive": [{ session_id: string; archived: boolean }, unknown];
+  "project/info": [{ cwd: string }, ProjectInfo];
+  "project/trust": [{ cwd: string; trusted: boolean }, unknown];
+  /** Tries to reach the background process at once. */
+  "daemon/retry": [Record<string, never>, unknown];
+  /** Stops a background process of another version, so that the right one can start. */
+  "daemon/restart": [Record<string, never>, unknown];
+
+  "workspace/changes": [{ cwd: string; scope: Scope }, Changes];
+  "workspace/list": [{ cwd: string; path: string }, FileEntry[]];
+  "workspace/read": [{ cwd: string; path: string }, FileContent];
+  "workspace/write": [{ cwd: string; path: string; text: string; version: string }, string];
+  "workspace/find": [{ cwd: string; query: string }, string[]];
+  "workspace/launches": [{ cwd: string }, Launch[]];
+
+  "terminal/open": [
+    {
+      cwd: string;
+      /** A folder in the project, for a command that does not run at its top. */
+      folder?: string;
+      cols: number;
+      rows: number;
+      title?: string;
+      command?: ProgramCommand;
+    },
+    TerminalInfo,
+  ];
+  "terminal/list": [Record<string, never>, TerminalInfo[]];
+  "terminal/attach": [{ terminal_id: string }, { text: string; end: number }];
+  "terminal/write": [{ terminal_id: string; text: string }, unknown];
+  "terminal/resize": [{ terminal_id: string; cols: number; rows: number }, unknown];
+  "terminal/close": [{ terminal_id: string }, unknown];
+
+  "app/pick_folder": [Record<string, never>, string | null];
+  "app/open_url": [{ url: string }, unknown];
+  "app/notify": [{ title: string; body: string }, unknown];
+  "app/reveal": [{ cwd: string; path: string }, unknown];
+}
+
+export interface Connection {
+  connected: boolean;
+  error?: string;
+  /** Whether a background process of another version runs. */
+  other_version?: boolean;
+}
+
+export type Notification =
+  | { method: "event"; params: EventEnvelope }
+  | { method: "sessions/changed"; params: SessionInfo }
+  | { method: "connection"; params: Connection }
+  | {
+      method: "terminal";
+      params:
+        | { type: "output"; terminal_id: string; text: string; end: number }
+        | { type: "exited"; terminal_id: string; code: number };
+    };
+
+export interface Backend {
+  call<M extends keyof Methods>(method: M, params: Methods[M][0]): Promise<Methods[M][1]>;
+  /** Called once, before the first call. */
+  listen(handler: (notification: Notification) => void): Promise<void>;
+}

@@ -1,0 +1,326 @@
+// Turns the events of a session into what the chat shows.
+import type {
+  AgentInfo,
+  Approval,
+  Effort,
+  EventEnvelope,
+  Mode,
+  NoticeLevel,
+  ToolStatus,
+  TurnStatus,
+} from "./api";
+
+export type Entry = { id: string } & (
+  | { kind: "user"; text: string; images: number }
+  | { kind: "text"; text: string; streaming: boolean }
+  | { kind: "reasoning"; text: string; streaming: boolean }
+  | {
+      kind: "tool";
+      tool: string;
+      title: string;
+      input: any;
+      status: ToolStatus;
+      output: string;
+      diff?: string | null;
+      startedAt: number;
+      endedAt?: number;
+    }
+  | { kind: "notice"; level: NoticeLevel; text: string }
+  | { kind: "compacted"; summary: string }
+  | { kind: "restored"; files: string[]; conversation: boolean; redo: boolean }
+  | { kind: "turn"; status: TurnStatus; seconds: number; costUsd?: number | null }
+);
+
+export type ToolEntry = Extract<Entry, { kind: "tool" }>;
+
+export interface Task {
+  title: string;
+  status: "pending" | "in_progress" | "done";
+}
+
+export interface SessionView {
+  entries: Entry[];
+  lastSeq: number;
+  /** When the running turn started. `null` between turns. */
+  workingSince: number | null;
+  activity: string;
+  approvals: Approval[];
+  tasks: Task[];
+  agents: AgentInfo[];
+  agentActivity: Record<string, string>;
+  name: string | null;
+  model: string;
+  effort: Effort;
+  mode: Mode;
+  /** The tokens in the last request. */
+  contextUsed: number;
+  costUsd: number;
+  costKnown: boolean;
+  /** Messages that the model has not received yet. */
+  queued: string[];
+  /** Where each turn that can be undone begins in `entries`. */
+  turns: number[];
+  /** Whether the last undo can be taken back. */
+  canRedo: boolean;
+}
+
+export const emptyView: SessionView = {
+  entries: [],
+  lastSeq: 0,
+  workingSince: null,
+  activity: "",
+  approvals: [],
+  tasks: [],
+  agents: [],
+  agentActivity: {},
+  name: null,
+  model: "",
+  effort: "medium",
+  mode: "ask",
+  contextUsed: 0,
+  costUsd: 0,
+  costKnown: true,
+  queued: [],
+  turns: [],
+  canRedo: false,
+};
+
+export function applyEvents(before: SessionView, envelopes: EventEnvelope[]): SessionView {
+  const view: SessionView = {
+    ...before,
+    entries: before.entries.slice(),
+    agentActivity: { ...before.agentActivity },
+  };
+  for (const envelope of envelopes) {
+    if (envelope.seq <= view.lastSeq) continue;
+    view.lastSeq = envelope.seq;
+    apply(view, envelope);
+  }
+  return view;
+}
+
+/** Changes `view`, but never an entry in it, so that unchanged entries are not drawn again. */
+function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
+  const { entries } = view;
+  const id = `e${seq}`;
+  switch (event.type) {
+    case "thread_started":
+      view.model = event.model;
+      view.effort = event.effort;
+      endTurn(view);
+      break;
+    case "thread_renamed":
+      view.name = event.name;
+      break;
+    case "thread_configured":
+      view.model = event.model;
+      view.effort = event.effort;
+      break;
+    case "mode_changed":
+      view.mode = event.mode;
+      break;
+    case "checkpoint_saved":
+      view.turns = [...view.turns, entries.length];
+      view.canRedo = false;
+      break;
+    case "compacted":
+      view.contextUsed = 0;
+      entries.push({ id, kind: "compacted", summary: event.summary });
+      break;
+    case "files_restored": {
+      if (!event.redo) {
+        const start = view.turns.at(-1);
+        view.turns = view.turns.slice(0, -1);
+        if (event.conversation && start !== undefined) entries.length = start;
+      }
+      view.canRedo = !event.redo && event.before !== "";
+      const { files, conversation, redo } = event;
+      entries.push({ id, kind: "restored", files, conversation, redo });
+      break;
+    }
+    case "turn_started":
+      view.workingSince = at_ms;
+      view.activity = "";
+      break;
+    case "item_started":
+    case "item_completed": {
+      const { item } = event;
+      const done = event.type === "item_completed";
+      const at = findEntry(entries, item.id);
+      const old = at < 0 ? undefined : entries[at];
+      let entry: Entry;
+      switch (item.kind) {
+        case "user_message": {
+          entry = { id: item.id, kind: "user", text: item.text, images: item.images };
+          const queued = view.queued.indexOf(item.text);
+          if (done && queued >= 0) view.queued = view.queued.filter((_, index) => index !== queued);
+          break;
+        }
+        case "agent_message":
+          entry = { id: item.id, kind: "text", text: item.text, streaming: !done };
+          break;
+        case "reasoning":
+          entry = { id: item.id, kind: "reasoning", text: item.text, streaming: !done };
+          break;
+        case "tool_call": {
+          const { tool, title, input, status, output, diff } = item;
+          const startedAt = old?.kind === "tool" ? old.startedAt : at_ms;
+          const endedAt = done ? at_ms : undefined;
+          entry = {
+            id: item.id,
+            kind: "tool",
+            ...{ tool, title, input, status, output, diff, startedAt, endedAt },
+          };
+          const tasks = (input as { tasks?: Task[] } | null)?.tasks;
+          if (tool === "update_tasks" && Array.isArray(tasks)) view.tasks = tasks;
+          break;
+        }
+        default:
+          return;
+      }
+      if (at < 0) entries.push(entry);
+      else entries[at] = entry;
+      if (!done) view.activity = "";
+      break;
+    }
+    case "item_delta": {
+      const at = findEntry(entries, event.item_id);
+      const old = entries[at];
+      if (!old) break;
+      if (old.kind === "tool") entries[at] = { ...old, output: old.output + event.text };
+      else if (old.kind === "text" || old.kind === "reasoning")
+        entries[at] = { ...old, text: old.text + event.text };
+      break;
+    }
+    case "activity":
+      view.activity = event.message;
+      break;
+    case "approval_requested":
+      view.approvals = [...view.approvals, event.approval];
+      break;
+    case "approval_resolved":
+      view.approvals = view.approvals.filter(({ id }) => id !== event.approval_id);
+      break;
+    case "agent_changed": {
+      const others = view.agents.filter(({ name }) => name !== event.agent.name);
+      const at = view.agents.findIndex(({ name }) => name === event.agent.name);
+      others.splice(at < 0 ? others.length : at, 0, event.agent);
+      view.agents = others;
+      break;
+    }
+    case "agent_activity":
+      view.agentActivity[event.name] = event.message;
+      break;
+    case "usage_updated":
+      view.contextUsed =
+        event.usage.input + event.usage.cache_read + event.usage.cache_write + event.usage.output;
+      view.costUsd += event.cost_usd ?? 0;
+      view.costKnown &&= event.cost_usd != null;
+      break;
+    case "notice":
+      entries.push({ id, kind: "notice", level: event.level, text: event.message });
+      break;
+    case "turn_completed": {
+      const seconds = view.workingSince ? (at_ms - view.workingSince) / 1000 : 0;
+      endTurn(view);
+      entries.push({
+        id,
+        kind: "turn",
+        status: event.status,
+        seconds,
+        costUsd: event.cost_usd,
+      });
+      break;
+    }
+  }
+}
+
+/** A session that was cut off can also end inside a turn. */
+function endTurn(view: SessionView) {
+  view.workingSince = null;
+  view.activity = "";
+  view.approvals = [];
+  view.entries.forEach((entry, at) => {
+    if (entry.kind === "tool" && entry.status === "running")
+      view.entries[at] = { ...entry, status: "cancelled" };
+    else if ((entry.kind === "text" || entry.kind === "reasoning") && entry.streaming)
+      view.entries[at] = { ...entry, streaming: false };
+  });
+}
+
+/** Entries that still change are near the end. */
+function findEntry(entries: Entry[], id: string): number {
+  return entries.findLastIndex((entry) => entry.id === id);
+}
+
+export type Row = Entry | { kind: "work"; id: string; steps: Entry[] };
+
+/** Puts the tool calls between two answers into one row. */
+export function groupRows(entries: Entry[]): Row[] {
+  const rows: Row[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "tool" && !["present_plan"].includes(entry.tool)) {
+      if (entry.tool === "update_tasks") continue;
+      const last = rows.at(-1);
+      if (last?.kind === "work") last.steps.push(entry);
+      else rows.push({ kind: "work", id: `w${entry.id}`, steps: [entry] });
+    } else if (entry.kind === "reasoning" && rows.at(-1)?.kind === "work") {
+      (rows.at(-1) as { steps: Entry[] }).steps.push(entry);
+    } else {
+      rows.push(entry);
+    }
+  }
+  return rows;
+}
+
+const KINDS: [string[], string, string, string][] = [
+  [["edit_file", "write_file"], "Edited", "file", "files"],
+  [["read_file"], "Read", "file", "files"],
+  [["glob", "grep"], "Searched", "time", "times"],
+  [["shell"], "Ran", "command", "commands"],
+  [["web_fetch"], "Loaded", "page", "pages"],
+  [["web_search"], "Searched the web", "time", "times"],
+  [["agent"], "Started", "agent", "agents"],
+];
+
+/** One line for a group of tool calls, such as "Read 3 files, ran a command". */
+export function summarize(tools: ToolEntry[]): string {
+  const parts: string[] = [];
+  let left = tools;
+  for (const [names, verb, one, many] of KINDS) {
+    const calls = left.filter(({ tool }) => names.includes(tool));
+    if (calls.length === 0) continue;
+    left = left.filter(({ tool }) => !names.includes(tool));
+    const paths = calls.map(({ input, id }) => input?.path ?? id);
+    const count = one === "file" ? new Set(paths).size : calls.length;
+    if (one === "time") parts.push(count === 1 ? verb : `${verb} ${count} ${many}`);
+    else parts.push(`${verb} ${count === 1 ? (one === "agent" ? "an" : "a") : count} ${count === 1 ? one : many}`);
+  }
+  if (left.length === 1 && left[0]) parts.push(left[0].title);
+  else if (left.length > 1) parts.push(`Used ${left.length} other tools`);
+  const [first = "", ...rest] = parts;
+  return [first, ...rest.map((part) => part[0]!.toLowerCase() + part.slice(1))].join(", ");
+}
+
+const LOCAL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):\d{2,5}(?:\/[\w\-./]*)?/g;
+
+/** Addresses of servers on this computer that a text mentions. */
+export function localAddresses(text: string): string[] {
+  const plain = text.replace(/\x1b\[[0-9;]*m/g, "");
+  const found = plain.match(LOCAL) ?? [];
+  return [...new Set(found.map((url) => url.replace("0.0.0.0", "localhost").replace(/[./]+$/, "")))];
+}
+
+/** Takes the question and what each choice means out of the text, which lists the choices as well. */
+export function splitQuestion({ detail, choices = [] }: Approval): { question: string; explanations: string[] } {
+  let end = detail.length;
+  const explanations: string[] = [];
+  for (const [index, label] of [...choices.entries()].reverse()) {
+    const start = `\n${index + 1}. ${label}`;
+    const at = detail.lastIndexOf(start, end - start.length);
+    if (at < 0) return { question: detail, explanations: [] };
+    explanations.unshift(detail.slice(at + start.length, end).replace(/^: /, ""));
+    end = at;
+  }
+  return { question: detail.slice(0, end), explanations };
+}

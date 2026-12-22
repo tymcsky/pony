@@ -1,0 +1,48 @@
+// Writes src/protocol.gen.ts from the Rust types in crates/pony-protocol.
+//
+//   npm run protocol                 asks the `pony` of this repository for the schema
+//   npm run protocol -- schema.json  reads it from a file
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { compile } from "json-schema-to-typescript";
+
+const file = process.argv[2];
+const text = file
+  ? readFileSync(file, "utf8")
+  : execFileSync("cargo", ["run", "--quiet", "-p", "pony-cli", "--", "schema"], {
+      cwd: new URL("../../..", import.meta.url),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+const { command, event, session_info, project_info, missed } = JSON.parse(text);
+
+// One schema for both, so that shared types appear once.
+const types = {
+  Command: command,
+  EventEnvelope: event,
+  SessionInfo: session_info,
+  ProjectInfo: project_info,
+  Missed: missed,
+};
+const $defs = Object.assign({}, ...Object.values(types).map((schema) => schema.$defs));
+for (const [name, schema] of Object.entries(types)) {
+  const { $defs: _, $schema, ...rest } = schema;
+  $defs[name] = rest;
+}
+const root = {
+  title: "Protocol",
+  type: "object",
+  additionalProperties: false,
+  required: Object.keys(types),
+  properties: Object.fromEntries(
+    Object.keys(types).map((name) => [name, { $ref: `#/$defs/${name}` }]),
+  ),
+  $defs,
+};
+const code = await compile(root, "Protocol", {
+  additionalProperties: false,
+  bannerComment: "// Written by `npm run protocol`. Change crates/pony-protocol instead.",
+  format: true,
+  style: { printWidth: 100 },
+});
+writeFileSync(new URL("../src/protocol.gen.ts", import.meta.url), code);
