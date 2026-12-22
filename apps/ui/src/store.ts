@@ -564,6 +564,15 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
         run: () => void send(active, { type: "compact" }),
       },
       {
+        name: "tasks",
+        description: "Show what runs in the background",
+        run: () => {
+          const all = get().sessions[active]?.background ?? [];
+          const titles = all.filter(({ end }) => end == null).map(({ title }) => title);
+          toast(titles.length > 0 ? `In the background: ${titles.join(", ")}` : "Nothing runs in the background.");
+        },
+      },
+      {
         name: "rename",
         description: "Name this session",
         takesText: true,
