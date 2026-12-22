@@ -8,7 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use globset::{GlobBuilder, GlobMatcher};
@@ -203,8 +203,11 @@ pub struct Gate {
     readable: Vec<PathBuf>,
     shell: ShellKind,
     rules: Rules,
-    grants: Mutex<Vec<Grant>>,
-    mode: Mutex<Mode>,
+    /// These two are shared with the gates of sub-agents.
+    grants: Arc<Mutex<Vec<Grant>>>,
+    mode: Arc<Mutex<Mode>>,
+    /// Nothing may be changed, whatever the mode is.
+    read_only: bool,
 }
 
 impl Gate {
@@ -216,8 +219,32 @@ impl Gate {
             readable: Vec::new(),
             shell,
             rules,
-            grants: Mutex::default(),
-            mode: Mutex::default(),
+            grants: Arc::default(),
+            mode: Arc::default(),
+            read_only: false,
+        }
+    }
+
+    /// The gate for a sub-agent. It never allows more than this one, and follows its mode.
+    pub fn for_agent(&self, read_only: bool) -> Self {
+        Gate {
+            root: self.root.clone(),
+            home: self.home.clone(),
+            readable: self.readable.clone(),
+            shell: self.shell,
+            rules: self.rules.clone(),
+            grants: self.grants.clone(),
+            mode: self.mode.clone(),
+            read_only: self.read_only || read_only,
+        }
+    }
+
+    /// Why nothing may be changed now. `None` if it may.
+    fn frozen(&self) -> Option<&'static str> {
+        match (self.read_only, self.mode()) {
+            (true, _) => Some(READ_ONLY),
+            (false, Mode::Plan) => Some(PLAN_MODE),
+            _ => None,
         }
     }
 
@@ -307,9 +334,9 @@ impl Gate {
             return verdict;
         }
         // Whether a tool changes something is not known, so the user decides about each call.
-        if self.mode() == Mode::Plan {
+        if self.frozen().is_some() {
             return ask(
-                "Plan mode is on, and this tool could change something",
+                "Nothing may be changed now, but this tool could change something",
                 None,
             );
         }
@@ -349,8 +376,8 @@ impl Gate {
         if let Some(verdict @ Verdict::Deny { .. }) = restricted {
             return verdict;
         }
-        if self.mode() == Mode::Plan {
-            return deny(PLAN_MODE);
+        if let Some(reason) = self.frozen() {
+            return deny(reason);
         }
         // Changing these could widen the agent's own permissions, or run code later.
         let guarded = path.starts_with(&self.home)
@@ -408,8 +435,8 @@ impl Gate {
         if let Some(verdict) = self.restrict(matches) {
             return verdict;
         }
-        if self.mode() == Mode::Plan {
-            return deny(PLAN_MODE);
+        if let Some(reason) = self.frozen() {
+            return deny(reason);
         }
         let grant = Grant::Unsandboxed(script.into());
         let allows = |words: &Vec<String>| {
@@ -439,7 +466,8 @@ impl Gate {
         if let Some(verdict) = self.restrict(matches) {
             return verdict;
         }
-        let planning = self.mode() == Mode::Plan;
+        let frozen = self.frozen();
+        let planning = frozen.is_some();
         let grant = Grant::Command(script.into());
         if !planning && (self.has_grant(&grant) || self.allows_everything_in_shell()) {
             return Verdict::Allow;
@@ -452,8 +480,8 @@ impl Gate {
             return Verdict::Allow;
         }
         let Some(commands) = plain else {
-            if planning {
-                return deny(PLAN_MODE);
+            if let Some(reason) = frozen {
+                return deny(reason);
             }
             return ask(
                 "The command uses shell syntax that rules cannot check",
@@ -487,7 +515,7 @@ impl Gate {
         };
         match commands.iter().find(|words| !allowed(words)) {
             None => Verdict::Allow,
-            Some(_) if planning => deny(PLAN_MODE),
+            Some(_) if planning => deny(frozen.unwrap_or(PLAN_MODE)),
             Some(words) => ask(format!("No rule allows `{}`", words[0]), Some(grant)),
         }
     }
@@ -590,6 +618,8 @@ impl Gate {
 /// How many files are looked at before a command that reads them all.
 const MAX_LISTED: usize = 20_000;
 
+const READ_ONLY: &str = "Your task is only to look, so you may not change anything, and only commands \
+                         that just read are allowed, such as git status.";
 const PLAN_MODE: &str = "Plan mode is on, so nothing may be changed yet, and only commands that \
                          just read are allowed, such as git status. Finish the plan with other \
                          tools and show it with present_plan.";

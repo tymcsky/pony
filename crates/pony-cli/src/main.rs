@@ -130,6 +130,16 @@ enum Command {
     },
     /// Show whether commands are sandboxed here, or run one command in the sandbox
     Sandbox {
+        /// Keep commands off the network on Windows. This shows what it changes, and needs the
+        /// approval of an administrator once
+        #[arg(long, conflicts_with_all = ["remove", "command"])]
+        setup: bool,
+        /// Undo --setup
+        #[arg(long, conflicts_with = "command")]
+        remove: bool,
+        /// Do not ask before --setup or --remove
+        #[arg(long, conflicts_with = "command")]
+        yes: bool,
         /// The command, for the shell that Pony uses
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -197,7 +207,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Doctor) => return doctor::run(&folders).await,
         Some(Command::Auth { action }) => auth::run(&action)?,
         Some(Command::Trust { remove }) => setup::trust(&folders, !remove)?,
-        Some(Command::Sandbox { command }) => return setup::sandbox(&folders, &command.join(" ")),
+        Some(Command::Sandbox {
+            setup,
+            remove,
+            yes,
+            command,
+        }) => match setup || remove {
+            true => setup::sandbox_setup(&folders, remove, yes)?,
+            false => return setup::sandbox(&folders, &command.join(" ")),
+        },
         Some(Command::Mcp { action }) => match action {
             None => return setup::mcp(&folders).await,
             Some(McpAction::Login { name }) => setup::mcp_login(&folders, &name).await?,

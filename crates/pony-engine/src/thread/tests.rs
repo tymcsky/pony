@@ -14,19 +14,25 @@ use crate::{
 };
 
 /// What the scripted model does with one request.
-enum Step {
+pub enum Step {
     Say(&'static str),
     Call(Vec<(&'static str, Value)>),
     Stop(Stop, Vec<Block>),
     /// Sends some text and then never finishes.
     Hang(&'static str),
     Fail(bool),
+    /// Answers once this many requests came to the same point.
+    Meet(Arc<tokio::sync::Barrier>, &'static str),
 }
 
 #[derive(Default)]
-struct Script {
-    steps: Mutex<VecDeque<Step>>,
-    requests: Mutex<Vec<Vec<Message>>>,
+pub struct Script {
+    pub steps: Mutex<VecDeque<Step>>,
+    /// The steps for conversations whose first message contains a text.
+    pub roles: Mutex<Vec<(&'static str, VecDeque<Step>)>>,
+    /// What the server says about how much it does at once.
+    pub slots: Option<usize>,
+    pub requests: Mutex<Vec<Vec<Message>>>,
 }
 
 #[async_trait]
@@ -43,6 +49,10 @@ impl Provider for Script {
         model.strip_prefix("size-")?.parse().ok()
     }
 
+    async fn parallel_requests(&self) -> Option<usize> {
+        self.slots
+    }
+
     async fn send(
         &self,
         request: ModelRequest<'_>,
@@ -53,7 +63,14 @@ impl Provider for Script {
             requests.push(request.messages.to_vec());
             requests.len()
         };
-        let step = self.steps.lock().unwrap().pop_front();
+        let first = request.messages[0].text();
+        let step = {
+            let mut roles = self.roles.lock().unwrap();
+            match roles.iter_mut().find(|(text, _)| first.contains(text)) {
+                Some((_, steps)) => steps.pop_front(),
+                None => self.steps.lock().unwrap().pop_front(),
+            }
+        };
         let (content, stop) = match step.expect("the script has no step left") {
             Step::Say(text) => {
                 parts.send(StreamPart::Text(text.into())).unwrap();
@@ -67,6 +84,11 @@ impl Provider for Script {
                     input,
                 });
                 (blocks.collect(), Stop::ToolUse)
+            }
+            Step::Meet(barrier, text) => {
+                barrier.wait().await;
+                parts.send(StreamPart::Text(text.into())).unwrap();
+                (vec![Block::Text { text: text.into() }], Stop::EndTurn)
             }
             Step::Stop(stop, content) => (content, stop),
             Step::Hang(text) => {
@@ -99,14 +121,14 @@ impl Provider for Script {
     }
 }
 
-struct Fixture {
-    dir: tempfile::TempDir,
-    root: PathBuf,
-    script: Arc<Script>,
+pub struct Fixture {
+    pub dir: tempfile::TempDir,
+    pub root: PathBuf,
+    pub script: Arc<Script>,
 }
 
 impl Fixture {
-    fn new(steps: Vec<Step>) -> Self {
+    pub fn new(steps: Vec<Step>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
         std::fs::create_dir(&root).unwrap();
@@ -121,7 +143,7 @@ impl Fixture {
         }
     }
 
-    fn config(&self) -> ThreadConfig {
+    pub fn config(&self) -> ThreadConfig {
         let shell = Shell::detect();
         let home = self.dir.path().join("home");
         ThreadConfig {
@@ -150,6 +172,9 @@ impl Fixture {
             context_tokens: Some(100_000_000),
             max_requests: None,
             max_cost_usd: None,
+            lane: Arc::default(),
+            agents: None,
+            parent: None,
         }
     }
 
@@ -157,23 +182,23 @@ impl Fixture {
         Client::new(Thread::start(self.config()).unwrap())
     }
 
-    fn requests(&self) -> Vec<Vec<Message>> {
+    pub fn requests(&self) -> Vec<Vec<Message>> {
         self.script.requests.lock().unwrap().clone()
     }
 }
 
-struct Client {
-    thread: Thread,
-    events: UnboundedReceiver<EventEnvelope>,
+pub struct Client {
+    pub thread: Thread,
+    pub events: UnboundedReceiver<EventEnvelope>,
 }
 
 impl Client {
-    fn new(thread: Thread) -> Self {
+    pub fn new(thread: Thread) -> Self {
         let (_, events) = thread.subscribe(0);
         Client { thread, events }
     }
 
-    fn say(&self, text: &str) {
+    pub fn say(&self, text: &str) {
         self.thread.send(Command::SendMessage {
             text: text.into(),
             images: vec![],
@@ -181,7 +206,7 @@ impl Client {
     }
 
     /// Collects events up to the first one that `last` accepts.
-    async fn until(&mut self, last: impl Fn(&Event) -> bool) -> Vec<Event> {
+    pub async fn until(&mut self, last: impl Fn(&Event) -> bool) -> Vec<Event> {
         let mut seen = Vec::new();
         loop {
             let next = timeout(Duration::from_secs(20), self.events.recv());
@@ -193,7 +218,7 @@ impl Client {
         }
     }
 
-    async fn turn(&mut self) -> (TurnStatus, Vec<Event>) {
+    pub async fn turn(&mut self) -> (TurnStatus, Vec<Event>) {
         let events = self
             .until(|e| matches!(e, Event::TurnCompleted { .. }))
             .await;
@@ -203,7 +228,7 @@ impl Client {
         }
     }
 
-    async fn approval(&mut self) -> pony_protocol::Approval {
+    pub async fn approval(&mut self) -> pony_protocol::Approval {
         let asked = |e: &Event| matches!(e, Event::ApprovalRequested { .. });
         match self.until(asked).await.pop().unwrap() {
             Event::ApprovalRequested { approval } => approval,
@@ -211,7 +236,7 @@ impl Client {
         }
     }
 
-    fn decide(&self, approval_id: &str, decision: Decision) {
+    pub fn decide(&self, approval_id: &str, decision: Decision) {
         self.thread.send(Command::ResolveApproval {
             approval_id: approval_id.into(),
             decision,
@@ -233,7 +258,7 @@ fn statuses(events: &[Event]) -> Vec<ToolStatus> {
     events.iter().filter_map(status).collect()
 }
 
-fn results(message: &Message) -> Vec<(&str, &str, bool)> {
+pub fn results(message: &Message) -> Vec<(&str, &str, bool)> {
     let result = |block| match block {
         &Block::ToolResult {
             ref tool_use_id,
@@ -246,11 +271,11 @@ fn results(message: &Message) -> Vec<(&str, &str, bool)> {
     message.content.iter().filter_map(result).collect()
 }
 
-fn read(path: &str) -> (&'static str, Value) {
+pub fn read(path: &str) -> (&'static str, Value) {
     ("read_file", json!({"path": path}))
 }
 
-fn write(path: &str) -> (&'static str, Value) {
+pub fn write(path: &str) -> (&'static str, Value) {
     ("write_file", json!({"path": path, "content": "new\n"}))
 }
 

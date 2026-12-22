@@ -23,7 +23,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    model_info, server_context,
+    model_info, server_context, server_slots,
 };
 
 const NAME: &str = "anthropic";
@@ -42,6 +42,17 @@ impl Anthropic {
     fn is_first_party(&self) -> bool {
         let url = self.client.base_url();
         url.trim_end_matches('/') == "https://api.anthropic.com"
+    }
+
+    /// What llama-server says about how it was started.
+    async fn props(&self) -> Option<Value> {
+        let url = format!("{}/props", self.client.base_url().trim_end_matches('/'));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build();
+        let answer = client.ok()?.get(url).send().await.ok()?;
+        let body = answer.error_for_status().ok()?.bytes().await.ok()?;
+        serde_json::from_slice(&body).ok()
     }
 }
 
@@ -112,14 +123,14 @@ impl Provider for Anthropic {
         if self.is_first_party() {
             return None;
         }
-        // llama-server says how much context it was started with.
-        let url = format!("{}/props", self.client.base_url().trim_end_matches('/'));
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build();
-        let answer = client.ok()?.get(url).send().await.ok()?;
-        let body = answer.error_for_status().ok()?.bytes().await.ok()?;
-        server_context(&serde_json::from_slice(&body).ok()?)
+        server_context(&self.props().await?)
+    }
+
+    async fn parallel_requests(&self) -> Option<usize> {
+        if self.is_first_party() {
+            return None;
+        }
+        server_slots(self.client.base_url(), self.props().await.as_ref())
     }
 }
 

@@ -13,7 +13,7 @@ use std::{
 
 use pony_mcp::ServerConfig;
 use pony_protocol::Effort;
-use pony_tools::paths;
+use pony_tools::{SearchService, paths};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -54,6 +54,9 @@ struct File {
     context_tokens: Option<u64>,
     checkpoints: Option<bool>,
     memory: Option<bool>,
+    parallel_requests: Option<usize>,
+    #[serde(default)]
+    agents: FileAgents,
     #[serde(default)]
     sandbox: FileSandbox,
     #[serde(default)]
@@ -62,18 +65,56 @@ struct File {
     mcp: BTreeMap<String, ServerConfig>,
     #[serde(default)]
     hooks: Vec<Hook>,
+    search: Option<SearchSettings>,
 }
 
 impl File {
-    /// Which settings are in the file that decide where the conversation goes.
+    /// Which settings are in the file that decide where the conversation or parts of it go.
     fn server_settings(&self) -> Vec<&'static str> {
         let found = [
             (self.provider.is_some(), "provider"),
             (self.base_url.is_some(), "base_url"),
             (self.api_key_env.is_some(), "api_key_env"),
+            (self.search.is_some(), "search"),
         ];
         let found = found.into_iter().filter(|(is_set, _)| *is_set);
         found.map(|(_, name)| name).collect()
+    }
+}
+
+/// Where web searches go.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSettings {
+    #[serde(default)]
+    pub service: SearchService,
+    /// The address of the user's own server.
+    pub url: Option<String>,
+    /// The environment variable with the key.
+    pub key_env: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileAgents {
+    enabled: Option<bool>,
+    max_running: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSettings {
+    /// Whether the model can start other agents.
+    pub enabled: bool,
+    /// How many of them work at the same time.
+    pub max_running: usize,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        AgentSettings {
+            enabled: true,
+            max_running: 4,
+        }
     }
 }
 
@@ -82,6 +123,8 @@ impl File {
 struct FileSandbox {
     enabled: Option<bool>,
     network: Option<bool>,
+    #[serde(default)]
+    hosts: Vec<String>,
     #[serde(default)]
     write: Vec<PathBuf>,
     #[serde(default)]
@@ -93,6 +136,8 @@ pub struct SandboxSettings {
     pub enabled: bool,
     /// Whether commands may use the network.
     pub network: bool,
+    /// Hosts that commands may reach although the network is off, where the sandbox can do that.
+    pub hosts: Vec<String>,
     /// More folders that commands may write to.
     pub write: Vec<PathBuf>,
     /// More folders that commands may read, where the sandbox limits that.
@@ -104,6 +149,7 @@ impl Default for SandboxSettings {
         SandboxSettings {
             enabled: true,
             network: false,
+            hosts: Vec::new(),
             write: Vec::new(),
             read: Vec::new(),
         }
@@ -141,10 +187,15 @@ pub struct Settings {
     pub checkpoints: bool,
     /// Whether the model can keep notes for later sessions.
     pub memory: bool,
+    /// How many requests the model's server takes at once, if Pony cannot find that out.
+    pub parallel_requests: Option<usize>,
+    pub agents: AgentSettings,
     pub sandbox: SandboxSettings,
     pub rules: Rules,
     pub mcp: BTreeMap<String, ServerConfig>,
     pub hooks: Vec<Hook>,
+    /// This is only read from the user's own file too.
+    pub search: SearchSettings,
     /// Things the user should know, such as project settings that were ignored.
     pub warnings: Vec<String>,
 }
@@ -162,10 +213,13 @@ impl Default for Settings {
             context_tokens: None,
             checkpoints: true,
             memory: true,
+            parallel_requests: None,
+            agents: AgentSettings::default(),
             sandbox: SandboxSettings::default(),
             rules: Rules::default(),
             mcp: BTreeMap::new(),
             hooks: Vec::new(),
+            search: SearchSettings::default(),
             warnings: Vec::new(),
         }
     }
@@ -179,6 +233,7 @@ impl Settings {
             settings.provider = file.1.provider.unwrap_or_default();
             settings.base_url.clone_from(&file.1.base_url);
             settings.api_key_env.clone_from(&file.1.api_key_env);
+            settings.search = file.1.search.clone().unwrap_or_default();
             settings.add(file, true)?;
         }
         let folder = root.join(".pony");
@@ -217,6 +272,10 @@ impl Settings {
             let checked = server.check().map_err(invalid);
             checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
         }
+        for host in &file.sandbox.hosts {
+            let checked = pony_tools::check_host(host);
+            checked.map_err(|error| SettingsError::Invalid(path.clone(), error))?;
+        }
         let allow = rules(&file.permissions.allow)?;
         self.rules.ask.extend(rules(&file.permissions.ask)?);
         self.rules.deny.extend(rules(&file.permissions.deny)?);
@@ -229,11 +288,16 @@ impl Settings {
             self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
             self.memory = file.memory.unwrap_or(self.memory);
+            self.parallel_requests = file.parallel_requests.or(self.parallel_requests);
+            let agents = &mut self.agents;
+            agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
+            agents.max_running = file.agents.max_running.unwrap_or(agents.max_running);
             self.mcp.extend(file.mcp);
             self.hooks.extend(file.hooks);
             let sandbox = &mut self.sandbox;
             sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
             sandbox.network = file.sandbox.network.unwrap_or(sandbox.network);
+            sandbox.hosts.extend(file.sandbox.hosts);
             sandbox.write.extend(file.sandbox.write);
             sandbox.read.extend(file.sandbox.read);
             return Ok(());
@@ -257,6 +321,12 @@ impl Settings {
         if file.memory.is_some() {
             ignored.push("memory setting");
         }
+        if file.agents.enabled.is_some()
+            || file.agents.max_running.is_some()
+            || file.parallel_requests.is_some()
+        {
+            ignored.push("agent settings");
+        }
         if !file.mcp.is_empty() {
             ignored.push("MCP servers");
         }
@@ -266,10 +336,12 @@ impl Settings {
         let FileSandbox {
             enabled,
             network,
+            hosts,
             write,
             read,
         } = &file.sandbox;
-        if enabled.is_some() || network.is_some() || !write.is_empty() || !read.is_empty() {
+        let lists_are_empty = hosts.is_empty() && write.is_empty() && read.is_empty();
+        if enabled.is_some() || network.is_some() || !lists_are_empty {
             ignored.push("sandbox settings");
         }
         if !ignored.is_empty() {
@@ -353,7 +425,7 @@ mod tests {
         write(
             &root.join(".pony"),
             "config.toml",
-            "model = 'b'\nbase_url = 'http://x'\n[sandbox]\nenabled = false\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
+            "model = 'b'\nbase_url = 'http://x'\n[search]\nurl = 'http://x'\n[sandbox]\nenabled = false\n[permissions]\nallow = ['shell']\ndeny = ['read(x)']",
         );
         let settings = Settings::load(&home, &root).unwrap();
         assert_eq!(settings.model.as_deref(), Some("a"));
@@ -371,6 +443,7 @@ mod tests {
         assert_eq!(settings.rules.allow.len(), 2);
         assert!(!settings.sandbox.enabled);
         assert_eq!(settings.base_url, None);
+        assert_eq!(settings.search, SearchSettings::default());
 
         set_trusted(&home, &root, false).unwrap();
         assert!(!is_trusted(&home, &root).unwrap());

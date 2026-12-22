@@ -125,6 +125,11 @@ fn looks_blocked(output: &str) -> bool {
         "network is unreachable",
         "eai_again",
         "enotfound",
+        // The Windows firewall, and Pony's own proxy.
+        "forbidden by its access permissions",
+        "os error 10013",
+        "connect tunnel failed",
+        "pony's sandbox does not allow",
     ]
     .iter()
     .any(|sign| output.contains(sign))
@@ -171,9 +176,14 @@ impl RunCommand {
             ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
         let limits = sandbox.map_or(String::new(), |sandbox| {
-            let network = match sandbox.blocks_network() {
-                true => " It has no network.",
-                false => "",
+            let network = match (sandbox.blocks_network(), sandbox.hosts()) {
+                (false, _) => String::new(),
+                (true, []) => " It has no network.".into(),
+                (true, hosts) => format!(
+                    " It can only reach these hosts, through the proxy in HTTPS_PROXY: {}. Git, \
+                     Node.js and Python can use it, but Cargo, curl and Invoke-WebRequest cannot.",
+                    hosts.join(", ")
+                ),
             };
             let reading = match sandbox.limits_reading() {
                 true => {
@@ -391,11 +401,12 @@ mod tests {
     use crate::testing::Project;
     use tokio_util::sync::CancellationToken;
 
+    // PowerShell can take many seconds to start on a busy machine.
     async fn run(command: &str) -> ToolOutput {
         let project = Project::new(&[("here.txt", "")]);
         let tool = RunCommand::new(&project.context.shell, None);
         project
-            .call(&tool, json!({"command": command, "timeout_seconds": 20}))
+            .call(&tool, json!({"command": command, "timeout_seconds": 120}))
             .await
     }
 
@@ -422,7 +433,8 @@ mod tests {
             ShellKind::PowerShell => "1..20000",
         };
         let text = run(command).await.text;
-        assert!(text.starts_with('1') && text.trim_end().ends_with("20000"));
+        let ends = text.starts_with('1') && text.trim_end().ends_with("20000");
+        assert!(ends, "{}", &text[text.len().saturating_sub(200)..]);
         assert!(text.contains("bytes left out") && text.len() < MAX_OUTPUT_BYTES + 100);
     }
 

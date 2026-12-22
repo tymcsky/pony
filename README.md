@@ -3,8 +3,8 @@
 A coding agent for the terminal, written in Rust. It reads and changes the files of a project, runs
 commands, and asks before it does anything that is not harmless.
 
-Pony is one agent in the terminal, and a mode for scripts. Sub-agents, a desktop app and a phone
-client build on the same engine later.
+Pony is an agent in the terminal, which can start other agents, and a mode for scripts. A desktop
+app and a phone client build on the same engine later.
 
 ## Install
 
@@ -72,6 +72,32 @@ something could not be done, so check the result itself.
 
 Switch with Shift+Tab or `/mode`, or start with `--mode plan`.
 
+## Agents
+
+Pony can give a part of the work to another agent, for example to search a large project, or to look
+into three things at the same time. Such an agent has a conversation of its own and returns only its
+answer, so the main conversation stays small. Ask for it ("use agents to review each crate"), or let
+the model decide.
+
+- An agent either only reads, or can also change files. Several can read at the same time. Those that
+  change files take turns, because they share the project folder.
+- An agent never may do more than the main one. If it needs your approval, the question names it.
+- `/agents` lists them, `/agents stop <name>` ends the work of one, and `/agents tell <name> <message>`
+  tells it something. If you write a message while Pony waits for its agents, it answers you first.
+- What agents use counts towards `max_cost_usd`.
+
+A local server usually works on one request at a time. Pony asks `llama-server` how many it takes,
+and lets its agents wait for each other. The main conversation goes first. While one agent runs a
+longer command, such as a build, another one uses the model.
+
+```toml
+parallel_requests = 2    # if your server takes more at once, and Pony cannot find that out
+
+[agents]
+enabled = true
+max_running = 4          # how many work at the same time
+```
+
 ## Undo
 
 Pony saves the project's files before each turn. `/undo` takes back the last turn: its changes to
@@ -124,7 +150,7 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
   `memory`.
   Deny wins over ask, and ask wins over allow.
 - Pony can load web pages, and asks once for each site. `fetch(*.rust-lang.org)` allows sites in
-  advance. It cannot search the web yet.
+  advance.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
   wildcards or redirections always ask, unless `shell` is allowed as a whole.
 - In PowerShell, pipelines that only read run without asking, such as
@@ -134,6 +160,22 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 - A project can have its own `.pony/config.toml`, and a private `.pony/config.local.toml`. Until
   you run `pony trust` in the folder, only their `ask` and `deny` rules count.
 
+## Web search
+
+The model can search the web through [Tavily](https://tavily.com), which works without a key up to a
+limit. Pony asks before the first search of a session, because the query leaves your computer. Allow
+it for good with the rule `fetch(api.tavily.com)`.
+
+You can add a key, choose another service, or turn searches off, but only in your own
+`~/.pony/config.toml`:
+
+```toml
+[search]
+service = "searxng"            # or "tavily", "brave", "off"
+url = "http://127.0.0.1:8888"  # only for a server of your own, with json among its search formats
+key_env = "SEARCH_KEY"         # the environment variable with your key; brave needs one
+```
+
 ## Sandbox
 
 Rules decide whether a command runs. The sandbox limits what it can do then: it can change only
@@ -142,7 +184,7 @@ programs (`.git/hooks` and `.git/config`) stay read-only.
 
 | System | Method | Network |
 |---|---|---|
-| Windows | a restricted token, without administrator rights | **not limited yet** |
+| Windows | a restricted token, and a Windows user of its own after the setup | off after `pony sandbox --setup` |
 | Linux, WSL2 | [bubblewrap](https://github.com/containers/bubblewrap), which you may have to install | off |
 | macOS | Seatbelt | off |
 
@@ -151,9 +193,10 @@ command in it. If there is no sandbox, Pony says so when it starts.
 
 - **On Linux and macOS a command can still read what you can read**, including files that a `read`
   rule denies.
-- **On Windows a command can use the network**, so it could send away what it can read. In your own
-  user folder that is only the project and the places where development tools are installed. It can
-  also create new files where Windows lets every user do that, such as in `C:\ProgramData`.
+- **On Windows a command can use the network until you run the setup below**, so it could send away
+  what it can read. In your own user folder that is only the project and the places where
+  development tools are installed. It can also create new files where Windows lets every user do
+  that, such as in `C:\ProgramData`.
 - A command that needs more, such as `npm install` or `git push`, can ask to run outside the
   sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
 - On Windows, Pony adds entries to the permissions of the project and of tool folders such as
@@ -164,9 +207,42 @@ command in it. If there is no sandbox, Pony says so when it starts.
 [sandbox]
 enabled = true
 network = false          # true lets commands use the network
+hosts = ["github.com"]   # hosts that commands may still reach, for Windows
 write = ["~/.cargo"]     # more folders that commands may change
 read = ["~/tools"]       # more folders that commands may read, for Windows
 ```
+
+### Blocking the network on Windows
+
+```
+pony sandbox --setup
+```
+
+This shows what it changes and asks before it starts. Windows then asks for the approval of an
+administrator, which has to be the user who runs Pony. It is needed once.
+
+- It adds a Windows user, `pony-` and eight characters, hidden from the sign-in screen. Commands run
+  as this user, and firewall rules named "Pony sandbox" keep it off the network. Nobody else is
+  affected.
+- Pony tests the block each time it starts. If it does not work, `pony doctor` and `/sandbox` say
+  why.
+- Commands can still connect to programs on your computer at port 49152 and above, which Windows
+  hands out by itself, so tests that start a server work. Lower ports, such as those of databases
+  and development servers, are blocked. You can open a server that a command started in your browser.
+- Git sees that a repository which a command created belongs to another user. Run the command that
+  Git suggests if you want to use it yourself.
+
+`pony sandbox --remove` undoes all of it.
+
+**One gap stays.** Windows looks up names in a service that everyone shares, and rules cannot tell
+for whom it asks. A command could hide a little data in the name of a site and have Windows look it
+up. Web requests, other connections, ping and file shares are blocked.
+
+`hosts` lets commands reach some sites anyway, through a proxy that Pony runs. `*.github.com` stands
+for all names below `github.com`, but not for `github.com` itself. Git, Node.js, npm and Python can
+use it. Cargo, curl and PowerShell cannot open secure connections in the sandbox, because Windows
+does not offer its own encryption there, so `cargo fetch` still has to run outside it. A command can
+also send data to an allowed site, so think twice about sites where anyone can upload something.
 
 ## Local models
 

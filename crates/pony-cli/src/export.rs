@@ -164,6 +164,7 @@ mod tests {
                 effort: Effort::default(),
                 system: String::new(),
                 tools: Vec::new(),
+                parent: None,
             },
             name: None,
             messages: Vec::new(),

@@ -1,9 +1,11 @@
 //! The Pony engine. All agent work happens here, and clients only send commands and draw events.
 
+mod agents;
 mod checkpoints;
 mod command;
 pub mod hooks;
 mod instructions;
+mod lane;
 mod memory;
 pub mod permissions;
 mod powershell;
@@ -12,9 +14,11 @@ pub mod settings;
 mod skills;
 mod thread;
 
+pub use agents::Agents;
 pub use checkpoints::Checkpoints;
+pub use lane::Lane;
 pub use memory::{Memory, Remember};
 pub use permissions::{Gate, Rule, Rules};
 pub use settings::Settings;
 pub use skills::{Skill, Skills, UseSkill};
-pub use thread::{Approvals, EngineError, Thread, ThreadConfig, Totals};
+pub use thread::{Approvals, EngineError, Parent, Thread, ThreadConfig, Totals};

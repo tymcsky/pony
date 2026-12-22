@@ -15,6 +15,7 @@ mod search;
 mod shell;
 mod tasks;
 mod web;
+mod web_search;
 
 use std::{
     collections::HashMap,
@@ -33,10 +34,11 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 pub use background::{Background, JobSummary};
-pub use pony_sandbox::Sandbox;
+pub use pony_sandbox::{Sandbox, check_host};
 pub use read::load_image;
 pub use script::{Finished, run_script};
 pub use shell::{RunCommand, Shell, ShellKind};
+pub use web_search::{SearchService, WebSearch};
 
 /// What the tools of one session share.
 pub struct ToolContext {
@@ -79,7 +81,7 @@ impl ToolContext {
     }
 
     /// The most that a tool returns whose own limit is `bytes`.
-    fn result_limit(&self, bytes: usize) -> usize {
+    pub fn result_limit(&self, bytes: usize) -> usize {
         self.max_result.load(Ordering::Relaxed).min(bytes)
     }
 

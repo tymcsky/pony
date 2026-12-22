@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | Linux | bubblewrap | off |
 //! | macOS | Seatbelt | off |
-//! | Windows | a restricted token | not limited yet |
+//! | Windows | a restricted token, and a Windows user of its own | off after `pony sandbox --setup` |
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -22,6 +22,11 @@ mod system;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[path = "unsupported.rs"]
 mod system;
+
+#[cfg(not(windows))]
+mod no_setup;
+#[cfg(any(windows, test))]
+mod proxy;
 
 use std::{
     ffi::OsString,
@@ -46,6 +51,9 @@ pub struct Options {
     /// More folders that commands may read. Only Windows limits reading.
     pub read: Vec<PathBuf>,
     pub network: bool,
+    /// Hosts that commands may reach although the network is off. Only Windows supports this. See
+    /// [`check_host`].
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -70,7 +78,23 @@ impl Sandbox {
 
     /// Whether commands are kept from the network.
     pub fn blocks_network(&self) -> bool {
-        system::BLOCKS_NETWORK && !self.options.network
+        !self.options.network && self.system.network().is_ok()
+    }
+
+    /// Why commands can use the network, although the settings do not allow it.
+    pub fn network_problem(&self) -> Option<&str> {
+        match self.options.network {
+            true => None,
+            false => self.system.network().err(),
+        }
+    }
+
+    /// The hosts that commands can reach although the network is off.
+    pub fn hosts(&self) -> &[String] {
+        match cfg!(windows) && self.blocks_network() {
+            true => &self.options.hosts,
+            false => &[],
+        }
     }
 
     /// Whether commands are kept from most of the user's own folder.
@@ -147,6 +171,37 @@ impl Drop for Guard {
             }
         }
     }
+}
+
+/// Checks an entry of the allowed hosts: a name such as `crates.io`, or `*.crates.io` for all names
+/// below it. Without a port, such as in `crates.io:8443`, it stands for the ports 80 and 443.
+pub fn check_host(text: &str) -> Result<(), String> {
+    let (name, port) = match text.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (text, None),
+    };
+    let name = name.strip_prefix("*.").unwrap_or(name);
+    let letters = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let fine = !name.is_empty() && !name.starts_with('.') && name.chars().all(letters);
+    match fine && port.is_none_or(|port| port.parse::<u16>().is_ok()) {
+        true => Ok(()),
+        false => Err(format!(
+            "invalid host `{text}`: use a name such as crates.io or *.crates.io"
+        )),
+    }
+}
+
+/// What the setup for blocking the network changes on this computer, or what removing it does.
+pub fn describe_setup(remove: bool) -> io::Result<String> {
+    system::describe_setup(remove)
+}
+
+/// Sets this computer up for blocking the network, or takes that back. `home` is Pony's own folder.
+pub fn change_setup(remove: bool, home: &Path) -> io::Result<()> {
+    if remove {
+        system::close_folders(home)?;
+    }
+    system::change_setup(remove)
 }
 
 /// Runs the command that Pony handed to itself. It returns the exit code of the command.

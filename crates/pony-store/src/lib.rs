@@ -8,6 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use pony_protocol::{
@@ -16,6 +17,9 @@ use pony_protocol::{
     new_id, now_ms,
 };
 use serde::{Deserialize, Serialize};
+
+const LOCK_TRIES: u32 = 10;
+const LOCK_PAUSE: Duration = Duration::from_millis(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -51,6 +55,9 @@ pub struct SessionMeta {
     /// Sessions from before the program was renamed have the old name.
     #[serde(alias = "poney_version")]
     pub pony_version: String,
+    /// The session that this one works for, if it belongs to a sub-agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,6 +99,8 @@ pub struct SessionSummary {
     /// The start of the first message.
     pub preview: String,
     pub updated_ms: u64,
+    /// Set for the session of a sub-agent.
+    pub parent: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -228,7 +237,7 @@ impl Store {
         Ok(self
             .list()?
             .into_iter()
-            .find(|s| s.cwd == cwd)
+            .find(|s| s.cwd == cwd && s.parent.is_none())
             .map(|s| s.id))
     }
 
@@ -238,11 +247,16 @@ impl Store {
         options.create(true).truncate(false).write(true);
         private(&mut options);
         let file = options.open(self.dir.join(format!("{id}.lock")))?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(fs::TryLockError::WouldBlock) => Err(StoreError::InUse(id.into())),
-            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        // A program that is just being started can hold on to the lock of a closed session, until
+        // it has let go of what it got from Pony.
+        for _ in 0..LOCK_TRIES {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
+                Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
         }
+        Err(StoreError::InUse(id.into()))
     }
 }
 
@@ -278,6 +292,7 @@ fn summarize(session: Session) -> SessionSummary {
         cwd: session.meta.cwd,
         model: session.meta.model,
         name: session.name,
+        parent: session.meta.parent,
     }
 }
 
@@ -420,6 +435,7 @@ mod tests {
             system: "prompt".into(),
             tools: vec![],
             pony_version: "0".into(),
+            parent: None,
         }
     }
 
@@ -470,7 +486,18 @@ mod tests {
         assert_eq!(session.meta.system, "prompt");
         assert_eq!(store.list().unwrap()[0].preview, "hi");
         let latest = store.latest_in(Path::new("/work")).unwrap();
-        assert_eq!(latest, Some(meta.id));
+        assert_eq!(latest.as_ref(), Some(&meta.id));
+
+        // The session of a sub-agent is newer, but it is not the one to continue.
+        let child = SessionMeta {
+            id: new_id(),
+            created_ms: now_ms() + 1_000,
+            parent: Some(meta.id.clone()),
+            ..meta
+        };
+        drop(store.create(child).unwrap());
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert_eq!(store.latest_in(Path::new("/work")).unwrap(), latest);
     }
 
     #[test]
