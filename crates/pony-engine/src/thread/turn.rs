@@ -31,6 +31,7 @@ use crate::{
     permissions::Verdict,
     prompt,
     settings::ModelSettings,
+    spending,
 };
 
 /// How often a reply that broke off is requested again.
@@ -466,7 +467,9 @@ impl Worker {
                 return Ok(TurnStatus::Completed);
             }
             self.add_user_message(std::mem::take(&mut results), inputs)?;
-            self.check_limits(requests)?;
+            if !self.check_limits(requests, cancel).await? {
+                return Ok(TurnStatus::Interrupted);
+            }
             requests += 1;
             let reply = match self.request(&self.messages, Purpose::Turn, cancel).await {
                 Ok(Some(reply)) if reply.stop == Stop::ContextFull => Err(Failure {
@@ -610,22 +613,69 @@ impl Worker {
         }
     }
 
-    fn check_limits(&self, requests: u32) -> Result<(), String> {
+    /// Checks whether another request may be made. A limit for the cost asks the user. Returns
+    /// whether the turn goes on, or was stopped while the user was asked.
+    async fn check_limits(
+        &self,
+        requests: u32,
+        cancel: &CancellationToken,
+    ) -> Result<bool, String> {
         if self.config.max_requests.is_some_and(|max| requests >= max) {
             return Err(format!(
                 "Stopped after {requests} model requests, the limit."
             ));
         }
+        let limits = &self.config.cost_limits;
+        if limits.is_none() {
+            return Ok(true);
+        }
         // What a sub-agent uses counts for the whole session.
         let parent = self.config.parent.as_ref();
         let parent = parent.and_then(|parent| parent.shared.upgrade());
-        let totals = &parent.as_ref().unwrap_or(&self.shared).totals;
-        let cost = totals.lock().unwrap().cost_usd;
-        match self.config.max_cost_usd {
-            Some(max) if cost >= max => Err(format!(
-                "Stopped because the session has cost ${cost:.2} and the limit is ${max:.2}."
-            )),
-            _ => Ok(()),
+        let shared = parent.as_ref().unwrap_or(&self.shared);
+        let mut raised = tokio::select! {
+            () = cancel.cancelled() => return Ok(false),
+            raised = shared.raised.lock() => raised,
+        };
+        let cost = shared.totals.lock().unwrap().cost_usd;
+        let Some(reached) = raised.check(limits, &self.config.home, cost) else {
+            return Ok(true);
+        };
+        let stopped = format!("Stopped because {}.", reached.message);
+        if self.config.approvals == Approvals::Decline {
+            return Err(stopped);
+        }
+        let mut title = reached.message.clone();
+        title[..1].make_ascii_uppercase();
+        let title = format!("{title}. Go on, for up to ${:.2} more?", reached.more);
+        let approval_id = new_id();
+        let answer = shared.ask(Approval {
+            id: approval_id.clone(),
+            item_id: new_id(),
+            tool: "cost_limit".into(),
+            detail: title.clone(),
+            title,
+            reason: "Your settings limit the cost".into(),
+            session_scope: None,
+            choices: Vec::new(),
+            agent: None,
+        });
+        let decision = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            decision = answer => decision.ok(),
+        };
+        shared.emit(Event::ApprovalResolved {
+            approval_id,
+            decision: decision.clone().unwrap_or(Decision::Deny { reason: None }),
+        });
+        match decision {
+            None => Ok(false),
+            Some(Decision::Deny { .. } | Decision::Answer { .. }) => Err(stopped),
+            Some(Decision::Allow | Decision::AllowForSession) => {
+                raised.raise(&reached);
+                Ok(true)
+            }
         }
     }
 
@@ -848,6 +898,9 @@ impl Worker {
     fn record_usage(&self, reply: &ModelReply) {
         let cost = cost_usd(&reply.model, &reply.usage);
         self.shared.add_usage(reply.usage, cost);
+        if let Some(cost) = cost.filter(|cost| *cost > 0.0) {
+            spending::record(&self.config.home, cost);
+        }
         let parent = self.config.parent.as_ref();
         if let Some(parent) = parent.and_then(|parent| parent.shared.upgrade()) {
             parent.add_usage(reply.usage, cost);

@@ -11,8 +11,8 @@ use std::{
 };
 
 use pony_protocol::{
-    AgentInfo, Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode,
-    NoticeLevel, TurnStatus, Usage,
+    AgentInfo, Approval, Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData,
+    Mode, NoticeLevel, TurnStatus, Usage,
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
@@ -26,11 +26,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agents, Checkpoints, Gate, Lane, Memory, Skills,
+    Agents, Checkpoints, CostLimits, Gate, Lane, Memory, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
     settings::ModelSettings,
+    spending::Raised,
 };
 use hub::Hub;
 use steer::Steer;
@@ -83,7 +84,7 @@ pub struct ThreadConfig {
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
     /// The most the whole session may cost, with its sub-agents.
-    pub max_cost_usd: Option<f64>,
+    pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
     pub agents: Option<Arc<Agents>>,
     /// Set for a sub-agent.
@@ -154,6 +155,8 @@ pub(crate) struct Shared {
     totals: Mutex<Totals>,
     /// How many tokens the model can take, once that is known.
     limit: Mutex<Option<u64>>,
+    /// Held while the user is asked, so that sub-agents which reach a limit too wait for the answer.
+    raised: tokio::sync::Mutex<Raised>,
 }
 
 impl Shared {
@@ -168,6 +171,17 @@ impl Shared {
 
     pub(crate) fn model(&self) -> (String, Effort) {
         self.model.lock().unwrap().clone()
+    }
+
+    /// Asks the user something that is not about a call of this thread. Whoever asks has to say that
+    /// it was answered.
+    pub(crate) fn ask(&self, approval: Approval) -> oneshot::Receiver<Decision> {
+        let (sender, answer) = oneshot::channel();
+        let mut approvals = self.approvals.lock().unwrap();
+        approvals.insert(approval.id.clone(), sender);
+        drop(approvals);
+        self.emit(Event::ApprovalRequested { approval });
+        answer
     }
 
     fn add_usage(&self, usage: Usage, cost: Option<f64>) {
@@ -281,6 +295,7 @@ impl Thread {
             model: Mutex::new((meta.model.clone(), meta.effort)),
             totals: Mutex::new(totals),
             limit: Mutex::default(),
+            raised: tokio::sync::Mutex::default(),
         });
         shared.hub.emit(Event::ThreadStarted {
             cwd: config.context.root.display().to_string(),
@@ -443,6 +458,33 @@ impl Thread {
             .as_ref()
             .map(|agents| agents.list())
             .unwrap_or_default()
+    }
+
+    /// Follows the conversation of a sub-agent, like [`Thread::subscribe`]. `None` if this session
+    /// has no agent with this identifier.
+    pub fn subscribe_agent(
+        &self,
+        id: &str,
+        after: u64,
+    ) -> Option<(Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>)> {
+        self.agents.as_ref()?.subscribe(id, after)
+    }
+
+    /// Passes on what the user does in the conversation of a sub-agent. Returns whether this
+    /// session has it. The error is a message for the user.
+    pub fn send_to_agent(&self, id: &str, command: Command) -> Result<bool, String> {
+        let Some(agents) = &self.agents else {
+            return Ok(false);
+        };
+        if !agents.list().iter().any(|agent| agent.id == id) {
+            return Ok(false);
+        }
+        // All questions are in one place.
+        if let Command::ResolveApproval { .. } = command {
+            self.send(command);
+            return Ok(true);
+        }
+        agents.send(id, command)
     }
 
     fn between_turns(&self, job: Job) {

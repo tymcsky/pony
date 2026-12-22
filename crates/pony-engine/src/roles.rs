@@ -1,0 +1,240 @@
+//! Roles for agents: Markdown files in which the user describes agents of their own.
+//!
+//! The header has the name, a description that tells the model when to use it, and the tools it may
+//! use. The text below is what an agent with this role is told. Files for Claude Code work too.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use pony_tools::{clip, paths};
+use serde::Deserialize;
+
+use crate::skills::{read_text, split};
+
+/// Where the files are, below the user's folder and below the project.
+const FOLDERS: [&str; 2] = [".pony/agents", ".claude/agents"];
+const MAX_DESCRIPTION_BYTES: usize = 300;
+/// How much all names and descriptions may take. They are part of every request.
+const MAX_LIST_BYTES: usize = 3_000;
+/// Tools with which something can be changed.
+const CHANGING: [&str; 3] = ["edit_file", "write_file", "shell"];
+
+#[derive(Clone, Debug)]
+pub struct Role {
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    /// The tools that it may use. `None` for all.
+    tools: Option<Vec<String>>,
+    /// Tools that it may not use although it could.
+    without: Vec<String>,
+    file: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    name: Option<String>,
+    description: Option<String>,
+    tools: Option<Names>,
+    #[serde(rename = "disallowedTools")]
+    disallowed: Option<Names>,
+}
+
+/// `Read, Grep` or a list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Names {
+    Text(String),
+    List(Vec<String>),
+}
+
+impl Names {
+    fn tools(&self) -> Vec<String> {
+        let names: Vec<&str> = match self {
+            Names::Text(text) => text.split(',').collect(),
+            Names::List(names) => names.iter().map(String::as_str).collect(),
+        };
+        names.iter().flat_map(|name| tools_named(name)).collect()
+    }
+}
+
+/// The tools that a name stands for. Other programs have other names for them, and can add a rule in
+/// brackets, which Pony's own rules take the place of.
+fn tools_named(name: &str) -> Vec<String> {
+    let name = name.split('(').next().unwrap_or(name).trim();
+    let known: &[&str] = match name {
+        "" => &[],
+        "Read" | "NotebookRead" => &["read_file"],
+        "Edit" | "MultiEdit" => &["edit_file"],
+        "Write" => &["write_file"],
+        "Glob" | "LS" => &["glob"],
+        "Grep" => &["grep"],
+        "Bash" | "shell" => &["shell", "background_output", "stop_background"],
+        "WebFetch" => &["web_fetch"],
+        "WebSearch" => &["web_search"],
+        "TodoWrite" => &["update_tasks"],
+        "Skill" => &["use_skill"],
+        other => &[other],
+    };
+    known.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Roles {
+    pub all: Vec<Role>,
+    pub warnings: Vec<String>,
+}
+
+impl Roles {
+    /// Finds the user's own roles in `home` (Pony's folder) and `user` (the user's folder), and the
+    /// ones of the project. If two have the same name, the first one counts, so a project cannot
+    /// replace one of the user.
+    pub fn load(home: &Path, user: Option<&Path>, root: &Path) -> Self {
+        let mut roles = Roles::default();
+        roles.add_folder(&home.join("agents"), None);
+        for folder in user.iter().flat_map(|user| FOLDERS.map(|f| user.join(f))) {
+            roles.add_folder(&folder, None);
+        }
+        for folder in FOLDERS {
+            roles.add_folder(&root.join(folder), Some(root));
+        }
+        roles
+    }
+
+    fn add_folder(&mut self, folder: &Path, within: Option<&Path>) {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        let mut files: Vec<_> = entries.map(|entry| entry.path()).collect();
+        files.retain(|file| file.extension().is_some_and(|e| e == "md"));
+        files.sort();
+        for file in files {
+            let Ok(real) = paths::canonical(&file) else {
+                continue;
+            };
+            // A cloned project could link to a private file, which would then go to the model.
+            let result = match within {
+                Some(root) if !real.starts_with(root) => {
+                    Err("it links to a file outside the project".into())
+                }
+                _ => read(&real),
+            };
+            let problem = match result {
+                // The user's folder can also be the project, or lie above it.
+                Ok(role) if self.all.iter().any(|known| known.file == role.file) => continue,
+                Ok(role) => match self.find(&role.name) {
+                    None => {
+                        self.all.push(role);
+                        continue;
+                    }
+                    Some(first) => format!("{} has the same name", first.file.display()),
+                },
+                Err(problem) => problem,
+            };
+            let warning = format!("Ignored {}: {problem}.", file.display());
+            self.warnings.push(warning);
+        }
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Role> {
+        self.all.iter().find(|role| role.name == name)
+    }
+
+    /// The list for the model.
+    pub fn list(&self) -> String {
+        let mut list = String::new();
+        for role in &self.all {
+            let description = clip(&role.description, MAX_DESCRIPTION_BYTES);
+            let line = format!("\n- {}: {}", role.name, description.replace('\n', " "));
+            // The name alone still helps if the user asks for it.
+            match list.len() + line.len() <= MAX_LIST_BYTES {
+                true => list.push_str(&line),
+                false => list.push_str(&format!("\n- {}", role.name)),
+            }
+        }
+        list
+    }
+}
+
+impl Role {
+    /// Whether it has no tool that can change anything.
+    pub fn only_reads(&self) -> bool {
+        !CHANGING.iter().any(|tool| self.may_use(tool))
+    }
+
+    pub fn may_use(&self, tool: &str) -> bool {
+        let named = |names: &Vec<String>| names.iter().any(|name| name == tool);
+        self.tools.as_ref().is_none_or(named) && !named(&self.without)
+    }
+}
+
+fn read(file: &Path) -> Result<Role, String> {
+    let text = read_text(file)?;
+    let (header, body) = split(&text).ok_or("it does not start with a header between --- lines")?;
+    let header: Header =
+        yaml_serde::from_str(header).map_err(|error| format!("its header is invalid: {error}"))?;
+    let own_name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let name = header.name.unwrap_or_else(|| own_name.into_owned());
+    let valid = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    if name.is_empty() || name.len() > 64 || !name.chars().all(valid) {
+        return Err("its name may only have letters, digits and hyphens".into());
+    }
+    if ["explore", "work"].contains(&name.as_str()) {
+        return Err("Pony has a kind of agent with this name".into());
+    }
+    let description = header.description.unwrap_or_default().trim().to_owned();
+    if description.is_empty() {
+        return Err("it has no description".into());
+    }
+    Ok(Role {
+        name,
+        description,
+        instructions: body.trim().into(),
+        tools: header.tools.map(|names| names.tools()),
+        without: header.disallowed.map_or(Vec::new(), |names| names.tools()),
+        file: file.into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_are_found_and_limit_the_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = paths::canonical(dir.path()).unwrap();
+        let (home, root) = (base.join("home"), base.join("project"));
+        let add = |folder: PathBuf, name: &str, text: &str| {
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(name), text).unwrap();
+        };
+        let mine = "---\ndescription: mine\ntools: [read_file, shell]\n---\nLook well.\n";
+        add(home.join("agents"), "tester.md", mine);
+        let project = root.join(".claude/agents");
+        let review = "---\nname: reviewer\ndescription: Reviews code\ntools: Read, Grep, \
+                      mcp__docs__find\nmodel: sonnet\n---\nBe strict.";
+        add(project.clone(), "a.md", review);
+        add(
+            project.clone(),
+            "b.md",
+            "---\nname: tester\ndescription: x\n---\n",
+        );
+        add(project.clone(), "c.md", "no header");
+        add(
+            project.clone(),
+            "d.md",
+            "---\nname: work\ndescription: x\n---\n",
+        );
+        add(project, "notes.txt", "x");
+        let roles = Roles::load(&home, None, &root);
+        assert_eq!(roles.list(), "\n- tester: mine\n- reviewer: Reviews code");
+        assert_eq!(roles.warnings.len(), 3, "{:?}", roles.warnings);
+        let tester = roles.find("tester").unwrap();
+        assert!(!tester.only_reads() && tester.may_use("background_output"));
+        assert!(!tester.may_use("edit_file"));
+        let reviewer = roles.find("reviewer").unwrap();
+        assert!(reviewer.only_reads() && reviewer.may_use("mcp__docs__find"));
+        assert_eq!(reviewer.instructions, "Be strict.");
+    }
+}

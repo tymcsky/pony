@@ -76,6 +76,15 @@ impl Sandbox {
         })
     }
 
+    /// The same limits for a copy of the project in another folder. Commands there can also read the
+    /// project.
+    pub fn for_copy(&self, root: PathBuf, project: PathBuf) -> Result<Self, String> {
+        let mut options = self.options.clone();
+        options.read.push(project);
+        options.root = root;
+        Self::new(options)
+    }
+
     /// Whether commands are kept from the network.
     pub fn blocks_network(&self) -> bool {
         !self.options.network && self.system.network().is_ok()

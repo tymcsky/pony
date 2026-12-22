@@ -30,6 +30,7 @@ import {
   useFolder,
   useStore,
 } from "../store";
+import { AgentChat } from "./Agent";
 import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat, Shoe } from "./Chat";
 import { Composer } from "./Composer";
@@ -169,6 +170,8 @@ export function App() {
   useEffect(() => {
     document.title = session ? `${title} – Pony` : "Pony";
   }, [title, session]);
+  const agentId = useStore((state) => state.agent);
+  const agent = (view?.agents.length ? view.agents : session?.agents)?.find(({ id }) => id === agentId);
   const question = view?.approvals[0];
   const Card = question?.choices?.length ? QuestionCard : ApprovalCard;
   return (
@@ -192,7 +195,9 @@ export function App() {
         {connection === "lost" && <Lost />}
         <div className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
           <main>
-            {session && view ? (
+            {session && agent ? (
+              <AgentChat session={session} agent={agent} key={agent.id} />
+            ) : session && view ? (
               <>
                 <Chat id={session.session_id} view={view} key={session.session_id} />
                 <div className="bottom">

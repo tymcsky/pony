@@ -357,6 +357,11 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .agents li { display: flex; gap: 9px; padding: 4px 0; font-size: 13px; }
 .agents .dot { margin-top: 6px; }
 .agents div { flex: 1; min-width: 0; }
+.agents .agent { display: block; flex: 1; min-width: 0; padding: 0 4px; border: 0; background: none; font-size: inherit; text-align: left; white-space: normal; }
+.agents .agent:hover strong { text-decoration: underline; }
+.agent-bar { display: flex; align-items: center; gap: 9px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.agent-task { flex: 1; min-width: 0; overflow: hidden; color: var(--ink-3); text-overflow: ellipsis; white-space: nowrap; }
+.agent-copy { padding-left: 8px; color: var(--ink-3); font-size: 13px; }
 .agents em { color: var(--ink-3); font-style: normal; }
 .agents p, .agents code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
