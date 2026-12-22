@@ -15,8 +15,8 @@ use std::{
 };
 
 use pony_protocol::{
-    AgentInfo, AgentState, Command, Decision, Event, EventEnvelope, ItemKind, Mode, TurnStatus,
-    Usage,
+    AgentInfo, AgentState, Command, Decision, Effort, Event, EventEnvelope, ItemKind, Mode,
+    TurnStatus, Usage,
 };
 use pony_store::Store;
 use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
@@ -30,7 +30,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Approvals, CostLimits, Gate, OtherServers, Role, Roles, Server, Skills, Thread, ThreadConfig,
     hooks::Hooks,
+    lane::Place,
     prompt,
+    server::find_server,
     settings::{AgentSettings, ModelSettings},
     thread::Shared,
     worktree::{self, Worktree},
@@ -481,9 +483,8 @@ impl Agents {
         Ok(())
     }
 
-    fn open(&self, agent: &Agent) -> Result<Thread, String> {
-        let base = self.base();
-        let parent = base.parent.upgrade().ok_or("The session is closed.")?;
+    /// The model that an agent begins with.
+    fn model_for(&self, agent: &Agent, parent: &Shared) -> (String, Effort) {
         let (mut model, mut effort) = parent.model();
         let wanted = match &agent.role {
             Some(role) => role.model.as_ref().or(self.model.as_ref()),
@@ -491,9 +492,27 @@ impl Agents {
         };
         if let Some(wanted) = wanted {
             model.clone_from(wanted);
-            let own = ModelSettings::find(&base.models, wanted);
+            let own = ModelSettings::find(&self.base().models, wanted);
             effort = own.and_then(|own| own.effort).unwrap_or(effort);
         }
+        (model, effort)
+    }
+
+    /// Waits until the agent's server has time for it. `None` if the model cannot be used, which its
+    /// first request then says.
+    async fn place_at_server(&self, agent: &Agent) -> Option<Place> {
+        let base = self.base();
+        let model = self.model_for(agent, &*base.parent.upgrade()?).0;
+        let server = find_server(&base.server, &base.other_servers, &base.models, &model);
+        let Server { provider, lane } = server.ok()?.0;
+        lane.set_limit(provider.parallel_requests().await);
+        Some(lane.work().await)
+    }
+
+    fn open(&self, agent: &Agent) -> Result<Thread, String> {
+        let base = self.base();
+        let parent = base.parent.upgrade().ok_or("The session is closed.")?;
+        let (model, effort) = self.model_for(agent, &parent);
         let read_only = agent.kind == Kind::Explore;
         let tools = base.tools.iter().filter(|tool| {
             let name = &tool.spec().name;
@@ -561,12 +580,26 @@ impl Agents {
         }
         let places = async {
             let copy = self.copy_for(agent).await;
-            // In this order, an agent that waits for the folder does not take a place.
-            let changing = match (agent.kind, copy) {
+            let changing = async || match (agent.kind, copy) {
                 (Kind::Work, None) => Some(self.changing.acquire().await),
                 _ => None,
             };
-            (changing, self.places.acquire().await, copy)
+            let place = async || {
+                (
+                    self.places.acquire().await,
+                    self.place_at_server(agent).await,
+                )
+            };
+            // One that waits for the folder should not take a place. But others that have a place
+            // may need the folder to merge their copies, and then the place has to come first.
+            let (changing, place) = match self.copies {
+                true => {
+                    let place = place().await;
+                    (changing().await, place)
+                }
+                false => (changing().await, place().await),
+            };
+            (changing, place, copy)
         };
         let (_changing, _place, copy) = tokio::select! {
             biased;

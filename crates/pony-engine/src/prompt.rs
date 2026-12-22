@@ -8,9 +8,9 @@ use time::{OffsetDateTime, macros::format_description};
 
 use crate::{Role, instructions::Instructions, skills::Skills};
 
-/// The system prompt. It is the same for every session, so that providers can cache it. Everything
-/// that differs goes into the first message.
-pub const SYSTEM: &str = "\
+/// The part of the system prompt that is the same for every session, so that providers can cache it.
+/// Everything about the project goes into the first message.
+const SYSTEM: &str = "\
 You are Pony, a coding agent that works in a person's project on their computer.
 
 # Deciding
@@ -32,6 +32,7 @@ You are Pony, a coding agent that works in a person's project on their computer.
 - Use read_file, glob and grep to explore, and edit_file and write_file to change files, rather than shell commands. In a large project, search first and read only what matters. Make independent read-only calls together in one step.
 - When you build something new, first make a simple version of all its parts that runs. Then improve the parts, the most important one first. Do not perfect one part while others are missing.
 - After a change, check it the way the project does: build it, run the tests that cover it, or run the program. If you could not check something, say so.
+- A web page that is opened as a file, without a server, cannot load module scripts or fetch other files. If a page should work that way, use plain script tags. If it needs a server, say how to start one.
 - If a command fails, find out why before you try something else. Do not hide a failure or weaken a test to get past it.
 
 # Permissions
@@ -48,6 +49,30 @@ You are Pony, a coding agent that works in a person's project on their computer.
 - Your answers are shown in a terminal. Be brief and concrete, and use Markdown sparingly.
 - When you are done, say what you changed and how you checked it. Refer to code as path:line.
 ";
+
+/// What a thread is told that can start agents.
+const AGENTS: &str = "\
+# Agents
+- You lead the work, and can start other agents with the agent tool. Each has its own conversation, so what it reads does not fill yours. Decide by yourself when to use them. The person does not have to ask for it.
+- At the start of a request, see whether it has parts that can be done apart from each other. Use agents for these:
+  - To review or understand something for which you would read more than about five files: start two or three agents of the kind explore, each for other folders or another question. Do not read those files yourself.
+  - To build or change three or more parts that are in different files, also in an empty project: list the parts with update_tasks, settle how they fit together, and write what they share. Then give each part that is more than a short file to an agent of the kind work.
+  - To find something out that takes many tries or gives long output, such as why a test fails.
+- Start agents that can work at the same time in one reply.
+- Do the work yourself if it is a question about a few files, a change in one or two files, or a row of steps that each need the one before.
+- An agent knows only what you write in its task: the goal, its part, the paths, what the others do, how to check the result, and what to answer.
+- When the answers are there, put them together. Look at what was changed, run the check for the whole, and send an agent back with message_agent if something is missing. An agent can be wrong, so look at the code behind its most serious findings before you pass them on.
+- If an agent could not check something, check it yourself, or say in your answer that it is not checked.
+
+";
+
+/// The system prompt of a thread. It stays the same for the whole session.
+pub fn system(has_agents: bool) -> String {
+    match has_agents {
+        true => SYSTEM.replacen("# Permissions\n", &format!("{AGENTS}# Permissions\n"), 1),
+        false => SYSTEM.into(),
+    }
+}
 
 /// Asks for the summary that replaces a conversation.
 pub const SUMMARIZE: &str = "\
@@ -125,7 +150,8 @@ pub fn agent_task(role: Option<&Role>, read_only: bool, task: &str) -> String {
     format!(
         "<note>\nAnother agent gave you the task below. It sees only your last reply, so put \
          everything it needs into that: what you found or changed, with paths and lines, how you \
-         checked it, and what you could not do. Nobody answers questions, so decide yourself. \
+         checked it, and what you could not do. Look at what matters most first, and answer as soon \
+         as you can do so well. Nobody answers questions, so decide yourself. \
          {limits}\n</note>\n\n{role}{task}"
     )
 }
@@ -208,4 +234,17 @@ pub fn opening(
         .unwrap();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_thread_with_agents_is_told_to_lead_them() {
+        let system = super::system(true);
+        assert!(system.contains(".\n\n# Agents\n- You lead"));
+        assert!(system.contains("that it is not checked.\n\n# Permissions\n"));
+        assert_eq!(super::system(false), SYSTEM);
+    }
 }

@@ -32,6 +32,8 @@ struct State {
     /// `None` if there is no limit.
     limit: Option<usize>,
     running: usize,
+    /// How many agents work with this server.
+    agents: usize,
     kept: Vec<Kept>,
     waiting: Vec<Waiting>,
     next: u64,
@@ -61,6 +63,10 @@ pub struct Permit {
     counted: bool,
 }
 
+/// The right of an agent to work with the server. Dropping it lets the next one begin.
+#[derive(Debug)]
+pub struct Place(Arc<Lane>);
+
 /// Takes its place in the queue back when it is dropped.
 struct Ticket<'a> {
     lane: &'a Lane,
@@ -88,6 +94,24 @@ impl Lane {
     pub fn set_limit(&self, limit: Option<usize>) {
         self.state().limit = self.fixed.or(limit).map(|limit| limit.max(1));
         self.changed.notify_waiters();
+    }
+
+    /// Waits until fewer agents work than the server takes requests. If more of them took turns, each
+    /// would stand still in the middle of its work, and the server would read conversations again.
+    pub async fn work(self: &Arc<Self>) -> Place {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let mut state = self.state();
+                if state.limit.is_none_or(|limit| state.agents < limit) {
+                    state.agents += 1;
+                    return Place(self.clone());
+                }
+            }
+            changed.await;
+        }
     }
 
     /// Waits until `thread` may make a request. The thread that talks with the user goes `first`.
@@ -210,6 +234,13 @@ impl Drop for Permit {
     }
 }
 
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.state().agents -= 1;
+        self.0.changed.notify_waiters();
+    }
+}
+
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
         self.lane
@@ -223,6 +254,20 @@ impl Drop for Ticket<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn no_more_agents_work_than_the_server_takes() {
+        let lane = Arc::new(Lane::new(Some(2)));
+        let first = lane.work().await;
+        let _second = lane.work().await;
+        let wait = Duration::from_secs(1);
+        assert!(tokio::time::timeout(wait, lane.work()).await.is_err());
+        drop(first);
+        lane.work().await;
+        // Another server has no such limit.
+        let lane = Arc::new(Lane::new(None));
+        let _places = [lane.work().await, lane.work().await, lane.work().await];
+    }
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     /// Lets the threads ask in this order, and reports who gets a place.

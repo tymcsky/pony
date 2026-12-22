@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { Approval, Backend, Changes, Event, EventEnvelope, FileEntry, Methods, Notification, SessionInfo } from "../api";
+import type { AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, Methods, Notification, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -125,12 +125,23 @@ const approval: Approval = {
   session_scope: "exactly this command",
 };
 
+const agents: AgentInfo[] = (["tile-cache", "settings-page", "sync-tests"] as const).map((name, index) => ({
+  id: `a${index}`,
+  name,
+  kind: index === 2 ? "explore" : "work",
+  task: ["Store the tiles of a route in IndexedDB", "Add a page that lists the saved routes", "Find out which tests cover the sync"][index]!,
+  state: (["working", "waiting", "done"] as const)[index]!,
+  usage,
+  cost_usd: 0,
+  cost_incomplete: true,
+}));
+
 export function demo(): Backend {
   let handler: (notification: Notification) => void = () => {};
   const sessions = new Map(
     [
       session("s1", WEB, "Fix the NaN route distance", { state: "needs_you", updated_ms: minutes(1), agents: [], background: [{ id: 1, title: "npm run dev" }] }),
-      session("s2", WEB, "Offline tiles for saved routes", { state: "working", updated_ms: minutes(4) }),
+      session("s2", WEB, "Offline tiles for saved routes", { state: "working", updated_ms: minutes(4), agents }),
       session("s3", WEB, "Move the map to vector tiles", { updated_ms: minutes(60 * 26) }),
       session("s4", API, "Import bank statements from CSV", { updated_ms: minutes(60 * 3) }),
       session("s5", API, "Round amounts to cents", { updated_ms: minutes(60 * 24 * 6), loaded: false }),

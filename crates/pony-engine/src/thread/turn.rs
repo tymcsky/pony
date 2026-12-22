@@ -461,7 +461,7 @@ impl Worker {
         let mut rescued = false;
         let mut hook_rounds = 0;
         let mut results = Vec::new();
-        self.steer.start_turn();
+        self.steer.start_turn(self.config.agents.is_some());
         if self.messages.is_empty() {
             let started = self.hooks(HookEvent::SessionStart, None, json!({}), cancel);
             let started = started.await;

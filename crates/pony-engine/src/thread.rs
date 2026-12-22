@@ -29,7 +29,7 @@ use crate::{
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
-    server::{OtherServers, Server},
+    server::{OtherServers, Server, find_server},
     settings::ModelSettings,
     spending::Raised,
 };
@@ -100,15 +100,7 @@ impl ThreadConfig {
 
     /// Where a model is, and what it is called there.
     fn server<'a>(&'a self, model: &'a str) -> Result<(&'a Server, &'a str), String> {
-        let Some((name, own)) = ModelSettings::named(&self.models, model) else {
-            return Ok((&self.server, model));
-        };
-        let server = match self.other_servers.get(name) {
-            None => &self.server,
-            Some(Ok(server)) => server,
-            Some(Err(error)) => return Err(format!("The model {name} cannot be used: {error}.")),
-        };
-        Ok((server, own.model.as_deref().unwrap_or(model)))
+        find_server(&self.server, &self.other_servers, &self.models, model)
     }
 
     /// What goes in front of the first message.
@@ -226,7 +218,7 @@ impl Thread {
             cwd: config.context.root.clone(),
             model: config.model.clone(),
             effort: config.effort,
-            system: prompt::SYSTEM.into(),
+            system: prompt::system(config.agents.is_some()),
             tools: config.tools.iter().map(|tool| tool.spec()).collect(),
             pony_version: env!("CARGO_PKG_VERSION").into(),
             parent: config.parent.as_ref().map(|parent| parent.id.clone()),
