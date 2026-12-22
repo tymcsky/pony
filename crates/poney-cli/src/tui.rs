@@ -23,7 +23,7 @@ use poney_protocol::{
     NoticeLevel, TurnStatus,
 };
 use poney_providers::{MODELS, model_info};
-use poney_tools::load_image;
+use poney_tools::{JobSummary, load_image};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
 use crate::{setup::Session, text};
@@ -37,6 +37,8 @@ const HELP: &str = "\
 /undo            take back the last turn, with its changes to files
 /undo files      take back only the changes to files
 /redo            bring back the files that the last undo changed
+/compact         replace the conversation with a summary, to make room
+/tasks           commands that run in the background. /tasks stop <number> ends one
 /sandbox         whether commands are sandboxed
 /cost            what this session has used
 /image <file>    attach an image to the next message
@@ -268,6 +270,10 @@ impl App {
             }
             Event::UsageUpdated { usage, .. } => self.context = usage.context() + usage.output,
             Event::Notice { level, message } => self.notice(level, &message),
+            Event::Compacted { .. } => {
+                self.context = 0;
+                self.info("Summarized the conversation to make room.");
+            }
             Event::FilesRestored {
                 files,
                 conversation,
@@ -505,10 +511,16 @@ impl App {
             parts.push("no sandbox".into());
         }
         parts.push(format!("${:.2}{more}", totals.cost_usd));
-        if let Some(info) = model_info(&model)
+        let limit = thread.context_limit();
+        if let Some(limit) = limit.or(model_info(&model).map(|info| info.context))
             && self.context > 0
         {
-            parts.push(format!("{}% context", self.context * 100 / info.context));
+            parts.push(format!("{}% context", self.context * 100 / limit.max(1)));
+        }
+        let jobs = thread.background().list();
+        match jobs.iter().filter(|job| job.end.is_none()).count() {
+            0 => {}
+            count => parts.push(format!("{count} in background")),
         }
         if !self.images.is_empty() {
             parts.push(format!("{} image(s) attached", self.images.len()));
@@ -738,6 +750,29 @@ impl App {
                 conversation: false,
             }),
             ("undo", _) => self.notice(NoticeLevel::Error, "Use /undo or /undo files."),
+            ("compact", _) => thread.send(Command::Compact),
+            ("tasks", "") => {
+                let line = |job: &JobSummary| {
+                    let state = job.end.as_deref().unwrap_or("running");
+                    format!("{:>3}  {}  ({state})", job.id, job.title)
+                };
+                let lines: Vec<_> = thread.background().list().iter().map(line).collect();
+                match lines.is_empty() {
+                    true => self.info("Nothing runs in the background."),
+                    false => self.info(&lines.join("\n")),
+                }
+            }
+            ("tasks", action) => {
+                let number = action.strip_prefix("stop").map(str::trim);
+                let stopped = match number.and_then(|number| number.parse().ok()) {
+                    Some(id) => thread.background().stop(id),
+                    None => Err("Use /tasks or /tasks stop <number>.".into()),
+                };
+                match stopped {
+                    Ok(()) => self.info("Stopped."),
+                    Err(message) => self.notice(NoticeLevel::Error, &message),
+                }
+            }
             ("redo", _) => thread.send(Command::Redo),
             ("sandbox", _) => {
                 let message = match &self.session.sandbox {

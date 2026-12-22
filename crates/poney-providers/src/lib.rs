@@ -74,6 +74,8 @@ pub enum ErrorKind {
 pub struct ProviderError {
     pub kind: ErrorKind,
     pub message: String,
+    /// Whether the conversation is too long for the model.
+    pub too_long: bool,
     /// Whether sending the same request again can succeed.
     pub retryable: bool,
 }
@@ -88,4 +90,9 @@ pub trait Provider: Send + Sync {
         request: ModelRequest<'_>,
         parts: &UnboundedSender<StreamPart>,
     ) -> Result<ModelReply, ProviderError>;
+
+    /// How many tokens a conversation with the model can have. `None` if that is not known.
+    async fn context_size(&self, model: &str) -> Option<u64> {
+        model_info(model).map(|info| info.context)
+    }
 }

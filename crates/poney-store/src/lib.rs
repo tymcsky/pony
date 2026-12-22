@@ -60,6 +60,10 @@ enum Record {
     Event {
         envelope: EventEnvelope,
     },
+    /// The conversation goes on with only this message.
+    Compact {
+        message: Message,
+    },
     /// The conversation goes on after its first `messages` messages.
     Rewind {
         messages: usize,
@@ -252,6 +256,7 @@ fn read(path: &Path) -> Result<(Session, u64), StoreError> {
             (Record::Meta(_), Some(_)) => return Err(damaged(number, "second header".into())),
             (_, None) => return Err(damaged(number, "missing header".into())),
             (Record::Message { message }, Some(session)) => session.messages.push(message),
+            (Record::Compact { message }, Some(session)) => session.messages = vec![message],
             (Record::Rewind { messages }, Some(session)) => session.messages.truncate(messages),
             (Record::Event { envelope }, Some(session)) => {
                 match &envelope.event {
@@ -311,6 +316,13 @@ impl SessionWriter {
     /// Forgets all messages after the first `messages`. They stay in the file.
     pub fn rewind(&mut self, messages: usize) -> Result<(), StoreError> {
         self.append(&Record::Rewind { messages })
+    }
+
+    /// Goes on with only this message. The older ones stay in the file.
+    pub fn compact(&mut self, message: &Message) -> Result<(), StoreError> {
+        self.append(&Record::Compact {
+            message: message.clone(),
+        })
     }
 
     fn append(&mut self, record: &Record) -> Result<(), StoreError> {

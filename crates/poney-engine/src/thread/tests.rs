@@ -32,6 +32,10 @@ impl Provider for Script {
         "script"
     }
 
+    async fn context_size(&self, model: &str) -> Option<u64> {
+        model.strip_prefix("size-")?.parse().ok()
+    }
+
     async fn send(
         &self,
         request: ModelRequest<'_>,
@@ -67,6 +71,7 @@ impl Provider for Script {
                 return Err(ProviderError {
                     kind: ErrorKind::Connection,
                     message: "lost".into(),
+                    too_long: false,
                     retryable,
                 });
             }
@@ -131,6 +136,8 @@ impl Fixture {
             home,
             context: ToolContext::new(self.root.clone(), shell, vec![]),
             approvals: Approvals::Ask,
+            // Each scripted reply claims to have used a million.
+            context_tokens: Some(100_000_000),
             max_requests: None,
             max_cost_usd: None,
         }
@@ -587,4 +594,95 @@ async fn an_approved_plan_ends_plan_mode() {
     assert!(requests[0][0].text().contains("\"plan\""));
     // The approval itself told the model, so there is no second note.
     assert!(!requests[2].last().unwrap().text().contains("<note>"));
+}
+
+#[tokio::test]
+async fn a_full_conversation_is_summarized() {
+    let f = Fixture::new(vec![
+        Step::Say("One."),
+        Step::Call(vec![read("a.txt")]),
+        Step::Say("They read a file."),
+        Step::Say("Two."),
+        Step::Say("Three."),
+    ]);
+    let mut config = f.config();
+    config.context_tokens = Some(1_100_000);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("first");
+    client.turn().await;
+    client.say("read it");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let compacted = |e: &&Event| matches!(e, Event::Compacted { .. });
+    assert_eq!(events.iter().filter(compacted).count(), 1);
+    let requests = f.requests();
+    let asked = requests[2].last().unwrap().text();
+    assert!(asked.contains("replaced by a summary"), "{asked}");
+    // The model goes on with only the summary, and still knows what was asked.
+    assert_eq!(requests[3].len(), 1);
+    let text = requests[3][0].text();
+    assert!(text.contains("They read a file.") && text.contains("read it"));
+    assert!(text.contains("<environment>"));
+
+    // The conversation cannot go back to before the summary, but the files can.
+    std::fs::write(f.root.join("a.txt"), "changed").unwrap();
+    client.thread.send(Command::Undo { conversation: true });
+    let done = |e: &Event| matches!(e, Event::FilesRestored { .. });
+    let undone = restored(client.until(done).await);
+    assert_eq!(undone, (vec!["a.txt".to_owned()], false));
+
+    let id = client.thread.id().to_owned();
+    client.thread.close().await;
+    let mut client = Client::new(Thread::resume(f.config(), &id).unwrap());
+    client.say("and now?");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert_eq!(last.len(), 3);
+    assert_eq!(last[0], requests[3][0]);
+}
+
+#[tokio::test]
+async fn a_conversation_that_is_already_too_long_is_rescued() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![read("long.txt")]),
+        Step::Stop(Stop::ContextFull, vec![]),
+        Step::Say("A long file."),
+        Step::Say("Done."),
+    ]);
+    std::fs::write(f.root.join("long.txt"), "some line\n".repeat(1500)).unwrap();
+    let mut client = f.start();
+    client.say("go");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = f.requests();
+    assert!(results(&requests[1][2])[0].1.len() > 10_000);
+    assert!(results(&requests[2][2])[0].1.len() < 2_000);
+    assert_eq!(requests[3].len(), 1);
+}
+
+#[tokio::test]
+async fn the_model_decides_when_a_conversation_is_full() {
+    let f = Fixture::new(vec![
+        Step::Say("One."),
+        Step::Say("Two."),
+        Step::Say("Three."),
+        Step::Say("They counted."),
+        Step::Say("Four."),
+    ]);
+    // Each reply claims to have used a million tokens, and the setting would leave plenty of room.
+    let mut client = f.start();
+    let models = [None, Some("size-2000000"), None, Some("size-1100000")];
+    for (turn, model) in models.into_iter().enumerate() {
+        if let Some(model) = model {
+            client.thread.send(Command::Configure {
+                model: Some(model.into()),
+                effort: None,
+            });
+        }
+        client.say("count");
+        let (status, events) = client.turn().await;
+        assert_eq!(status, TurnStatus::Completed);
+        let compacted = |e: &Event| matches!(e, Event::Compacted { .. });
+        assert_eq!(events.iter().any(compacted), turn == 3, "turn {turn}");
+    }
+    assert_eq!(client.thread.context_limit(), Some(1_100_000));
 }

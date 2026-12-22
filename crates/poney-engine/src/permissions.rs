@@ -22,6 +22,7 @@ enum Scope {
     Edit,
     Shell,
     Unsandboxed,
+    Fetch,
 }
 
 /// A rule such as `read(docs/**)`, `edit(src/**)`, `shell(cargo test *)` or just `shell`.
@@ -56,16 +57,16 @@ impl FromStr for Rule {
             "edit" => Scope::Edit,
             "shell" => Scope::Shell,
             "unsandboxed" => Scope::Unsandboxed,
+            "fetch" => Scope::Fetch,
             _ => {
                 return Err(format!(
-                    "invalid rule `{text}`: use read, edit, shell or \
-                 unsandboxed"
+                    "invalid rule `{text}`: use read, edit, shell, unsandboxed or fetch"
                 ));
             }
         };
         let pattern = match (scope, pattern) {
             (_, None) => None,
-            (Scope::Shell | Scope::Unsandboxed, Some(pattern)) => {
+            (Scope::Shell | Scope::Unsandboxed | Scope::Fetch, Some(pattern)) => {
                 Some(Pattern::Command(pattern.into()))
             }
             (_, Some(pattern)) => Some(Pattern::Path(path_glob(pattern)?)),
@@ -165,6 +166,7 @@ pub enum Grant {
     ReadFile(PathBuf),
     Command(String),
     Unsandboxed(String),
+    Fetch(String),
     /// Agreeing to a plan with this switches to [`Mode::AcceptEdits`].
     AcceptEdits,
 }
@@ -174,6 +176,7 @@ impl Grant {
         match self {
             Grant::ProjectEdits | Grant::AcceptEdits => "all edits inside the project".into(),
             Grant::ReadFile(path) => format!("reading {}", paths::display(root, path)),
+            Grant::Fetch(site) => format!("everything from {site}"),
             Grant::Command(_) | Grant::Unsandboxed(_) => "exactly this command".into(),
         }
     }
@@ -224,6 +227,8 @@ impl Gate {
             Access::Write(path) => self.check_write(path),
             Access::Shell(script) => self.check_shell(script),
             Access::Unsandboxed(script) => self.check_unsandboxed(script),
+            Access::Fetch(site) => self.check_fetch(site),
+            Access::Nothing => Verdict::Allow,
             Access::Plan(_) if self.mode() == Mode::Plan => ask(
                 "Poney asks to carry out this plan",
                 Some(Grant::AcceptEdits),
@@ -241,6 +246,20 @@ impl Gate {
         }
         let rule = self.rules.ask.iter().find(|rule| matches(rule))?;
         Some(ask(format!("The rule `{}` asks first", rule.text), None))
+    }
+
+    /// An address can carry data away, so each new site asks.
+    fn check_fetch(&self, site: &str) -> Verdict {
+        let words = [site.to_owned()];
+        let matches = |rule: &Rule| rule.matches_command(Scope::Fetch, &words);
+        if let Some(verdict) = self.restrict(matches) {
+            return verdict;
+        }
+        let grant = Grant::Fetch(site.into());
+        if self.rules.allow.iter().any(matches) || self.has_grant(&grant) {
+            return Verdict::Allow;
+        }
+        ask(format!("It would load a page from {site}"), Some(grant))
     }
 
     fn check_read(&self, path: &Path) -> Verdict {
@@ -484,6 +503,7 @@ mod tests {
                 "read" => Access::Read(path()),
                 "write" => Access::Write(path()),
                 "outside" => Access::Unsandboxed(target.into()),
+                "fetch" => Access::Fetch(target.into()),
                 "plan" => Access::Plan(target.into()),
                 _ => Access::Shell(target.into()),
             };
@@ -655,6 +675,17 @@ mod tests {
         assert_eq!(f.check("outside", "git push --force"), "deny");
         f.gate.grant(Grant::Command("npm install".into()));
         assert_eq!(f.check("outside", "npm install"), "ask");
+    }
+
+    #[test]
+    fn each_site_asks_once() {
+        let f = fixture(&["fetch(*.rust-lang.org)"], &[], &["fetch(evil.org)"]);
+        assert_eq!(f.check("fetch", "doc.rust-lang.org"), "allow");
+        assert_eq!(f.check("fetch", "rust-lang.org.evil.com"), "ask");
+        assert_eq!(f.check("fetch", "evil.org"), "deny");
+        f.gate.grant(Grant::Fetch("docs.rs".into()));
+        assert_eq!(f.check("fetch", "docs.rs"), "allow");
+        assert_eq!(f.check("fetch", "docs.rs:8080"), "ask");
     }
 
     #[test]

@@ -33,11 +33,13 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
+htmd = "0.8"
 ignore = "0.4"
 keyring = "4"
 nix = { version = "0.32", features = ["signal"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
+reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls", "system-proxy"] }
 rpassword = "7"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

@@ -253,3 +253,17 @@ async fn empty_fields_may_be_missing() {
     let calls: Vec<_> = message.tool_uses().collect();
     assert_eq!(calls[0].input, &json!({"command": "ls"}));
 }
+
+#[test]
+fn a_conversation_that_is_too_long_is_recognized() {
+    assert!(is_too_long(
+        "400: prompt is too long: 200001 tokens > 200000 maximum"
+    ));
+    assert!(is_too_long(
+        "the request exceeds the available context size, try increasing it"
+    ));
+    assert!(!is_too_long("messages: field required"));
+    let props = json!({"default_generation_settings": {"n_ctx": 32768}});
+    assert_eq!(server_context(&props), Some(32768));
+    assert_eq!(server_context(&json!({})), None);
+}

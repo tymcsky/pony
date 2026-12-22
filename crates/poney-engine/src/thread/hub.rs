@@ -80,6 +80,10 @@ impl Hub {
         self.state().writer.rewind(messages)
     }
 
+    pub fn compact(&self, message: &Message) -> Result<(), StoreError> {
+        self.state().writer.compact(message)
+    }
+
     pub fn for_each(&self, mut visit: impl FnMut(&Event)) {
         for envelope in &self.state().log {
             visit(&envelope.event);
