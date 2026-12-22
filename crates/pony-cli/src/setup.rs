@@ -215,7 +215,7 @@ impl Session {
             max_cost_usd: self.settings.max_cost_usd,
             agents: agents
                 .enabled
-                .then(|| Arc::new(Agents::new(agents.max_running))),
+                .then(|| Arc::new(Agents::new(agents.max_running, agents.copies))),
             parent: None,
         }
     }

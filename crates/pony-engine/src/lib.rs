@@ -13,6 +13,7 @@ mod prompt;
 pub mod settings;
 mod skills;
 mod thread;
+mod worktree;
 
 pub use agents::Agents;
 pub use checkpoints::Checkpoints;

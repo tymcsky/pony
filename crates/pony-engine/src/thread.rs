@@ -11,8 +11,8 @@ use std::{
 };
 
 use pony_protocol::{
-    AgentInfo, Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode,
-    NoticeLevel, TurnStatus, Usage,
+    AgentInfo, Approval, Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData,
+    Mode, NoticeLevel, TurnStatus, Usage,
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
@@ -168,6 +168,17 @@ impl Shared {
 
     pub(crate) fn model(&self) -> (String, Effort) {
         self.model.lock().unwrap().clone()
+    }
+
+    /// Asks the user something that is not about a call of this thread. Whoever asks has to say that
+    /// it was answered.
+    pub(crate) fn ask(&self, approval: Approval) -> oneshot::Receiver<Decision> {
+        let (sender, answer) = oneshot::channel();
+        let mut approvals = self.approvals.lock().unwrap();
+        approvals.insert(approval.id.clone(), sender);
+        drop(approvals);
+        self.emit(Event::ApprovalRequested { approval });
+        answer
     }
 
     fn add_usage(&self, usage: Usage, cost: Option<f64>) {

@@ -4,6 +4,8 @@
 //! touched. Files that the project's `.gitignore` names are not saved.
 
 use std::{
+    borrow::BorrowMut,
+    collections::HashMap,
     env, fs, io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -26,6 +28,42 @@ pub struct Checkpoints {
     top: PathBuf,
     store: PathBuf,
     index: PathBuf,
+    /// The repository's own list of files to ignore.
+    exclude: PathBuf,
+}
+
+/// Two sets of changes put together.
+#[derive(Debug)]
+pub struct Merged {
+    pub tree: String,
+    /// The files that differ from the first set.
+    pub files: Vec<String>,
+    /// The files that both sets changed in ways that do not fit.
+    pub conflicts: Vec<String>,
+}
+
+/// A file in a copy, with the values that Git has for it.
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    mode: String,
+    object: String,
+}
+
+impl Entry {
+    fn exists(&self) -> bool {
+        self.mode != "000000"
+    }
+
+    /// Whether its content can be merged. The others are links and repositories.
+    fn is_file(&self) -> bool {
+        self.mode.starts_with("100")
+    }
+}
+
+struct Difference {
+    path: String,
+    old: Entry,
+    new: Entry,
 }
 
 /// What an undo did.
@@ -60,9 +98,31 @@ impl Checkpoints {
         Some(Checkpoints {
             root: root.into(),
             top: top.into(),
-            index: store.join(format!("index-{}", pony_protocol::new_id())),
+            index: new_index(&store),
+            exclude: top.join(".git").join("info").join("exclude"),
             store,
         })
+    }
+
+    /// The folder that all paths start from.
+    pub fn top(&self) -> &Path {
+        &self.top
+    }
+
+    /// The same for the whole repository that the project is a part of.
+    pub fn whole(&self) -> Self {
+        self.at(&self.top)
+    }
+
+    /// The same for a copy of the repository in another folder.
+    pub fn at(&self, folder: &Path) -> Self {
+        Checkpoints {
+            root: folder.into(),
+            top: folder.into(),
+            index: new_index(&self.store),
+            store: self.store.clone(),
+            exclude: self.exclude.clone(),
+        }
     }
 
     /// Saves the files and returns the name of the copy.
@@ -98,41 +158,167 @@ impl Checkpoints {
             return Err("the copy has an invalid name".into());
         }
         let before = self.save().await?;
-        let compare = ["diff-tree", "-r", "-z", "--no-renames", &before, tree];
+        let files = self.change(&before, tree).await?;
+        let shown = |path: String| paths::display(&self.root, &self.top.join(path));
+        Ok(Restored {
+            files: files.into_iter().map(shown).collect(),
+            before,
+        })
+    }
+
+    /// The files that differ between two copies.
+    async fn differences(&self, before: &str, after: &str) -> Result<Vec<Difference>, String> {
+        let compare = ["diff-tree", "-r", "-z", "--no-renames", before, after];
         let changes = run(self.git(&compare), None).await?;
         let changes = String::from_utf8(changes)
             .map_err(|_| "a changed file has a name that is not valid Unicode".to_owned())?;
-
-        let mut files = Vec::new();
-        let mut write = Vec::new();
+        let mut found = Vec::new();
         let mut fields = changes.split('\0');
         while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
             // `:100644 100755 <old> <new> M`
-            let (_, new_mode) = change.split_once(' ').unwrap_or_default();
-            let new_mode = new_mode.split(' ').next().unwrap_or_default();
+            let values: Vec<_> = change.trim_start_matches(':').split(' ').collect();
+            let [old_mode, new_mode, old, new, _] = values[..] else {
+                return Err("Git gave an unexpected answer".into());
+            };
             // Repositories inside the project are not saved.
-            if change.starts_with(":160000") || new_mode == "160000" {
+            if old_mode == "160000" || new_mode == "160000" {
                 continue;
             }
-            files.push(path);
-            if new_mode == "000000" {
-                self.remove(path)
-                    .map_err(|error| format!("cannot remove {path}: {error}"))?;
-            } else {
+            let entry = |mode: &str, object: &str| Entry {
+                mode: mode.into(),
+                object: object.into(),
+            };
+            found.push(Difference {
+                path: path.into(),
+                old: entry(old_mode, old),
+                new: entry(new_mode, new),
+            });
+        }
+        Ok(found)
+    }
+
+    /// Makes the files that differ between two copies the same as in the second one, and returns
+    /// their paths. The folder must have been saved as the first one.
+    pub async fn change(&self, before: &str, tree: &str) -> Result<Vec<String>, String> {
+        let mut files = Vec::new();
+        let mut write = Vec::new();
+        for Difference { path, new, .. } in self.differences(before, tree).await? {
+            if new.exists() {
                 write.extend_from_slice(path.as_bytes());
                 write.push(0);
+            } else {
+                self.remove(&path)
+                    .map_err(|error| format!("cannot remove {path}: {error}"))?;
             }
+            files.push(path);
         }
         run(self.git(&["read-tree", tree]), None).await?;
         if !write.is_empty() {
             let checkout = self.git(&["checkout-index", "--force", "--index", "-z", "--stdin"]);
             run(checkout, Some(write)).await?;
         }
-        let shown = |path: &str| paths::display(&self.root, &self.top.join(path));
-        Ok(Restored {
-            files: files.into_iter().map(shown).collect(),
-            before,
+        Ok(files)
+    }
+
+    /// Writes all files of a copy into a folder that is still empty.
+    pub async fn fill(&self, tree: &str) -> Result<(), String> {
+        run(self.git(&["read-tree", tree]), None).await?;
+        let checkout = ["checkout-index", "--force", "--index", "--all"];
+        run(self.git(&checkout), None).await?;
+        Ok(())
+    }
+
+    /// What changed between two copies, in the form of a patch.
+    pub async fn diff(&self, before: &str, after: &str) -> Result<String, String> {
+        let compare = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+        let mut compare = self.git(&compare);
+        compare.args(["--no-renames", before, after, "--"]);
+        let patch = run(compare, None).await?;
+        Ok(String::from_utf8_lossy(&patch).into_owned())
+    }
+
+    /// Adds to `ours` what `theirs` changed, when both started from `base`. Files with conflicts
+    /// get marks for them.
+    pub async fn merge(&self, base: &str, ours: &str, theirs: &str) -> Result<Merged, String> {
+        let known = self.differences(base, ours).await?.into_iter();
+        let known: HashMap<_, _> = known.map(|change| (change.path, change.new)).collect();
+        let mut files = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut index = String::new();
+        for Difference { path, old, new } in self.differences(base, theirs).await? {
+            let entry = match known.get(&path) {
+                None => new,
+                Some(ours) if *ours == new => continue,
+                Some(ours) if ours.is_file() && new.is_file() => {
+                    let (object, fits) = self.merge_file(&old, ours, &new).await?;
+                    if !fits {
+                        conflicts.push(path.clone());
+                    }
+                    let mode = match new.mode == old.mode {
+                        true => ours.mode.clone(),
+                        false => new.mode,
+                    };
+                    Entry { mode, object }
+                }
+                // One of them removed what the other one changed.
+                Some(_) => {
+                    conflicts.push(path.clone());
+                    new
+                }
+            };
+            index.push_str(&format!("{} {}\t{path}\0", entry.mode, entry.object));
+            files.push(path);
+        }
+        // This is about the store only, not about the files.
+        let work = self.whole();
+        run(work.git(&["read-tree", ours]), None).await?;
+        let update = work.git(&["update-index", "-z", "--index-info"]);
+        run(update, Some(index.into_bytes())).await?;
+        let tree = run(work.git(&["write-tree"]), None).await?;
+        Ok(Merged {
+            tree: String::from_utf8_lossy(&tree).trim().to_owned(),
+            files,
+            conflicts,
         })
+    }
+
+    /// Returns the merged content, and whether everything fits.
+    async fn merge_file(
+        &self,
+        base: &Entry,
+        ours: &Entry,
+        theirs: &Entry,
+    ) -> Result<(String, bool), String> {
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        for (name, entry) in [("ours", ours), ("base", base), ("theirs", theirs)] {
+            let content = match entry.is_file() {
+                true => run(self.git(&["cat-file", "blob", &entry.object]), None).await?,
+                false => Vec::new(),
+            };
+            fs::write(folder.path().join(name), content).map_err(|error| error.to_string())?;
+        }
+        let mut merge = self.git(&["merge-file", "--stdout", "--quiet"]);
+        merge.args([
+            "-L",
+            "in the project now",
+            "-L",
+            "before",
+            "-L",
+            "your change",
+        ]);
+        merge.args(["ours", "base", "theirs"].map(|name| folder.path().join(name)));
+        let output = merge.stdin(Stdio::null()).kill_on_drop(true).output();
+        let output = output.await.map_err(|error| error.to_string())?;
+        // This is the number of conflicts, or an error, such as for a file that is not text.
+        match output.status.code() {
+            Some(code @ 0..=127) => {
+                let write = self.git(&["hash-object", "-w", "--stdin"]);
+                let object = run(write, Some(output.stdout)).await?;
+                let object = String::from_utf8_lossy(&object).trim().to_owned();
+                Ok((object, code == 0))
+            }
+            _ => Ok((theirs.object.clone(), false)),
+        }
     }
 
     /// Removes a file, and the folders that are empty without it.
@@ -197,10 +383,9 @@ impl Checkpoints {
         ] {
             command.args(["-c", setting]);
         }
-        let exclude = self.top.join(".git").join("info").join("exclude");
         command
             .arg("-c")
-            .arg(format!("core.excludesFile={}", exclude.display()));
+            .arg(format!("core.excludesFile={}", self.exclude.display()));
         command.args(args).current_dir(&self.top);
         command
     }
@@ -212,7 +397,15 @@ impl Drop for Checkpoints {
     }
 }
 
-async fn run(mut command: Command, input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+fn new_index(store: &Path) -> PathBuf {
+    store.join(format!("index-{}", pony_protocol::new_id()))
+}
+
+pub(crate) async fn run(
+    mut command: impl BorrowMut<Command>,
+    input: Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    let command = command.borrow_mut();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

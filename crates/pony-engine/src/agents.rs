@@ -4,6 +4,7 @@
 //! which only gets the final answer. It follows the parent's permission mode, asks the same user,
 //! and what it uses counts towards the parent's limits. It cannot start agents itself.
 
+mod changes;
 mod tools;
 
 use std::{
@@ -20,13 +21,19 @@ use pony_protocol::{
 use pony_providers::Provider;
 use pony_store::Store;
 use pony_tools::{Sandbox, Shell, Tool, ToolContext, clip};
-use tokio::sync::{Semaphore, mpsc::UnboundedReceiver, watch};
+use tokio::sync::{OnceCell, Semaphore, mpsc::UnboundedReceiver, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, Gate, Lane, Skills, Thread, ThreadConfig, hooks::Hooks, prompt,
-    settings::ModelSettings, thread::Shared,
+    Approvals, Gate, Lane, Skills, Thread, ThreadConfig,
+    hooks::Hooks,
+    prompt,
+    settings::ModelSettings,
+    thread::Shared,
+    worktree::{self, Worktree},
 };
+
+use changes::Copy;
 
 pub use tools::NAMES as TOOL_NAMES;
 
@@ -92,8 +99,13 @@ pub struct Agents {
     list: Mutex<Vec<Arc<Agent>>>,
     /// Limits how many work at the same time.
     places: Semaphore,
-    /// Agents that change files share the project's folder, so only one of them works at a time.
+    /// Held while an agent changes the project: by one that has no copy as long as it works, and by
+    /// the others while their changes are merged.
     changing: Semaphore,
+    /// Whether agents that change files get a copy of the project.
+    copies: bool,
+    /// Copies are made one after the other. The first one also removes old ones.
+    copying: tokio::sync::Mutex<bool>,
     /// Whether the user wrote something that the parent has not seen. The parent then stops waiting.
     user_waits: watch::Sender<bool>,
     closing: CancellationToken,
@@ -103,6 +115,8 @@ struct Agent {
     kind: Kind,
     info: Mutex<AgentInfo>,
     thread: Mutex<Option<Thread>>,
+    /// `None` if it works in the project itself.
+    copy: OnceCell<Option<Copy>>,
     /// What it answered last. `None` while it is active.
     report: watch::Sender<Option<Report>>,
     /// Whether the parent knows the report.
@@ -118,13 +132,16 @@ struct Report {
 }
 
 impl Agents {
-    /// At most `max_running` agents work at the same time.
-    pub fn new(max_running: usize) -> Self {
+    /// At most `max_running` agents work at the same time. With `copies`, those that change files
+    /// do so in copies of the project, or else one after the other.
+    pub fn new(max_running: usize, copies: bool) -> Self {
         Agents {
             base: OnceLock::new(),
             list: Mutex::default(),
             places: Semaphore::new(max_running.max(1)),
             changing: Semaphore::new(1),
+            copies,
+            copying: tokio::sync::Mutex::default(),
             user_waits: watch::Sender::new(false),
             closing: CancellationToken::new(),
         }
@@ -295,6 +312,7 @@ impl Agents {
                 name: name.into(),
                 kind: kind.as_str().into(),
                 task: first.chars().take(200).collect(),
+                copy: None,
                 state: AgentState::Waiting,
                 usage: Usage::default(),
                 cost_usd: 0.0,
@@ -376,11 +394,13 @@ impl Agents {
             .tools
             .iter()
             .filter(|tool| !(read_only && FOR_CHANGES.contains(&tool.spec().name.as_str())));
-        let context = ToolContext::new(
-            base.root.clone(),
-            base.shell.clone(),
-            base.hidden_env.clone(),
-        );
+        let copy = agent.copy.get().and_then(Option::as_ref);
+        let (root, sandbox) = match copy {
+            Some(copy) => (&copy.files.root, &copy.sandbox),
+            None => (&base.root, &base.sandbox),
+        };
+        let gate = base.gate.for_agent(read_only);
+        let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
             provider: base.provider.clone(),
             lane: base.lane.clone(),
@@ -389,8 +409,11 @@ impl Agents {
             model,
             effort,
             tools: tools.cloned().collect(),
-            context: context.with_sandbox(base.sandbox.clone()),
-            gate: Arc::new(base.gate.for_agent(read_only)),
+            context: context.with_sandbox(sandbox.clone()),
+            gate: Arc::new(match copy {
+                Some(copy) => gate.in_copy(copy.files.root.clone(), copy.is_closed()),
+                None => gate,
+            }),
             // The files of the parent's turn are saved, which covers these changes.
             checkpoints: None,
             hooks: base.hooks.clone(),
@@ -425,17 +448,25 @@ impl Agents {
             return Report::failed("Plan mode is on, so only agents of the kind explore can work.");
         }
         let places = async {
+            let copy = self.copy_for(agent).await;
             // In this order, an agent that waits for the folder does not take a place.
-            let changing = match agent.kind {
-                Kind::Work => Some(self.changing.acquire().await),
-                Kind::Explore => None,
+            let changing = match (agent.kind, copy) {
+                (Kind::Work, None) => Some(self.changing.acquire().await),
+                _ => None,
             };
-            (changing, self.places.acquire().await)
+            (changing, self.places.acquire().await, copy)
         };
-        let _places = tokio::select! {
+        let (_changing, _place, copy) = tokio::select! {
             biased;
             () = stop.cancelled() => return stopped(),
             places = places => places,
+        };
+        let text = match copy {
+            Some(copy) => match copy.update().await {
+                Ok(()) => copy.task(&self.base().root, &text),
+                Err(error) => return Report::failed(&error),
+            },
+            None => text,
         };
         let mut events = {
             let mut slot = agent.thread.lock().unwrap();
@@ -455,7 +486,39 @@ impl Agents {
             events
         };
         self.set_state(agent, AgentState::Working);
-        self.follow(agent, &mut events, stop).await
+        let mut rounds = 0;
+        loop {
+            let mut report = self.follow(agent, &mut events, stop).await;
+            let more = || {
+                let thread = agent.thread.lock().unwrap();
+                thread.as_ref().is_some_and(Thread::has_input) && !stop.is_cancelled()
+            };
+            if more() {
+                continue;
+            }
+            if let Some(copy) = copy {
+                rounds += 1;
+                match self.bring_back(agent, copy, report, rounds, stop).await {
+                    Ok(done) => report = done,
+                    Err(conflicts) => {
+                        if let Some(thread) = &*agent.thread.lock().unwrap() {
+                            thread.send(Command::SendMessage {
+                                text: conflicts,
+                                images: Vec::new(),
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
+            let mut info = agent.info.lock().unwrap();
+            if more() {
+                continue;
+            }
+            // From here on, a message starts new work.
+            info.state = report.state;
+            return report;
+        }
     }
 
     /// Passes on what the user needs to see of an agent's work, until it is done.
@@ -541,14 +604,6 @@ impl Agents {
                             decision: Decision::Deny { reason: None },
                         });
                     }
-                    let mut info = agent.info.lock().unwrap();
-                    let more = {
-                        let thread = agent.thread.lock().unwrap();
-                        thread.as_ref().is_some_and(Thread::has_input)
-                    };
-                    if more && !stop.is_cancelled() {
-                        continue;
-                    }
                     let (text, state) = match status {
                         TurnStatus::Completed => (answer, AgentState::Done),
                         TurnStatus::Interrupted => (answer, AgentState::Stopped),
@@ -560,8 +615,6 @@ impl Agents {
                             (format!("{message}{said}"), AgentState::Failed)
                         }
                     };
-                    // From here on, a message starts new work.
-                    info.state = state;
                     return Report { text, state };
                 }
                 _ => {}
@@ -580,6 +633,9 @@ impl Agents {
             let thread = agent.thread.lock().unwrap().take();
             if let Some(thread) = thread {
                 Box::pin(thread.close()).await;
+            }
+            if let Some(Some(copy)) = agent.copy.get() {
+                copy.files.close().await;
             }
         }
     }
@@ -600,6 +656,7 @@ impl Agent {
             kind: Kind::named(&info.kind),
             info: Mutex::new(info),
             thread: Mutex::default(),
+            copy: OnceCell::new(),
             report: watch::Sender::new(report),
             reported: Mutex::new(true),
             stop: Mutex::default(),

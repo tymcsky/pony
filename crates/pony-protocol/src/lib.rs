@@ -10,6 +10,8 @@
 pub mod daemon;
 pub mod model;
 
+use std::path::PathBuf;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -283,6 +285,9 @@ pub struct AgentInfo {
     pub cost_usd: f64,
     /// Whether a model without a known price was used, so that the cost is too low.
     pub cost_incomplete: bool,
+    /// The folder with its own copy of the project. `None` if it works in the project itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
