@@ -917,6 +917,13 @@ impl Worker {
                 let text = reason.unwrap_or_else(|| "The user declined this call.".into());
                 return (ToolStatus::Denied, ToolOutput::error(text));
             }
+            Some(Decision::Answer { text }) => {
+                let text = format!("The person answered: {text}");
+                return match matches!(prepared.access, Access::Question { .. }) {
+                    true => (ToolStatus::Succeeded, ToolOutput::ok(text)),
+                    false => (ToolStatus::Denied, ToolOutput::error(text)),
+                };
+            }
             None => return cancelled(),
         }
 
@@ -980,6 +987,15 @@ impl Worker {
                 reason: Some(reason.into()),
             });
         }
+        if self.config.approvals == Approvals::Decline
+            && matches!(prepared.access, Access::Question { .. })
+        {
+            let reason = "Nobody is there to answer. Take the most likely reading, go on, and say \
+                          in your answer which one you took.";
+            return Some(Decision::Deny {
+                reason: Some(reason.into()),
+            });
+        }
         if self.config.approvals == Approvals::Decline {
             return Some(Decision::Deny {
                 reason: Some(format!(
@@ -1000,12 +1016,26 @@ impl Worker {
             (Access::Shell(text) | Access::Unsandboxed(text) | Access::Plan(text), _) => {
                 text.clone()
             }
+            (Access::Question { question, choices }, _) => {
+                let mut text = question.clone();
+                for (index, (label, explanation)) in choices.iter().enumerate() {
+                    text.push_str(&format!("\n{}. {label}", index + 1));
+                    if !explanation.is_empty() {
+                        text.push_str(&format!(": {explanation}"));
+                    }
+                }
+                text
+            }
             (Access::Mcp { .. }, _) => {
                 let input = serde_json::to_string_pretty(&item.input).unwrap_or_default();
                 format!("{}\n{input}", prepared.title)
             }
             (_, Some(diff)) => diff.clone(),
             (_, None) => prepared.title.clone(),
+        };
+        let choices = match &prepared.access {
+            Access::Question { choices, .. } => choices.iter().map(|c| c.0.clone()).collect(),
+            _ => Vec::new(),
         };
         let root = &self.config.context.root;
         self.shared.hub.emit(Event::ApprovalRequested {
@@ -1017,6 +1047,7 @@ impl Worker {
                 detail,
                 reason,
                 session_scope: session.as_ref().map(|grant| grant.describe(root)),
+                choices,
                 agent: None,
             },
         });

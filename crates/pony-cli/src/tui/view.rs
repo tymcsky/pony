@@ -212,6 +212,13 @@ pub fn approval(approval: &Approval, width: usize) -> Vec<Line> {
         lines.extend(markdown::render(&approval.detail, width));
         return lines;
     }
+    if !approval.choices.is_empty() {
+        let detail = text::printable(&approval.detail);
+        let mut lines = detail.split('\n');
+        let mut shown = vec![mark.add(lines.next().unwrap_or_default(), plain().bold())];
+        shown.extend(lines.map(|line| Line::new(format!("  {line}"), plain())));
+        return wrap_all(shown, width, "  ");
+    }
     if approval.tool == "shell" {
         let detail = text::printable(&approval.detail);
         let mut lines = vec![mark.add("Run this command:", plain())];
@@ -268,6 +275,7 @@ mod tests {
             detail: command,
             reason: String::new(),
             session_scope: None,
+            choices: Vec::new(),
             agent: None,
         };
         let shown = text(&approval(&request, 40)).join(" ");
