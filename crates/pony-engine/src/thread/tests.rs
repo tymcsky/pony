@@ -46,7 +46,8 @@ impl Provider for Script {
     }
 
     async fn context_size(&self, model: &str) -> Option<u64> {
-        model.strip_prefix("size-")?.parse().ok()
+        let size = model.strip_prefix("size-");
+        size.or(model.strip_prefix("true-size-"))?.parse().ok()
     }
 
     async fn parallel_requests(&self) -> Option<usize> {
@@ -105,6 +106,11 @@ impl Provider for Script {
                 });
             }
         };
+        let len = |message: &Message| texts(message).iter().map(|text| text.len()).sum::<usize>();
+        let input = match request.model.starts_with("true-") {
+            true => request.messages.iter().map(len).sum::<usize>() as u64 / 4,
+            false => 1_000_000,
+        };
         Ok(ModelReply {
             message: Message {
                 role: Role::Assistant,
@@ -113,7 +119,7 @@ impl Provider for Script {
             },
             stop,
             usage: Usage {
-                input: 1_000_000,
+                input,
                 ..Usage::default()
             },
             model: request.model.into(),
@@ -1075,4 +1081,35 @@ async fn a_question_gets_an_answer() {
     client.turn().await;
     let told = texts(f.requests()[1].last().unwrap()).concat();
     assert!(told.contains("Nobody is there to answer"));
+}
+
+#[tokio::test]
+async fn old_results_go_before_the_conversation_does() {
+    let names: Vec<String> = (0..12).map(|n| format!("{n}.txt")).collect();
+    let read = |name: &String| Step::Call(vec![("read_file", json!({"path": name}))]);
+    let mut steps: Vec<_> = names.iter().map(read).collect();
+    steps.push(read(&names[0]));
+    steps.push(Step::Say("Done."));
+    let f = Fixture::new(steps);
+    for name in &names {
+        let text = format!("this is {name}\n").repeat(300);
+        std::fs::write(f.root.join(name), text).unwrap();
+    }
+    // Each file has about 1,500 tokens, so all of them together do not fit.
+    let config = ThreadConfig {
+        model: "true-size-14000".into(),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Read them all.");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    assert!(!events.iter().any(|e| matches!(e, Event::Compacted { .. })));
+    let last = f.requests().pop().unwrap();
+    // What the person said is still there, and so is what came last.
+    assert!(last[0].text().contains("Read them all."));
+    assert!(texts(&last[2])[0].contains("was dropped"));
+    assert!(texts(&last[24])[0].contains("this is 11.txt"));
+    // The first file can be read again.
+    assert!(texts(&last[26])[0].contains("this is 0.txt"));
 }
