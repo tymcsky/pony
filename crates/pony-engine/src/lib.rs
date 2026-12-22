@@ -6,6 +6,7 @@ pub mod hooks;
 mod instructions;
 mod memory;
 pub mod permissions;
+mod powershell;
 mod prompt;
 pub mod settings;
 mod skills;
