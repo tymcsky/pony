@@ -1,14 +1,14 @@
 //! Limits what a command can touch, with what the operating system offers for it.
 //!
-//! A command in the sandbox can read what the user can read, but it can write only to the project
-//! and to a temporary folder of its own. Inside the project, the files that could make Git or Poney
+//! A command in the sandbox can write only to the project and to a temporary folder of its own. It
+//! can read what the user can read, except on Windows, where most of the user's own folder is closed. Inside the project, the files that could make Git or Poney
 //! run something later stay read-only. On Linux and macOS the network is off too.
 //!
 //! | System | Method | Network |
 //! |---|---|---|
 //! | Linux | bubblewrap | off |
 //! | macOS | Seatbelt | off |
-//! | Windows | a write-restricted token | not limited yet |
+//! | Windows | a restricted token | not limited yet |
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -43,6 +43,8 @@ pub struct Options {
     pub home: PathBuf,
     /// More folders that commands may write to.
     pub write: Vec<PathBuf>,
+    /// More folders that commands may read. Only Windows limits reading.
+    pub read: Vec<PathBuf>,
     pub network: bool,
 }
 
@@ -69,6 +71,11 @@ impl Sandbox {
     /// Whether commands are kept from the network.
     pub fn blocks_network(&self) -> bool {
         system::BLOCKS_NETWORK && !self.options.network
+    }
+
+    /// Whether commands are kept from most of the user's own folder.
+    pub fn limits_reading(&self) -> bool {
+        cfg!(windows)
     }
 
     /// Gets the project ready. It has to be called before each command, and can take a while the

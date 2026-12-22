@@ -1,10 +1,16 @@
 //! The sandbox for Windows, which needs no administrator.
 //!
-//! Commands run with a write-restricted token. Windows then allows a write only if the user may do
-//! it and one of a few extra identities may do it too. One of these identities is made up for the
-//! project, and only the project and the temporary folder grant it anything. The method follows
-//! OpenAI's description of the first Codex sandbox:
+//! Commands run with a restricted token. Windows then allows something only if the user may do it
+//! and one of a few extra identities may do it too. One of these identities is made up for the
+//! project, and only the project and the temporary folder grant it anything. The method is close
+//! to OpenAI's description of the first Codex sandbox:
 //! <https://openai.com/index/building-codex-windows-sandbox/>.
+//!
+//! Unlike there, the token is not a write-restricted one. For such a token, Windows does not count
+//! deleting a file and changing its permissions as writing, so a command could still do both
+//! everywhere. The price is that reading is limited too: in the user's own folder, a command can
+//! only read the project and the places where development tools are installed. These grant that to
+//! a second identity, which all projects share.
 //!
 //! Such a token has to be made in the process that starts the command, so Poney starts itself with
 //! [`HELPER`] first.
@@ -35,16 +41,19 @@ use windows_sys::{
             },
             CONTAINER_INHERIT_ACE, CreateRestrictedToken, DACL_SECURITY_INFORMATION,
             DISABLE_MAX_PRIVILEGE, EqualSid, GetAce, GetSecurityDescriptorDacl,
-            GetTokenInformation, INHERITED_ACE, LUA_TOKEN, NO_INHERITANCE, OBJECT_INHERIT_ACE,
-            PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
-            SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
-            TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
-            TokenDefaultDacl, TokenGroups, TokenUser, WRITE_RESTRICTED,
+            GetTokenInformation, INHERITED_ACE, InitializeSecurityDescriptor, LUA_TOKEN,
+            NO_INHERITANCE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
+            SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SECURITY_ATTRIBUTES,
+            SECURITY_DESCRIPTOR, SID_AND_ATTRIBUTES, SetFileSecurityW,
+            SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetTokenInformation,
+            TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
+            TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
+            TokenGroups, TokenUser,
         },
         Storage::FileSystem::{
             DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-            FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC,
-            WRITE_OWNER,
+            FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+            FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
         },
         System::{
             JobObjects::{
@@ -85,7 +94,31 @@ const ANY_CHANGE: u32 = FILE_WRITE_DATA
     | DELETE
     | WRITE_DAC
     | WRITE_OWNER;
-const EVERYONE: &str = "S-1-1-0";
+const READ_ACCESS: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+/// What everyone may do, and all users of the computer, and restricted programs. This covers
+/// Windows itself and installed programs, but not the user's own folder.
+const COMMON: [&str; 3] = ["S-1-1-0", "S-1-5-32-545", "S-1-5-12"];
+/// Where development tools are, in the user's folder. Folders in `PATH` are added to these.
+const TOOLS: [&str; 16] = [
+    ".cargo",
+    ".rustup",
+    ".gitconfig",
+    ".config/git",
+    ".dotnet",
+    ".nuget",
+    ".bun",
+    ".deno",
+    "go",
+    "scoop",
+    "AppData/Local/Programs",
+    "AppData/Local/pnpm",
+    "AppData/Local/uv",
+    "AppData/Roaming/npm",
+    "AppData/Roaming/nvm",
+    "AppData/Roaming/uv",
+];
+/// Files in these places that hold keys.
+const KEYS: [&str; 2] = [".cargo/credentials.toml", ".cargo/credentials"];
 /// Marks the group that stands for the logon session.
 const LOGON_ID: u32 = 0xC000_0000;
 
@@ -94,27 +127,59 @@ pub struct System {
     /// Poney itself.
     program: PathBuf,
     identity: String,
+    /// The user's own folder.
+    profile: Option<PathBuf>,
 }
 
 impl System {
     pub fn new(options: &Options, _: &Path) -> Result<Self, String> {
+        let profile = env::var_os("USERPROFILE").map(PathBuf::from);
+        let profile = profile.and_then(|path| plain(&path));
         Ok(System {
             program: env::current_exe().map_err(|error| error.to_string())?,
             identity: identity(&options.root),
+            profile,
         })
     }
 
     pub fn prepare(&self, options: &Options, temp: &Path, protected: &[PathBuf]) -> io::Result<()> {
         let sid = Sid::parse(&self.identity)?;
+        let reader = Sid::parse(&reader())?;
         for path in options.write.iter().chain([&options.root]) {
-            self.open(&sid, path, &options.home)?;
+            open(&sid, &self.identity, path, PROJECT_ACCESS, &options.home)?;
+        }
+        for path in options.read.iter().cloned().chain(self.tools()) {
+            // Some of these may belong to someone else. Then they stay closed.
+            let _ = open(&reader, "read", &path, READ_ACCESS, &options.home);
+        }
+        if let Some(profile) = &self.profile {
+            for key in KEYS.map(|name| profile.join(name)) {
+                if key.exists() && !has_entry(&key, &reader, true)? {
+                    change(&key, entry(&reader, FILE_READ_DATA, true, false))?;
+                }
+            }
+            // Many programs look at each folder on the way to a file.
+            for path in options
+                .write
+                .iter()
+                .chain([&options.root])
+                .map(PathBuf::as_path)
+                .chain([temp])
+            {
+                let above = path.ancestors().skip(1);
+                for folder in above.take_while(|folder| folder.starts_with(profile)) {
+                    if !has_entry(folder, &reader, false)? {
+                        change_only(folder, entry(&reader, READ_ACCESS, false, false))?;
+                    }
+                }
+            }
         }
         if !has_entry(temp, &sid, false)? {
-            add_entry(temp, &sid, false, true)?;
+            change(temp, entry(&sid, PROJECT_ACCESS, false, true))?;
         }
         for path in protected {
             if !has_entry(path, &sid, true)? {
-                add_entry(path, &sid, true, path.is_dir())?;
+                change(path, entry(&sid, ANY_CHANGE, true, path.is_dir()))?;
             }
         }
         // Moving the folder away would also move what is protected in it.
@@ -126,17 +191,29 @@ impl System {
         Ok(())
     }
 
-    /// Lets the project's identity write to a folder. Windows copies the entry to every file in it,
-    /// which can take a while, so a note says when that was finished.
-    fn open(&self, sid: &Sid, folder: &Path, home: &Path) -> io::Result<()> {
-        let notes = home.join("sandbox");
-        let note = notes.join(format!("{}-{}", self.identity, identity(folder)));
-        if note.exists() && has_entry(folder, sid, false)? {
-            return Ok(());
+    /// The places in the user's folder where tools are installed.
+    fn tools(&self) -> Vec<PathBuf> {
+        let Some(profile) = &self.profile else {
+            return Vec::new();
+        };
+        let mut paths: Vec<_> = TOOLS.iter().map(|name| profile.join(name)).collect();
+        paths.retain(|path| path.exists());
+        let path = env::var_os("PATH").unwrap_or_default();
+        let own = [
+            PathBuf::new(),
+            "AppData".into(),
+            "AppData/Local".into(),
+            "AppData/Roaming".into(),
+        ];
+        for folder in env::split_paths(&path).filter_map(|folder| plain(&folder)) {
+            let inside = folder.starts_with(profile) && folder.is_dir();
+            // Such an entry would open much more than tools.
+            let wide = own.iter().any(|name| folder == profile.join(name));
+            if inside && !wide && !paths.iter().any(|known| folder.starts_with(known)) {
+                paths.push(folder);
+            }
         }
-        add_entry(folder, sid, false, true)?;
-        fs::create_dir_all(&notes)?;
-        fs::write(note, folder.to_string_lossy().as_bytes())
+        paths
     }
 
     pub fn command(&self, _: &Options, _: &Path, _: &[PathBuf]) -> Command {
@@ -148,6 +225,31 @@ impl System {
 
 pub fn temp_inside(temp: &Path) -> &Path {
     temp
+}
+
+/// Resolves links, without the prefix that Windows adds.
+fn plain(path: &Path) -> Option<PathBuf> {
+    let path = fs::canonicalize(path).ok()?;
+    let text = path.to_str()?;
+    Some(text.strip_prefix(r"\\?\").unwrap_or(text).into())
+}
+
+/// Lets an identity use a folder. Windows copies the entry to every file in it, which can take a
+/// while, so a note says when that was finished.
+fn open(sid: &Sid, name: &str, folder: &Path, access: u32, home: &Path) -> io::Result<()> {
+    let notes = home.join("sandbox");
+    let note = notes.join(format!("{name}-{}", identity(folder)));
+    if note.exists() && has_entry(folder, sid, false)? {
+        return Ok(());
+    }
+    change(folder, entry(sid, access, false, folder.is_dir()))?;
+    fs::create_dir_all(&notes)?;
+    fs::write(note, folder.to_string_lossy().as_bytes())
+}
+
+/// The identity that may read development tools.
+fn reader() -> String {
+    identity(Path::new("tools for all projects"))
 }
 
 /// An identity for a folder. It is the same each time, because the folder's permissions name it.
@@ -280,11 +382,32 @@ fn entry(sid: &Sid, access: u32, deny: bool, inherit: bool) -> EXPLICIT_ACCESS_W
     }
 }
 
-fn add_entry(path: &Path, sid: &Sid, deny: bool, inherit: bool) -> io::Result<()> {
-    let access = if deny { ANY_CHANGE } else { PROJECT_ACCESS };
-    change(path, entry(sid, access, deny, inherit))
+/// Adds an entry to a folder without looking at what is in it, which would take very long for the
+/// user's whole folder.
+fn change_only(path: &Path, entry: EXPLICIT_ACCESS_W) -> io::Result<()> {
+    let (list, _memory) = permissions(path)?;
+    let mut new = null_mut();
+    // SAFETY: the entry's identity and `list` are alive, `Local` frees the new list, and
+    // `descriptor` is initialized before it is used.
+    unsafe {
+        check_code(SetEntriesInAclW(1, &entry, list, &mut new))?;
+        let new = Local(new.cast());
+        let mut descriptor: SECURITY_DESCRIPTOR = std::mem::zeroed();
+        let start: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+        check(InitializeSecurityDescriptor(start, 1))?;
+        check(SetSecurityDescriptorDacl(start, 1, new.0.cast(), 0))?;
+        // Keep saying that the other entries come from the folder above.
+        let inherited = SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+        check(SetSecurityDescriptorControl(start, inherited, inherited))?;
+        check(SetFileSecurityW(
+            wide(path).as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            start,
+        ))
+    }
 }
 
+/// Changes the permissions of a file, or of a folder and everything in it.
 fn change(path: &Path, entry: EXPLICIT_ACCESS_W) -> io::Result<()> {
     let (list, _memory) = permissions(path)?;
     let mut new = null_mut();
@@ -408,7 +531,7 @@ fn token(identity: &str) -> io::Result<Token> {
 
     let groups = information(&own, TokenGroups)?;
     let user = information(&own, TokenUser)?;
-    let mut allowed = vec![EVERYONE.to_owned(), identity.to_owned()];
+    let mut allowed = vec![identity.to_owned()];
     // SAFETY: Windows filled the memory with these structures, which it aligned for them.
     let user = unsafe {
         let groups = groups.as_ptr().cast::<TOKEN_GROUPS>();
@@ -422,9 +545,11 @@ fn token(identity: &str) -> io::Result<Token> {
     };
 
     let mut rules = format!("D:(A;;GA;;;SY)(A;;GA;;;{user})");
-    for sid in &allowed[1..] {
+    for sid in &allowed {
         rules.push_str(&format!("(A;;GA;;;{sid})"));
     }
+    allowed.extend(COMMON.map(String::from));
+    allowed.push(reader());
     let mut descriptor = null_mut();
     // SAFETY: the text ends with a zero, and `Local` frees the result.
     check(unsafe {
@@ -452,7 +577,7 @@ fn token(identity: &str) -> io::Result<Token> {
     unsafe {
         check(CreateRestrictedToken(
             own.0,
-            DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
+            DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
             0,
             null(),
             0,

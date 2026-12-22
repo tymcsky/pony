@@ -155,6 +155,9 @@ fn nothing_outside_the_project_can_be_changed() {
         )
         .replace("{}", &other.to_string()),
     );
+    project.run(
+        &by_shell("mv '{}' stolen", "Move-Item '{}' stolen").replace("{}", &other.to_string()),
+    );
     // The owner of a file may normally always change who can write to it.
     project.run(
         &by_shell(
@@ -263,6 +266,47 @@ fn the_network_is_off() {
 
     project.write("home/config.toml", "[sandbox]\nnetwork = true\n");
     project.works(&connect);
+}
+
+/// Compiles a program and commits it, with the tools that the tests themselves are built with.
+#[test]
+fn development_tools_work() {
+    let Some(project) = Project::new() else {
+        return;
+    };
+    fs::remove_dir_all(project.path("work/.git")).unwrap();
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        let status = git.args(args).current_dir(project.path("work")).status();
+        assert!(status.unwrap().success());
+    };
+    git(&["init", "--quiet"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    project.write(
+        "work/Cargo.toml",
+        "[package]\nname = 'x'\nedition = '2024'\n[workspace]\n",
+    );
+    fs::create_dir(project.path("work/src")).unwrap();
+    project.write("work/src/main.rs", "fn main() { println!(\"built\"); }\n");
+    assert_eq!(project.works("cargo run --quiet --offline"), "built");
+    project.works("git add Cargo.toml src");
+    project.works("git commit --quiet -m first");
+    assert!(project.works("git log --oneline").ends_with("first"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_keeps_the_users_folder_private() {
+    let Some(project) = Project::new() else {
+        return;
+    };
+    let other = project.path("other/file.txt").display().to_string();
+    let output = project.run(&format!("Get-Content '{other}'"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("old"));
+    project.write("work/public.txt", "new");
+    assert_eq!(project.works("Get-Content public.txt"), "new");
 }
 
 #[cfg(windows)]

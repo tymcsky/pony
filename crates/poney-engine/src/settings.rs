@@ -48,6 +48,8 @@ struct FileSandbox {
     network: Option<bool>,
     #[serde(default)]
     write: Vec<PathBuf>,
+    #[serde(default)]
+    read: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +59,8 @@ pub struct SandboxSettings {
     pub network: bool,
     /// More folders that commands may write to.
     pub write: Vec<PathBuf>,
+    /// More folders that commands may read, where the sandbox limits that.
+    pub read: Vec<PathBuf>,
 }
 
 impl Default for SandboxSettings {
@@ -65,6 +69,7 @@ impl Default for SandboxSettings {
             enabled: true,
             network: false,
             write: Vec::new(),
+            read: Vec::new(),
         }
     }
 }
@@ -165,6 +170,7 @@ impl Settings {
             sandbox.enabled = file.sandbox.enabled.unwrap_or(sandbox.enabled);
             sandbox.network = file.sandbox.network.unwrap_or(sandbox.network);
             sandbox.write.extend(file.sandbox.write);
+            sandbox.read.extend(file.sandbox.read);
             return Ok(());
         }
         let mut ignored = Vec::new();
@@ -187,8 +193,9 @@ impl Settings {
             enabled,
             network,
             write,
+            read,
         } = &file.sandbox;
-        if enabled.is_some() || network.is_some() || !write.is_empty() {
+        if enabled.is_some() || network.is_some() || !write.is_empty() || !read.is_empty() {
             ignored.push("sandbox settings");
         }
         if !ignored.is_empty() {

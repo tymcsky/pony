@@ -101,8 +101,8 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 
 ## Sandbox
 
-Rules decide whether a command runs. The sandbox limits what it can do then: it can write only to
-the project and to a temporary folder. Inside the project, `.poney` and the files that make Git run
+Rules decide whether a command runs. The sandbox limits what it can do then: it can change only
+the project and a temporary folder. Inside the project, `.poney` and the files that make Git run
 programs (`.git/hooks` and `.git/config`) stay read-only.
 
 | System | Method | Network |
@@ -114,18 +114,23 @@ programs (`.git/hooks` and `.git/config`) stay read-only.
 `poney sandbox` shows whether it works on your computer, and `poney sandbox -- "command"` tries a
 command in it. If there is no sandbox, Poney says so when it starts.
 
-- **A command can still read what you can read**, including files that a `read` rule denies. On
-  Windows it could also send them somewhere, so look at commands before you allow them.
+- **On Linux and macOS a command can still read what you can read**, including files that a `read`
+  rule denies.
+- **On Windows a command can use the network**, so it could send away what it can read. In your own
+  user folder that is only the project and the places where development tools are installed. It can
+  also create new files where Windows lets every user do that, such as in `C:\ProgramData`.
 - A command that needs more, such as `npm install` or `git push`, can ask to run outside the
   sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
-- On Windows, Poney adds an entry to the permissions of the project folder. It belongs to an
-  identity that only Poney's sandbox uses. In a large project, the first command waits for this.
+- On Windows, Poney adds entries to the permissions of the project and of tool folders such as
+  `.cargo`. They belong to identities that only Poney's sandbox uses. The first command in a project
+  waits for this.
 
 ```toml
 [sandbox]
 enabled = true
 network = false          # true lets commands use the network
 write = ["~/.cargo"]     # more folders that commands may change
+read = ["~/tools"]       # more folders that commands may read, for Windows
 ```
 
 ## Local models

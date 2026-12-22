@@ -460,12 +460,19 @@ impl App {
                 line.add(key, plain().bold())
                     .add(format!(" {text}   "), plain())
             };
-            let mut options = option(Line::default(), "y", "allow once");
+            let once = match approval.tool.as_str() {
+                "present_plan" => "approve, and ask about each change",
+                _ => "allow once",
+            };
+            let mut options = option(Line::default(), "y", once);
             options = option(options, "n", "decline");
             options = option(options, "t", "decline and say why");
             lines.push(option(options, "Esc", "stop"));
             if let Some(scope) = &approval.session_scope {
-                let text = format!("allow {scope} for this session");
+                let text = match approval.tool.as_str() {
+                    "present_plan" => format!("approve, and allow {scope}"),
+                    _ => format!("allow {scope} for this session"),
+                };
                 lines.push(option(Line::default(), "a", &text));
             }
             return view::wrap_all(lines, width, "");

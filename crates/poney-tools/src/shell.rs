@@ -164,19 +164,23 @@ impl RunCommand {
             }
             ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
-        let limits = match sandbox {
-            None => "",
-            Some(sandbox) if sandbox.blocks_network() => {
+        let limits = sandbox.map_or(String::new(), |sandbox| {
+            let network = match sandbox.blocks_network() {
+                true => " It has no network.",
+                false => "",
+            };
+            let reading = match sandbox.limits_reading() {
+                true => {
+                    " In the user's home folder it can read only the project and installed tools."
+                }
+                false => "",
+            };
+            format!(
                 " It runs in a sandbox: it can write only to the project folder and the temporary \
-                 folder, and has no network. If a command needs more, such as installing packages \
-                 or git push, set outside_sandbox, and the person is asked."
-            }
-            Some(_) => {
-                " It runs in a sandbox: it can write only to the project folder and the temporary \
-                 folder. If a command needs more, such as installing packages, set \
-                 outside_sandbox, and the person is asked."
-            }
-        };
+                 folder.{network}{reading} If a command needs more, such as installing packages, \
+                 set outside_sandbox, and the person is asked."
+            )
+        });
         RunCommand {
             sandboxed: sandbox.is_some(),
             description: format!(

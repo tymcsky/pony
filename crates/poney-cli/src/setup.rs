@@ -9,7 +9,10 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use poney_engine::{Approvals, Checkpoints, Gate, Settings, Thread, ThreadConfig, settings};
+use poney_engine::{
+    Approvals, Checkpoints, Gate, Settings, Thread, ThreadConfig,
+    settings::{self, SandboxSettings},
+};
 use poney_protocol::{Command, Effort, now_ms};
 use poney_providers::{MODELS, Provider, anthropic::Anthropic};
 use poney_sandbox::{Options as SandboxOptions, Sandbox};
@@ -184,13 +187,19 @@ fn shell(settings: &Settings) -> Shell {
 }
 
 fn open_sandbox(folders: &Folders, settings: &Settings) -> Result<Sandbox, String> {
-    let write = settings.sandbox.write.iter().map(|path| {
+    let find = |path: &PathBuf| {
         let path = match (path.strip_prefix("~"), dirs::home_dir()) {
             (Ok(rest), Some(home)) => home.join(rest),
             _ => folders.root.join(path),
         };
         folder(&path).map_err(|error| format!("{error:#}, which the sandbox settings name"))
-    });
+    };
+    let SandboxSettings {
+        write,
+        read,
+        network,
+        ..
+    } = &settings.sandbox;
     // The user trusts what this folder's settings say, so commands must not be able to add some.
     if settings::is_trusted(&folders.home, &folders.root).unwrap_or(true) {
         let _ = fs::create_dir(folders.root.join(".poney"));
@@ -198,8 +207,9 @@ fn open_sandbox(folders: &Folders, settings: &Settings) -> Result<Sandbox, Strin
     Sandbox::new(SandboxOptions {
         root: folders.root.clone(),
         home: folders.home.clone(),
-        write: write.collect::<Result<_, _>>()?,
-        network: settings.sandbox.network,
+        write: write.iter().map(find).collect::<Result<_, _>>()?,
+        read: read.iter().map(find).collect::<Result<_, _>>()?,
+        network: *network,
     })
 }
 
@@ -215,6 +225,9 @@ pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
             println!("  {}", folder.display());
         }
         println!("  a temporary folder of their own");
+        if sandbox.limits_reading() {
+            println!("In your own folder, they can read only the project and development tools.");
+        }
         match sandbox.blocks_network() {
             true => println!("They have no network."),
             false => println!("They can use the network."),
