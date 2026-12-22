@@ -1011,4 +1011,5 @@ async fn open_tasks_survive_a_summary() {
     let last = f.requests().pop().unwrap()[0].text();
     assert!(last.contains("They began with b."), "{last}");
     assert!(last.contains("- [in_progress] Read b"), "{last}");
+    assert!(last.contains("at least in part: a.txt, b.txt"), "{last}");
 }

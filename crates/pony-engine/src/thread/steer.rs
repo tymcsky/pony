@@ -20,6 +20,9 @@ const TASKS_ARE_STALE: u32 = 10;
 /// A result that is shorter than this is not worth replacing.
 const SHORT_BYTES: usize = 300;
 
+/// How many of the files that the model read are named after a summary.
+const MAX_FILES: usize = 80;
+
 const SAME_RESULT: &str = "[The result is exactly the same as when you made this call before. It is \
                            still in the conversation above, so use that one and go on.]";
 
@@ -38,6 +41,8 @@ pub struct Steer {
     repeated: u32,
     nudges: u32,
     tasks: Option<Tasks>,
+    /// The files that the model read, the latest last.
+    files: Vec<String>,
 }
 
 struct Tasks {
@@ -53,6 +58,11 @@ impl Steer {
     /// Takes up the task list of a saved conversation.
     pub fn resume(messages: &[Message]) -> Self {
         let mut steer = Self::default();
+        for call in messages.iter().flat_map(Message::tool_uses) {
+            if call.name == "read_file" {
+                steer.add_file(call.input);
+            }
+        }
         let calls = messages.iter().flat_map(Message::tool_uses);
         if let Some(call) = calls.filter(|call| call.name == "update_tasks").last() {
             steer.update_tasks(call.input);
@@ -72,10 +82,29 @@ impl Steer {
         self.results.clear();
     }
 
-    /// The task list, if something on it is still open.
-    pub fn open_tasks(&self) -> Option<&str> {
-        let tasks = self.tasks.as_ref().filter(|tasks| tasks.is_open);
-        tasks.map(|tasks| tasks.list.as_str())
+    fn add_file(&mut self, input: &Value) {
+        if let Some(path) = input["path"].as_str() {
+            let path = path.replace('\\', "/");
+            self.files.retain(|file| *file != path);
+            self.files.push(path);
+        }
+    }
+
+    /// What a summary must not lose, whatever the model writes.
+    pub fn state(&self) -> String {
+        let mut text = String::new();
+        if !self.files.is_empty() {
+            let start = self.files.len().saturating_sub(MAX_FILES);
+            let files = self.files[start..].join(", ");
+            text.push_str(&format!(
+                "\nYou already read these files, at least in part: {files}\nGo on with what is \
+                 left, and read one of them again only if you need its exact text.\n"
+            ));
+        }
+        if let Some(tasks) = self.tasks.as_ref().filter(|tasks| tasks.is_open) {
+            text.push_str(&format!("\nYour task list:\n{}", tasks.list));
+        }
+        text
     }
 
     fn update_tasks(&mut self, input: &Value) {
@@ -103,6 +132,9 @@ impl Steer {
     pub fn check_result(&mut self, name: &str, input: &Value, text: &mut String) -> bool {
         if name == "update_tasks" {
             self.update_tasks(input);
+        }
+        if name == "read_file" {
+            self.add_file(input);
         }
         // The other tools change something, or tell only what is new.
         if !matches!(name, "read_file" | "glob" | "grep" | "shell" | "web_fetch") {
@@ -312,6 +344,6 @@ mod tests {
         steer.update_tasks(&list("done"));
         steer.after_calls(false);
         assert_eq!(steer.nudge("All done.", false), None);
-        assert_eq!(steer.open_tasks(), None);
+        assert_eq!(steer.state(), "");
     }
 }

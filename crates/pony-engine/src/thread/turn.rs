@@ -313,9 +313,7 @@ impl Worker {
             let last = clip(&self.last_input, 4_000);
             text.push_str(&format!("\nThe person's last message was:\n{last}\n"));
         }
-        if let Some(tasks) = self.steer.open_tasks() {
-            text.push_str(&format!("\nYour task list:\n{tasks}"));
-        }
+        text.push_str(&self.steer.state());
         let message = Message::user(vec![Block::Text { text }]);
         let saved = self.shared.hub.compact(&message);
         saved.map_err(|error| error.to_string())?;
