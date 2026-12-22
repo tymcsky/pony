@@ -36,6 +36,11 @@ const MAX_FILES: usize = 80;
 const SAME_RESULT: &str = "[The result is exactly the same as when you made this call before. It is \
                            still in the conversation above, so use that one and go on.]";
 
+const NOT_OPENED: &str = "You changed what a person sees, but you have not opened it since. Open it \
+                          now with open_app, look at the errors, and try with use_app what you \
+                          changed. Fix what is wrong. Then answer, and say what you tried. If it \
+                          cannot be opened here, or if there is nothing to see, only say so.";
+
 /// What the next step is after a reply with calls.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Course {
@@ -59,6 +64,10 @@ pub struct Steer {
     alone: Option<HashSet<String>>,
     /// How many tasks are open.
     open: usize,
+    /// Whether something that a person sees was changed in this turn, and not opened since.
+    unopened: bool,
+    /// Whether the model was asked to open it.
+    asked_to_open: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
 }
@@ -91,6 +100,7 @@ impl Steer {
     pub fn start_turn(&mut self, has_agents: bool) {
         self.alone = has_agents.then(HashSet::new);
         (self.repeated, self.nudges, self.steps) = (0, 0, 0);
+        (self.unopened, self.asked_to_open) = (false, false);
         self.requests.clear();
         if let Some(tasks) = &mut self.tasks {
             (tasks.age, tasks.asked) = (0, false);
@@ -168,6 +178,19 @@ impl Steer {
             age: 0,
             asked: false,
         });
+    }
+
+    /// Notes what a call that succeeded did to what a person sees.
+    pub fn follow(&mut self, name: &str, input: &Value) {
+        match name {
+            "edit_file" | "write_file" => {
+                self.unopened |= input["path"].as_str().is_some_and(is_shown);
+            }
+            // Without a kind, an agent only looks.
+            "agent" => self.unopened |= input["kind"].as_str().is_some_and(|k| k != "explore"),
+            "open_app" | "use_app" => self.unopened = false,
+            _ => {}
+        }
     }
 
     /// Looks at the result of a call that succeeded. If the call gave the same before, the result
@@ -270,7 +293,8 @@ impl Steer {
     }
 
     /// What to tell a model that stopped without a call although it does not seem to be done.
-    pub fn nudge(&mut self, text: &str, cut_off: bool) -> Option<String> {
+    /// `has_page` says whether the project has a page that the model could open.
+    pub fn nudge(&mut self, text: &str, cut_off: bool, has_page: bool) -> Option<String> {
         if self.nudges >= MAX_NUDGES {
             return None;
         }
@@ -286,11 +310,19 @@ impl Steer {
             "You said what you would do next, but did not do it. Do it now by calling the tool. If \
              you are done, give your final answer instead."
         } else {
-            let tasks = self.tasks.as_mut()?;
             // The model may be waiting for the person.
-            if !tasks.is_open || tasks.asked || tasks.age == 0 || text.ends_with('?') {
+            if text.ends_with('?') {
                 return None;
             }
+            let open = |tasks: &&mut Tasks| tasks.is_open && !tasks.asked && tasks.age > 0;
+            let Some(tasks) = self.tasks.as_mut().filter(open) else {
+                if !has_page || !self.unopened || self.asked_to_open {
+                    return None;
+                }
+                self.asked_to_open = true;
+                self.nudges += 1;
+                return Some(NOT_OPENED.into());
+            };
             tasks.asked = true;
             self.nudges += 1;
             return Some(format!(
@@ -303,6 +335,18 @@ impl Steer {
         self.nudges += 1;
         Some(note.into())
     }
+}
+
+/// Whether a file is part of what a browser shows.
+fn is_shown(path: &str) -> bool {
+    let name = path.to_lowercase();
+    let is_test = name.contains(".test.") || name.contains(".spec.") || name.ends_with(".d.ts");
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    let shown = [
+        "html", "htm", "css", "scss", "sass", "less", "js", "mjs", "jsx", "ts", "tsx", "vue",
+        "svelte", "astro", "glsl", "wgsl",
+    ];
+    shown.contains(&extension) && !is_test && !name.contains(".config.")
 }
 
 fn hash(value: &impl Hash) -> u64 {
@@ -482,17 +526,41 @@ mod tests {
         let list = |status| json!({"tasks": [{"title": "Fix it", "status": status}]});
         steer.update_tasks(&list("in_progress"));
         // The list alone does not mean that the work began.
-        assert_eq!(steer.nudge("Here is my plan.", false), None);
+        assert_eq!(steer.nudge("Here is my plan.", false, false), None);
         for _ in 1..TASKS_ARE_STALE {
             assert_eq!(steer.after_calls(false), Course::Fine);
         }
         assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("Fix it")));
-        assert_eq!(steer.nudge("Which one do you want?", false), None);
-        assert!(steer.nudge("Halfway there.", false).is_some());
-        assert_eq!(steer.nudge("Halfway there.", false), None);
+        assert_eq!(steer.nudge("Which one do you want?", false, false), None);
+        assert!(steer.nudge("Halfway there.", false, false).is_some());
+        assert_eq!(steer.nudge("Halfway there.", false, false), None);
         steer.update_tasks(&list("done"));
         steer.after_calls(false);
-        assert_eq!(steer.nudge("All done.", false), None);
+        assert_eq!(steer.nudge("All done.", false, false), None);
         assert_eq!(steer.state(), "");
+    }
+
+    #[test]
+    fn a_changed_page_has_to_be_opened() {
+        let mut steer = Steer::default();
+        steer.start_turn(false);
+        let nudge = |steer: &mut Steer| steer.nudge("All done.", false, true).is_some();
+        steer.follow("write_file", &json!({"path": "src/main.rs"}));
+        steer.follow("write_file", &json!({"path": "src/app.test.ts"}));
+        assert!(!nudge(&mut steer));
+        steer.follow("write_file", &json!({"path": "js/Game.js"}));
+        steer.follow("open_app", &json!({}));
+        assert!(!nudge(&mut steer));
+        steer.follow("edit_file", &json!({"path": "js/Game.js"}));
+        assert_eq!(steer.nudge("All done.", false, false), None);
+        assert_eq!(steer.nudge("Is that right?", false, true), None);
+        assert!(nudge(&mut steer));
+        assert!(!nudge(&mut steer));
+        // The work of agents counts too.
+        steer.start_turn(true);
+        steer.follow("agent", &json!({"kind": "explore"}));
+        assert!(!nudge(&mut steer));
+        steer.follow("agent", &json!({"kind": "work"}));
+        assert!(nudge(&mut steer));
     }
 }

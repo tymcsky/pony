@@ -112,6 +112,8 @@ pub struct ModelSettings {
     pub effort: Option<Effort>,
     /// How long a conversation can be.
     pub context_tokens: Option<u64>,
+    /// Whether the model can see pictures, if Pony cannot find that out.
+    pub images: Option<bool>,
     /// How long one reply can be, with what the model thinks.
     pub max_output_tokens: Option<u64>,
     /// After how many tokens the model has to stop thinking. Only llama-server can do this.

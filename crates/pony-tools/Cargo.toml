@@ -17,6 +17,7 @@ grep-regex.workspace = true
 grep-searcher.workspace = true
 htmd.workspace = true
 ignore.workspace = true
+pony-apps.workspace = true
 pony-protocol.workspace = true
 pony-sandbox.workspace = true
 reqwest.workspace = true
@@ -26,9 +27,3 @@ similar.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-nix.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true

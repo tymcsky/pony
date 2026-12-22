@@ -138,6 +138,31 @@ impl Background {
         jobs.iter().map(summary).collect()
     }
 
+    /// What a command printed that the model has not read, and how it ended.
+    pub(crate) fn peek(&self, id: usize) -> Result<(String, Option<String>), String> {
+        let job = self.get(id)?;
+        let text = String::from_utf8_lossy(&job.output.lock().unwrap().unread).into_owned();
+        let end = job.end.borrow().clone();
+        Ok((without_colors(&text), end))
+    }
+
+    /// Stops a command that belongs to an app, which nobody has to be told about.
+    pub(crate) fn drop_job(&self, id: usize) {
+        if let Ok(job) = self.get(id) {
+            job.reported.store(true, Ordering::Relaxed);
+            job.cancel.cancel();
+        }
+    }
+
+    /// Waits until a command has ended, but not for long.
+    pub(crate) async fn wait(&self, id: usize) {
+        if let Ok(job) = self.get(id) {
+            let mut end = job.end.subscribe();
+            let waited = end.wait_for(Option::is_some);
+            let _ = tokio::time::timeout(Duration::from_secs(10), waited).await;
+        }
+    }
+
     pub fn stop(&self, id: usize) -> Result<(), String> {
         self.get(id)?.cancel.cancel();
         Ok(())

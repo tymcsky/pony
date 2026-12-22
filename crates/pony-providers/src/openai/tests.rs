@@ -197,3 +197,12 @@ fn some_servers_say_how_large_a_model_is() {
     assert_eq!(model_size(&list, "b"), Some(4096));
     assert_eq!(model_size(&list, "c"), None);
 }
+
+#[test]
+fn a_list_can_say_what_a_model_takes() {
+    let takes = |kinds: Value| json!({"id": "m", "architecture": {"input_modalities": kinds}});
+    let sees = |entry: Value| model_sees(&json!({"data": [entry]}), "m");
+    assert_eq!(sees(takes(json!(["text", "image"]))), Some(true));
+    assert_eq!(sees(takes(json!(["text"]))), Some(false));
+    assert_eq!(sees(json!({"id": "m"})), None);
+}
