@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use poney_engine::Rule;
-use poney_protocol::Effort;
+use poney_protocol::{Effort, Mode};
 
 use headless::OutputFormat;
 use setup::{Folders, Session};
@@ -57,6 +57,14 @@ pub struct Options {
     /// How hard the model works: low, medium, high, xhigh or max
     #[arg(short, long)]
     effort: Option<Effort>,
+
+    /// What is allowed without asking: ask, accept-edits or plan
+    #[arg(long)]
+    mode: Option<Mode>,
+
+    /// Run commands without the sandbox
+    #[arg(long)]
+    no_sandbox: bool,
 
     /// Allow calls that match a rule, such as 'shell(cargo test *)' or 'edit(src/**)'
     #[arg(long, value_name = "RULE")]
@@ -102,13 +110,37 @@ enum Command {
         #[arg(long)]
         remove: bool,
     },
+    /// Show whether commands are sandboxed here, or run one command in the sandbox
+    Sandbox {
+        /// The command, for the shell that Poney uses
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Print the JSON Schema of commands and events
     #[command(hide = true)]
     Schema,
 }
 
+fn main() -> ExitCode {
+    // On Windows, Poney starts itself to put a command into the sandbox.
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|first| first == poney_sandbox::HELPER)
+    {
+        match poney_sandbox::run_helper(args) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("The sandbox cannot start the command: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    main_loop()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn main_loop() -> ExitCode {
     match run(Cli::parse()).await {
         Ok(code) => code,
         Err(error) => {
@@ -124,6 +156,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Sessions { all }) => setup::print_sessions(&folders, all)?,
         Some(Command::Auth { action }) => auth::run(&action)?,
         Some(Command::Trust { remove }) => setup::trust(&folders, !remove)?,
+        Some(Command::Sandbox { command }) => return setup::sandbox(&folders, &command.join(" ")),
         Some(Command::Schema) => {
             println!(
                 "{}",

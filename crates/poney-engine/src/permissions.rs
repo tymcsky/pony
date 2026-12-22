@@ -1,7 +1,8 @@
 //! The permission gate. Every tool call passes through it before it runs.
 //!
 //! Deny rules win over ask rules, which win over allow rules, which win over the defaults: reading
-//! inside the project is allowed, and everything else asks.
+//! inside the project is allowed, and everything else asks. The mode changes these defaults: with
+//! accepted edits, changes inside the project are allowed too, and in plan mode nothing may change.
 
 use std::{
     path::{Path, PathBuf},
@@ -10,6 +11,7 @@ use std::{
 };
 
 use globset::{GlobBuilder, GlobMatcher};
+use poney_protocol::Mode;
 use poney_tools::{Access, ShellKind, paths};
 
 use crate::command;
@@ -19,6 +21,7 @@ enum Scope {
     Read,
     Edit,
     Shell,
+    Unsandboxed,
 }
 
 /// A rule such as `read(docs/**)`, `edit(src/**)`, `shell(cargo test *)` or just `shell`.
@@ -52,11 +55,19 @@ impl FromStr for Rule {
             "read" => Scope::Read,
             "edit" => Scope::Edit,
             "shell" => Scope::Shell,
-            _ => return Err(format!("invalid rule `{text}`: use read, edit or shell")),
+            "unsandboxed" => Scope::Unsandboxed,
+            _ => {
+                return Err(format!(
+                    "invalid rule `{text}`: use read, edit, shell or \
+                 unsandboxed"
+                ));
+            }
         };
         let pattern = match (scope, pattern) {
             (_, None) => None,
-            (Scope::Shell, Some(pattern)) => Some(Pattern::Command(pattern.into())),
+            (Scope::Shell | Scope::Unsandboxed, Some(pattern)) => {
+                Some(Pattern::Command(pattern.into()))
+            }
             (_, Some(pattern)) => Some(Pattern::Path(path_glob(pattern)?)),
         };
         Ok(Rule {
@@ -91,8 +102,8 @@ impl Rule {
             }
     }
 
-    fn matches_command(&self, words: &[String]) -> bool {
-        self.scope == Scope::Shell
+    fn matches_command(&self, scope: Scope, words: &[String]) -> bool {
+        self.scope == scope
             && match &self.pattern {
                 None => true,
                 Some(Pattern::Command(pattern)) => {
@@ -153,14 +164,17 @@ pub enum Grant {
     ProjectEdits,
     ReadFile(PathBuf),
     Command(String),
+    Unsandboxed(String),
+    /// Agreeing to a plan with this switches to [`Mode::AcceptEdits`].
+    AcceptEdits,
 }
 
 impl Grant {
     pub fn describe(&self, root: &Path) -> String {
         match self {
-            Grant::ProjectEdits => "all edits inside the project".into(),
+            Grant::ProjectEdits | Grant::AcceptEdits => "all edits inside the project".into(),
             Grant::ReadFile(path) => format!("reading {}", paths::display(root, path)),
-            Grant::Command(_) => "exactly this command".into(),
+            Grant::Command(_) | Grant::Unsandboxed(_) => "exactly this command".into(),
         }
     }
 }
@@ -172,6 +186,7 @@ pub struct Gate {
     shell: ShellKind,
     rules: Rules,
     grants: Mutex<Vec<Grant>>,
+    mode: Mutex<Mode>,
 }
 
 impl Gate {
@@ -183,11 +198,20 @@ impl Gate {
             shell,
             rules,
             grants: Mutex::default(),
+            mode: Mutex::default(),
         }
     }
 
     pub fn grant(&self, grant: Grant) {
         self.grants.lock().unwrap().push(grant);
+    }
+
+    pub fn mode(&self) -> Mode {
+        *self.mode.lock().unwrap()
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        *self.mode.lock().unwrap() = mode;
     }
 
     fn has_grant(&self, grant: &Grant) -> bool {
@@ -199,6 +223,12 @@ impl Gate {
             Access::Read(path) => self.check_read(path),
             Access::Write(path) => self.check_write(path),
             Access::Shell(script) => self.check_shell(script),
+            Access::Unsandboxed(script) => self.check_unsandboxed(script),
+            Access::Plan(_) if self.mode() == Mode::Plan => ask(
+                "Poney asks to carry out this plan",
+                Some(Grant::AcceptEdits),
+            ),
+            Access::Plan(_) => deny("There is no need to ask, because plan mode is not on."),
         }
     }
 
@@ -241,6 +271,9 @@ impl Gate {
         if let Some(verdict @ Verdict::Deny { .. }) = restricted {
             return verdict;
         }
+        if self.mode() == Mode::Plan {
+            return deny(PLAN_MODE);
+        }
         // Changing these could widen the agent's own permissions, or run code later.
         let guarded = path.starts_with(&self.home)
             || path.components().any(|part| {
@@ -254,8 +287,8 @@ impl Gate {
             return verdict;
         }
         let inside = path.starts_with(&self.root);
-        if self.rules.allow.iter().any(matches) || (inside && self.has_grant(&Grant::ProjectEdits))
-        {
+        let accepted = self.mode() == Mode::AcceptEdits || self.has_grant(&Grant::ProjectEdits);
+        if self.rules.allow.iter().any(matches) || (inside && accepted) {
             return Verdict::Allow;
         }
         match inside {
@@ -264,11 +297,12 @@ impl Gate {
         }
     }
 
-    fn check_shell(&self, script: &str) -> Verdict {
-        let plain = command::split(script, self.shell);
-        let commands = plain
-            .clone()
-            .unwrap_or_else(|| command::rough_split(script));
+    /// The programs in a command, for finding the rules about them.
+    fn programs(&self, script: &str, plain: Option<&Vec<Vec<String>>>) -> Vec<Vec<String>> {
+        let mut commands = match plain {
+            Some(commands) => commands.clone(),
+            None => command::rough_split(script),
+        };
         // Rules also match a program that is given with its folder, such as /bin/rm.
         let short: Vec<Vec<String>> = commands
             .iter()
@@ -280,18 +314,62 @@ impl Gate {
                 words
             })
             .collect();
+        commands.extend(short);
+        commands
+    }
+
+    /// Outside the sandbox, only rules made for that allow anything.
+    fn check_unsandboxed(&self, script: &str) -> Verdict {
+        let plain = command::split(script, self.shell);
+        let programs = self.programs(script, plain.as_ref());
+        let named = |rule: &Rule, words: &Vec<String>| {
+            rule.matches_command(Scope::Shell, words)
+                || rule.matches_command(Scope::Unsandboxed, words)
+        };
+        let matches = |rule: &Rule| programs.iter().any(|words| named(rule, words));
+        if let Some(verdict) = self.restrict(matches) {
+            return verdict;
+        }
+        if self.mode() == Mode::Plan {
+            return deny(PLAN_MODE);
+        }
+        let grant = Grant::Unsandboxed(script.into());
+        let allows = |words: &Vec<String>| {
+            let mut rules = self.rules.allow.iter();
+            rules.any(|rule| rule.matches_command(Scope::Unsandboxed, words))
+        };
+        let everything = |rule: &Rule| rule.scope == Scope::Unsandboxed && rule.pattern.is_none();
+        if self.has_grant(&grant)
+            || self.rules.allow.iter().any(everything)
+            || plain.is_some_and(|commands| commands.iter().all(allows))
+        {
+            return Verdict::Allow;
+        }
+        ask(
+            "It would run outside the sandbox, with all your permissions",
+            Some(grant),
+        )
+    }
+
+    fn check_shell(&self, script: &str) -> Verdict {
+        let plain = command::split(script, self.shell);
+        let programs = self.programs(script, plain.as_ref());
         let matches = |rule: &Rule| {
-            let mut all = commands.iter().chain(&short);
-            all.any(|words| rule.matches_command(words))
+            let mut all = programs.iter();
+            all.any(|words| rule.matches_command(Scope::Shell, words))
         };
         if let Some(verdict) = self.restrict(matches) {
             return verdict;
         }
+        let planning = self.mode() == Mode::Plan;
         let grant = Grant::Command(script.into());
-        if self.has_grant(&grant) || self.allows_everything_in_shell() {
+        if !planning && (self.has_grant(&grant) || self.allows_everything_in_shell()) {
             return Verdict::Allow;
         }
         let Some(commands) = plain else {
+            if planning {
+                return deny(PLAN_MODE);
+            }
             return ask(
                 "The command uses shell syntax that rules cannot check",
                 Some(grant),
@@ -320,11 +398,12 @@ impl Gate {
                 .rules
                 .allow
                 .iter()
-                .any(|rule| rule.matches_command(words));
-            rule || (clear && self.only_reads(words))
+                .any(|rule| rule.matches_command(Scope::Shell, words));
+            (rule && !planning) || (clear && self.only_reads(words))
         };
         match commands.iter().find(|words| !allowed(words)) {
             None => Verdict::Allow,
+            Some(_) if planning => deny(PLAN_MODE),
             Some(words) => ask(format!("No rule allows `{}`", words[0]), Some(grant)),
         }
     }
@@ -355,6 +434,16 @@ impl Gate {
                 Ok(path) => self.check_read(&path) == Verdict::Allow,
                 Err(_) => false,
             })
+    }
+}
+
+const PLAN_MODE: &str = "Plan mode is on, so nothing may be changed yet, and only commands that \
+                         just read are allowed, such as git status. Finish the plan with other \
+                         tools and show it with present_plan.";
+
+fn deny(reason: impl Into<String>) -> Verdict {
+    Verdict::Deny {
+        reason: reason.into(),
     }
 }
 
@@ -394,6 +483,8 @@ mod tests {
             let access = match kind {
                 "read" => Access::Read(path()),
                 "write" => Access::Write(path()),
+                "outside" => Access::Unsandboxed(target.into()),
+                "plan" => Access::Plan(target.into()),
                 _ => Access::Shell(target.into()),
             };
             match self.gate.check(&access) {
@@ -510,6 +601,60 @@ mod tests {
         assert_eq!(f.check("write", "/elsewhere/a"), "ask");
         assert_eq!(f.check("shell", "make all"), "allow");
         assert_eq!(f.check("shell", "make all install"), "ask");
+    }
+
+    #[test]
+    fn plan_mode_changes_nothing() {
+        let f = fixture(
+            &["edit", "shell", "unsandboxed"],
+            &[],
+            &["read(private/**)"],
+        );
+        assert_eq!(f.check("plan", "x"), "deny");
+        f.gate.set_mode(Mode::Plan);
+        f.gate.grant(Grant::ProjectEdits);
+        f.gate.grant(Grant::Command("make".into()));
+        for (kind, target) in [
+            ("write", "a"),
+            ("shell", "make"),
+            ("shell", "echo x > y"),
+            ("outside", "git status"),
+            ("read", "private/a"),
+        ] {
+            assert_eq!(f.check(kind, target), "deny", "{target}");
+        }
+        assert_eq!(f.check("read", "a"), "allow");
+        assert_eq!(f.check("shell", "git status"), "allow");
+        assert_eq!(f.check("plan", "x"), "ask");
+    }
+
+    #[test]
+    fn accepting_edits_does_not_cover_commands_or_guarded_files() {
+        let f = fixture(&[], &["edit(asks)"], &["edit(locked)"]);
+        f.gate.set_mode(Mode::AcceptEdits);
+        assert_eq!(f.check("write", "a"), "allow");
+        assert_eq!(f.check("write", "asks"), "ask");
+        assert_eq!(f.check("write", "locked"), "deny");
+        assert_eq!(f.check("write", ".git/config"), "ask");
+        assert_eq!(f.check("write", "/elsewhere/a"), "ask");
+        assert_eq!(f.check("shell", "make"), "ask");
+    }
+
+    #[test]
+    fn leaving_the_sandbox_needs_its_own_rule() {
+        let f = fixture(
+            &["shell", "unsandboxed(cargo fetch *)"],
+            &[],
+            &["shell(git push --force*)"],
+        );
+        assert_eq!(f.check("shell", "npm install"), "allow");
+        assert_eq!(f.check("outside", "npm install"), "ask");
+        assert_eq!(f.check("outside", "git status"), "ask");
+        assert_eq!(f.check("outside", "cargo fetch"), "allow");
+        assert_eq!(f.check("outside", "cargo fetch && npm install"), "ask");
+        assert_eq!(f.check("outside", "git push --force"), "deny");
+        f.gate.grant(Grant::Command("npm install".into()));
+        assert_eq!(f.check("outside", "npm install"), "ask");
     }
 
     #[test]

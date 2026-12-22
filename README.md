@@ -3,8 +3,8 @@
 A coding agent for the terminal, written in Rust. It reads and changes the files of a project, runs
 commands, and asks before it does anything that is not harmless.
 
-This is the first milestone: one agent in the terminal, and a mode for scripts. Sub-agents, a
-desktop app and a phone client build on the same engine later.
+Poney is one agent in the terminal, and a mode for scripts. Sub-agents, a desktop app and a phone
+client build on the same engine later.
 
 ## Install
 
@@ -35,6 +35,7 @@ Run `poney` in a project folder and write what you want.
 | Enter | send, also while Poney works |
 | Ctrl+J, or `\` before Enter | new line |
 | Esc | stop the current work |
+| Shift+Tab | switch the mode |
 | Ctrl+C twice | leave |
 
 `/help` lists the commands, such as `/model`, `/effort`, `/image` and `/commit`.
@@ -50,6 +51,27 @@ poney -p "Fix the failing test" --allow "edit(src/**)" --allow "shell(cargo test
 
 The exit code only says whether Poney finished its turn. It is also 0 if the answer says that
 something could not be done, so check the result itself.
+
+## Modes
+
+| Mode | Changes to project files | Commands |
+|---|---|---|
+| `ask` | asks | asks, except for commands that only read |
+| `accept-edits` | allowed | asks, except for commands that only read |
+| `plan` | blocked until you approve a plan | only commands that only read |
+
+Switch with Shift+Tab or `/mode`, or start with `--mode plan`.
+
+## Undo
+
+Poney saves the project's files before each turn. `/undo` takes back the last turn: its changes to
+files, and its messages. `/undo files` leaves the conversation as it is, and `/redo` brings the
+files back. An undo returns the whole project to how it was before the turn, so it also takes back
+what you changed yourself since then.
+
+Files that `.gitignore` names, repositories inside the project, and everything outside it are not
+saved. The copies are in `~/.poney/checkpoints`, apart from your own Git history. You can delete that
+folder at any time, and `checkpoints = false` in the settings turns them off.
 
 ## Permissions
 
@@ -69,7 +91,7 @@ ask = ["shell(git push *)"]
 deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 ```
 
-- A rule names `read`, `edit` or `shell`, with an optional pattern. Deny wins over ask, and ask wins
+- A rule names `read`, `edit`, `shell` or `unsandboxed`, with an optional pattern. Deny wins over ask, and ask wins
   over allow.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
   wildcards or redirections always ask, unless `shell` is allowed as a whole.
@@ -77,8 +99,39 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 - A project can have its own `.poney/config.toml`, and a private `.poney/config.local.toml`. Until
   you run `poney trust` in the folder, only their `ask` and `deny` rules count.
 
-**These rules are not a sandbox.** A command that you allow can do whatever you can do, including
-reading files that a `read` rule denies.
+## Sandbox
+
+Rules decide whether a command runs. The sandbox limits what it can do then: it can change only
+the project and a temporary folder. Inside the project, `.poney` and the files that make Git run
+programs (`.git/hooks` and `.git/config`) stay read-only.
+
+| System | Method | Network |
+|---|---|---|
+| Windows | a restricted token, without administrator rights | **not limited yet** |
+| Linux, WSL2 | [bubblewrap](https://github.com/containers/bubblewrap), which you may have to install | off |
+| macOS | Seatbelt | off |
+
+`poney sandbox` shows whether it works on your computer, and `poney sandbox -- "command"` tries a
+command in it. If there is no sandbox, Poney says so when it starts.
+
+- **On Linux and macOS a command can still read what you can read**, including files that a `read`
+  rule denies.
+- **On Windows a command can use the network**, so it could send away what it can read. In your own
+  user folder that is only the project and the places where development tools are installed. It can
+  also create new files where Windows lets every user do that, such as in `C:\ProgramData`.
+- A command that needs more, such as `npm install` or `git push`, can ask to run outside the
+  sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
+- On Windows, Poney adds entries to the permissions of the project and of tool folders such as
+  `.cargo`. They belong to identities that only Poney's sandbox uses. The first command in a project
+  waits for this.
+
+```toml
+[sandbox]
+enabled = true
+network = false          # true lets commands use the network
+write = ["~/.cargo"]     # more folders that commands may change
+read = ["~/tools"]       # more folders that commands may read, for Windows
+```
 
 ## Local models
 
@@ -113,7 +166,7 @@ The default model, Claude Opus 5.6, needs an organization with 30-day data reten
 ## Development
 
 ```
-cargo test
+cargo test    # sandbox tests are skipped if there is no sandbox
 cargo clippy --all-targets
 ```
 
@@ -123,6 +176,7 @@ cargo clippy --all-targets
 | `poney-store` | saved sessions |
 | `poney-providers` | model APIs |
 | `poney-tools` | files, search and shell |
+| `poney-sandbox` | limits for commands, one method per system |
 | `poney-engine` | the agent loop, permissions and settings |
 | `poney-cli` | the `poney` program |
 

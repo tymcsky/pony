@@ -10,7 +10,8 @@ use std::{
 };
 
 use poney_protocol::{
-    Command, Decision, Effort, Event, EventEnvelope, ImageData, NoticeLevel, TurnStatus, Usage,
+    Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode, NoticeLevel,
+    TurnStatus, Usage,
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
@@ -23,7 +24,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Gate, instructions, prompt};
+use crate::{Checkpoints, Gate, instructions, prompt};
 use hub::Hub;
 use turn::Worker;
 
@@ -51,7 +52,9 @@ pub struct ThreadConfig {
     pub effort: Effort,
     pub tools: Vec<Arc<dyn Tool>>,
     pub context: ToolContext,
-    pub gate: Gate,
+    pub gate: Arc<Gate>,
+    /// `None` if the files are not saved before each turn.
+    pub checkpoints: Option<Checkpoints>,
     pub approvals: Approvals,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
@@ -86,10 +89,18 @@ struct Input {
     images: Vec<ImageData>,
 }
 
+/// Something to do between turns.
+enum Job {
+    Undo { conversation: bool },
+    Redo,
+}
+
 /// What the client side and the working task share.
 struct Shared {
     hub: Hub,
     inputs: Mutex<VecDeque<Input>>,
+    jobs: Mutex<VecDeque<Job>>,
+    gate: Arc<Gate>,
     wake: Notify,
     approvals: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
     /// Cancels the turn that is running.
@@ -157,17 +168,20 @@ impl Thread {
         resumed: bool,
     ) -> Self {
         let mut totals = Totals::default();
-        hub.for_each(|event| {
-            if let Event::UsageUpdated {
+        let mut history = History::default();
+        let mut told = Mode::default();
+        hub.for_each(|event| match event {
+            Event::UsageUpdated {
                 usage, cost_usd, ..
-            } = event
-            {
-                totals.add(*usage, *cost_usd);
-            }
+            } => totals.add(*usage, *cost_usd),
+            Event::ModeChanged { mode } => told = *mode,
+            event => history.follow(event),
         });
         let shared = Arc::new(Shared {
             hub,
             inputs: Mutex::default(),
+            jobs: Mutex::default(),
+            gate: config.gate.clone(),
             wake: Notify::new(),
             approvals: Mutex::default(),
             turn: Mutex::default(),
@@ -180,6 +194,10 @@ impl Thread {
             effort: meta.effort,
             resumed,
         });
+        let mode = shared.gate.mode();
+        if mode != told {
+            shared.hub.emit(Event::ModeChanged { mode });
+        }
         let closing = CancellationToken::new();
         let worker = Worker {
             tools: offered_tools(&config.tools, &meta.tools),
@@ -188,6 +206,9 @@ impl Thread {
             config,
             messages,
             opening,
+            history,
+            told: Mutex::new(Some(told)),
+            notes: Vec::new(),
             shared: shared.clone(),
         };
         let task = tokio::spawn(work(worker, closing.clone()));
@@ -255,7 +276,32 @@ impl Thread {
                 shared.hub.emit(Event::ThreadConfigured { model, effort });
             }
             Command::Rename { name } => shared.hub.emit(Event::ThreadRenamed { name }),
+            Command::SetMode { mode } => {
+                if shared.gate.mode() != mode {
+                    shared.gate.set_mode(mode);
+                    shared.hub.emit(Event::ModeChanged { mode });
+                }
+            }
+            Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
+            Command::Redo => self.between_turns(Job::Redo),
         }
+    }
+
+    fn between_turns(&self, job: Job) {
+        let shared = &self.shared;
+        let busy = shared.turn.lock().unwrap().is_some();
+        if busy || !shared.inputs.lock().unwrap().is_empty() {
+            let message = "Stop the current work first.";
+            shared.hub.notice(NoticeLevel::Error, message);
+            return;
+        }
+        shared.jobs.lock().unwrap().push_back(job);
+        shared.wake.notify_one();
+    }
+
+    /// What is allowed without asking.
+    pub fn mode(&self) -> Mode {
+        self.shared.gate.mode()
     }
 
     /// Stops the running turn and waits until everything is saved.
@@ -283,10 +329,42 @@ fn offered_tools(tools: &[Arc<dyn Tool>], specs: &[ToolSpec]) -> HashMap<String,
         .collect()
 }
 
+/// What can be undone and redone.
+#[derive(Default)]
+struct History {
+    checkpoints: Vec<Checkpoint>,
+    /// The files as they were before the last undo.
+    undone: Option<String>,
+}
+
+impl History {
+    fn follow(&mut self, event: &Event) {
+        match event {
+            Event::CheckpointSaved { checkpoint } => {
+                self.checkpoints.push(checkpoint.clone());
+                self.undone = None;
+            }
+            Event::FilesRestored { redo: true, .. } => self.undone = None,
+            Event::FilesRestored { before, .. } => {
+                self.checkpoints.pop();
+                self.undone = (!before.is_empty()).then(|| before.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn work(mut worker: Worker, closing: CancellationToken) {
     let shared = worker.shared.clone();
     loop {
         while shared.inputs.lock().unwrap().is_empty() {
+            let job = shared.jobs.lock().unwrap().pop_front();
+            if let Some(job) = job {
+                if let Err(message) = worker.job(job).await {
+                    shared.hub.notice(NoticeLevel::Error, message);
+                }
+                continue;
+            }
             tokio::select! {
                 () = closing.cancelled() => return,
                 () = shared.wake.notified() => {}
@@ -301,6 +379,7 @@ async fn work(mut worker: Worker, closing: CancellationToken) {
         shared.hub.emit(Event::TurnStarted {
             turn_id: turn_id.clone(),
         });
+        worker.checkpoint().await;
         let before = worker.start_turn();
         let status = match worker.run(&cancel).await {
             Ok(status) => status,

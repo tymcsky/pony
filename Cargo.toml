@@ -18,6 +18,7 @@ all = { level = "warn", priority = -1 }
 poney-protocol = { path = "crates/poney-protocol" }
 poney-store = { path = "crates/poney-store" }
 poney-providers = { path = "crates/poney-providers" }
+poney-sandbox = { path = "crates/poney-sandbox" }
 poney-tools = { path = "crates/poney-tools" }
 poney-engine = { path = "crates/poney-engine" }
 
@@ -53,8 +54,12 @@ unicode-width = "0.2"
 uuid = { version = "1", features = ["v7"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
 ] }
 

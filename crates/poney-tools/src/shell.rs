@@ -1,10 +1,12 @@
 use std::{
-    path::PathBuf,
+    ffi::OsString,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use poney_protocol::model::ToolSpec;
+use poney_sandbox::Sandbox;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -58,32 +60,68 @@ impl Shell {
         name.to_string_lossy().into_owned()
     }
 
-    fn command(&self, script: &str) -> Command {
-        let mut command = Command::new(&self.program);
-        match self.kind {
-            ShellKind::Posix => {
-                command.arg("-c").arg(script);
-                // Bash would run the file that this names before the command.
-                command.env_remove("BASH_ENV").env_remove("ENV");
+    /// A command that runs the script in `root`.
+    pub fn command(&self, script: &str, root: &Path, sandbox: Option<&Sandbox>) -> Command {
+        let args = self.args(script);
+        let mut command = match sandbox {
+            Some(sandbox) => Command::from(sandbox.command(&self.program, &args)),
+            None => {
+                let mut command = Command::new(&self.program);
+                command.args(args).current_dir(root);
+                command
             }
+        };
+        // Bash would run the file that this names before the command.
+        command.env_remove("BASH_ENV").env_remove("ENV");
+        // Colours would only cost the model tokens.
+        command.env("NO_COLOR", "1");
+        command
+    }
+
+    fn args(&self, script: &str) -> Vec<OsString> {
+        match self.kind {
+            ShellKind::Posix => vec!["-c".into(), script.into()],
             ShellKind::PowerShell => {
-                command.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
-                command.args(["-OutputFormat", "Text", "-Command"]);
+                let options = ["-NoLogo", "-NoProfile", "-NonInteractive"];
+                let mut args = options.map(OsString::from).to_vec();
+                args.extend(["-OutputFormat", "Text", "-Command"].map(OsString::from));
                 // Write UTF-8, and report whether the last command failed, as Bash does.
-                command.arg(format!(
-                    "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
+                args.push(
+                    format!(
+                        "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
                      $ProgressPreference = 'SilentlyContinue'\n\
                      {script}\n\
                      if ($?) {{ exit 0 }}\n\
                      if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
                      exit 1"
-                ));
+                    )
+                    .into(),
+                );
+                args
             }
         }
-        // Colours would only cost the model tokens.
-        command.env("NO_COLOR", "1");
-        command
     }
+}
+
+/// Whether the output looks as if the sandbox was in the way.
+fn looks_blocked(output: &str) -> bool {
+    let output = output.to_lowercase();
+    [
+        "permission denied",
+        "operation not permitted",
+        "read-only file system",
+        "access is denied",
+        "access to the path",
+        "unauthorizedaccess",
+        "could not resolve",
+        "couldn't resolve",
+        "name resolution",
+        "network is unreachable",
+        "eai_again",
+        "enotfound",
+    ]
+    .iter()
+    .any(|sign| output.contains(sign))
 }
 
 /// Removes the terminal's colour codes, which some programs write even when asked not to.
@@ -113,10 +151,11 @@ fn find(program: &str) -> Option<PathBuf> {
 
 pub struct RunCommand {
     description: String,
+    sandboxed: bool,
 }
 
 impl RunCommand {
-    pub fn new(shell: &Shell) -> Self {
+    pub fn new(shell: &Shell, sandbox: Option<&Sandbox>) -> Self {
         let syntax = match shell.kind {
             ShellKind::Posix => "",
             // The version that comes with Windows is older.
@@ -125,12 +164,30 @@ impl RunCommand {
             }
             ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
+        let limits = sandbox.map_or(String::new(), |sandbox| {
+            let network = match sandbox.blocks_network() {
+                true => " It has no network.",
+                false => "",
+            };
+            let reading = match sandbox.limits_reading() {
+                true => {
+                    " In the user's home folder it can read only the project and installed tools."
+                }
+                false => "",
+            };
+            format!(
+                " It runs in a sandbox: it can write only to the project folder and the temporary \
+                 folder.{network}{reading} If a command needs more, such as installing packages, \
+                 set outside_sandbox, and the person is asked."
+            )
+        });
         RunCommand {
+            sandboxed: sandbox.is_some(),
             description: format!(
                 "Runs a command with {} in the project folder and returns its output.{syntax} Each \
                  call starts a new shell, so a changed folder or variable does not carry over. \
                  There is no input, so commands must not ask questions or open an editor. \
-                 Processes that are still running when the command ends are stopped.",
+                 Processes that are still running when the command ends are stopped.{limits}",
                 shell.name()
             ),
         }
@@ -142,16 +199,19 @@ struct Input {
     command: String,
     #[serde(default)]
     timeout_seconds: Option<u64>,
+    #[serde(default)]
+    outside_sandbox: bool,
 }
 
 struct Run {
     command: String,
+    outside: bool,
     timeout: Duration,
 }
 
 impl Tool for RunCommand {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
+        let mut spec = ToolSpec {
             name: "shell".into(),
             description: self.description.clone(),
             input_schema: json!({
@@ -166,10 +226,17 @@ impl Tool for RunCommand {
                 "required": ["command"],
                 "additionalProperties": false,
             }),
+        };
+        if self.sandboxed {
+            spec.input_schema["properties"]["outside_sandbox"] = json!({
+                "type": "boolean",
+                "description": "Run without the sandbox. Only for commands that cannot work in it.",
+            });
         }
+        spec
     }
 
-    fn prepare(&self, input: Value, _: &ToolContext) -> Result<Prepared, String> {
+    fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: Input = parse(input)?;
         if input.command.trim().is_empty() || input.command.contains('\0') {
             return Err("The command is empty or contains a null character.".into());
@@ -180,12 +247,21 @@ impl Tool for RunCommand {
             title.push_str(" …");
         }
         let seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT);
+        // Without a sandbox there is no difference.
+        let outside = input.outside_sandbox && context.sandbox.is_some();
+        if outside {
+            title.push_str(" (outside the sandbox)");
+        }
         Ok(Prepared {
-            access: Access::Shell(input.command.clone()),
+            access: match outside {
+                true => Access::Unsandboxed(input.command.clone()),
+                false => Access::Shell(input.command.clone()),
+            },
             title,
             diff: None,
             action: Box::new(Run {
                 command: input.command,
+                outside,
                 timeout: Duration::from_secs(seconds.clamp(1, MAX_TIMEOUT)),
             }),
         })
@@ -195,8 +271,25 @@ impl Tool for RunCommand {
 #[async_trait]
 impl Action for Run {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
-        let mut command = context.shell.command(&self.command);
-        command.current_dir(&context.root);
+        let sandbox = context.sandbox.clone().filter(|_| !self.outside);
+        let _guard = match &sandbox {
+            None => None,
+            Some(sandbox) => {
+                let sandbox = sandbox.clone();
+                // This can take a while, and must not be cut off by the time limit.
+                let ready = tokio::task::spawn_blocking(move || sandbox.prepare()).await;
+                match ready.unwrap_or_else(|error| Err(std::io::Error::other(error))) {
+                    Ok(guard) => Some(guard),
+                    Err(error) => {
+                        return ToolOutput::error(format!(
+                            "The command did not run, because the sandbox cannot be set up: {error}"
+                        ));
+                    }
+                }
+            }
+        };
+        let shell = &context.shell;
+        let mut command = shell.command(&self.command, &context.root, sandbox.as_deref());
         for name in &context.hidden_env {
             command.env_remove(name);
         }
@@ -204,10 +297,7 @@ impl Action for Run {
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", "true");
-        command
-            .env("PAGER", "cat")
-            .env("GIT_PAGER", "cat")
-            .env("NO_COLOR", "1");
+        command.env("PAGER", "cat").env("GIT_PAGER", "cat");
 
         let started = Instant::now();
         let mut kept = Vec::new();
@@ -254,7 +344,14 @@ impl Action for Run {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        ToolOutput::error(text + &note)
+        let hint = match sandbox.is_some() && looks_blocked(&text) {
+            true => {
+                "\n[The sandbox may have caused this. If the command needs more than the sandbox \
+                 allows, run it again with outside_sandbox.]"
+            }
+            false => "",
+        };
+        ToolOutput::error(text + &note + hint)
     }
 }
 
@@ -266,7 +363,7 @@ mod tests {
 
     async fn run(command: &str) -> ToolOutput {
         let project = Project::new(&[("here.txt", "")]);
-        let tool = RunCommand::new(&project.context.shell);
+        let tool = RunCommand::new(&project.context.shell, None);
         project
             .call(&tool, json!({"command": command, "timeout_seconds": 20}))
             .await
@@ -302,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_stops_the_command() {
         let project = Project::new(&[]);
-        let tool = RunCommand::new(&project.context.shell);
+        let tool = RunCommand::new(&project.context.shell, None);
         let prepared = tool
             .prepare(json!({"command": "sleep 30"}), &project.context)
             .unwrap();
