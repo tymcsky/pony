@@ -54,6 +54,60 @@ pub enum Command {
     Rename {
         name: String,
     },
+    /// Changes what is allowed without asking, from the next tool call on.
+    SetMode {
+        mode: Mode,
+    },
+    /// Brings the project's files back to where they were before the last turn. It only works
+    /// between turns.
+    Undo {
+        /// Also forget the turn, so that the model does not know about it any more.
+        conversation: bool,
+    },
+    /// Brings back the files that the last undo changed.
+    Redo,
+}
+
+/// What the agent may do without asking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Ask about each change and each command.
+    #[default]
+    Ask,
+    /// Allow edits inside the project.
+    AcceptEdits,
+    /// Only look, and make a plan.
+    Plan,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Ask, Mode::AcceptEdits, Mode::Plan];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Ask => "ask",
+            Mode::AcceptEdits => "accept-edits",
+            Mode::Plan => "plan",
+        }
+    }
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for Mode {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        Mode::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == text)
+            .ok_or_else(|| format!("unknown mode `{text}`: use ask, accept-edits or plan"))
+    }
 }
 
 /// The answer to an approval request.
@@ -93,6 +147,23 @@ pub enum Event {
     ThreadConfigured {
         model: String,
         effort: Effort,
+    },
+    ModeChanged {
+        mode: Mode,
+    },
+    /// The project's files were saved before a turn.
+    CheckpointSaved {
+        checkpoint: Checkpoint,
+    },
+    /// Files were brought back, by an undo or a redo.
+    FilesRestored {
+        /// The files that changed, as paths in the project.
+        files: Vec<String>,
+        /// The files as they were just before.
+        before: String,
+        /// Whether the last turn was also taken out of the conversation.
+        conversation: bool,
+        redo: bool,
     },
     TurnStarted {
         turn_id: String,
@@ -138,6 +209,15 @@ pub enum Event {
         usage: Usage,
         cost_usd: Option<f64>,
     },
+}
+
+/// The state of the project before a turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Checkpoint {
+    /// Names the saved files. `None` if they could not be saved.
+    pub files: Option<String>,
+    /// How many messages the conversation had.
+    pub messages: usize,
 }
 
 impl Event {

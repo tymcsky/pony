@@ -1779,6 +1779,7 @@ dependencies = [
  "poney-engine",
  "poney-protocol",
  "poney-providers",
+ "poney-sandbox",
  "poney-store",
  "poney-tools",
  "pulldown-cmark",
@@ -1834,6 +1835,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "poney-sandbox"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "poney-store"
 version = "0.1.0"
 dependencies = [
@@ -1856,6 +1865,7 @@ dependencies = [
  "ignore",
  "nix",
  "poney-protocol",
+ "poney-sandbox",
  "serde",
  "serde_json",
  "similar",

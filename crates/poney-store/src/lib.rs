@@ -54,8 +54,16 @@ pub struct SessionMeta {
 #[serde(tag = "record", rename_all = "snake_case")]
 enum Record {
     Meta(SessionMeta),
-    Message { message: Message },
-    Event { envelope: EventEnvelope },
+    Message {
+        message: Message,
+    },
+    Event {
+        envelope: EventEnvelope,
+    },
+    /// The conversation goes on after its first `messages` messages.
+    Rewind {
+        messages: usize,
+    },
 }
 
 /// A session read back from disk.
@@ -244,6 +252,7 @@ fn read(path: &Path) -> Result<(Session, u64), StoreError> {
             (Record::Meta(_), Some(_)) => return Err(damaged(number, "second header".into())),
             (_, None) => return Err(damaged(number, "missing header".into())),
             (Record::Message { message }, Some(session)) => session.messages.push(message),
+            (Record::Rewind { messages }, Some(session)) => session.messages.truncate(messages),
             (Record::Event { envelope }, Some(session)) => {
                 match &envelope.event {
                     Event::ThreadRenamed { name } => session.name = Some(name.clone()),
@@ -297,6 +306,11 @@ impl SessionWriter {
         self.append(&Record::Event {
             envelope: envelope.clone(),
         })
+    }
+
+    /// Forgets all messages after the first `messages`. They stay in the file.
+    pub fn rewind(&mut self, messages: usize) -> Result<(), StoreError> {
+        self.append(&Record::Rewind { messages })
     }
 
     fn append(&mut self, record: &Record) -> Result<(), StoreError> {

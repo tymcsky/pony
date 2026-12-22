@@ -6,6 +6,7 @@
 
 mod edit;
 pub mod paths;
+mod plan;
 mod process;
 mod read;
 mod search;
@@ -24,6 +25,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
+pub use poney_sandbox::Sandbox;
 pub use read::load_image;
 pub use shell::{Shell, ShellKind};
 
@@ -34,6 +36,8 @@ pub struct ToolContext {
     pub shell: Shell,
     /// Environment variables that commands must not see, such as API keys.
     pub hidden_env: Vec<String>,
+    /// `None` if commands run without limits.
+    pub sandbox: Option<Arc<Sandbox>>,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
 }
@@ -44,8 +48,14 @@ impl ToolContext {
             root,
             shell,
             hidden_env,
+            sandbox: None,
             seen: Mutex::default(),
         }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
+        self.sandbox = sandbox;
+        self
     }
 
     fn mark_seen(&self, path: &Path, bytes: Vec<u8>) {
@@ -68,8 +78,12 @@ pub enum Access {
     Read(PathBuf),
     /// Creates or changes a file.
     Write(PathBuf),
-    /// Runs a command, which can do anything the user can.
+    /// Runs a command. In the sandbox, or without one, as the context says.
     Shell(String),
+    /// Runs a command outside the sandbox, where it can do anything the user can.
+    Unsandboxed(String),
+    /// Asks the user to agree to a plan, which ends plan mode.
+    Plan(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -136,14 +150,15 @@ pub trait Tool: Send + Sync {
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String>;
 }
 
-pub fn builtin(shell: &Shell) -> Vec<Arc<dyn Tool>> {
+pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(read::ReadFile),
         Arc::new(search::Glob),
         Arc::new(search::Grep),
         Arc::new(edit::EditFile),
         Arc::new(edit::WriteFile),
-        Arc::new(shell::RunCommand::new(shell)),
+        Arc::new(shell::RunCommand::new(shell, sandbox)),
+        Arc::new(plan::PresentPlan),
     ]
 }
 

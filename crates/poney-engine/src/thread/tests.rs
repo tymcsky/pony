@@ -117,12 +117,16 @@ impl Fixture {
             store: Store::new(home.join("sessions")),
             model: "claude-opus-5-6".into(),
             effort: Effort::Medium,
-            tools: builtin(&shell),
-            gate: Gate::new(
+            tools: builtin(&shell, None),
+            gate: Arc::new(Gate::new(
                 self.root.clone(),
                 home.clone(),
                 shell.kind,
                 Rules::default(),
+            )),
+            checkpoints: Checkpoints::new(
+                &paths::canonical(self.dir.path()).unwrap().join("home"),
+                &self.root,
             ),
             home,
             context: ToolContext::new(self.root.clone(), shell, vec![]),
@@ -391,7 +395,10 @@ async fn a_reply_that_breaks_off_is_requested_again() {
         Step::Say("Whole."),
         Step::Fail(false),
     ]);
-    let mut client = f.start();
+    // Git takes real time, which this test does not have.
+    let mut config = f.config();
+    config.checkpoints = None;
+    let mut client = Client::new(Thread::start(config).unwrap());
     client.say("go");
     assert_eq!(client.turn().await.0, TurnStatus::Completed);
     let requests = f.requests();
@@ -490,4 +497,94 @@ async fn a_client_can_catch_up() {
     let (missed, _) = client.thread.subscribe(all[1].seq);
     assert_eq!(missed.len(), all.len() - 2);
     assert!(Path::new(&f.dir.path().join("home/sessions")).is_dir());
+}
+
+fn restored(events: Vec<Event>) -> (Vec<String>, bool) {
+    match events.into_iter().next_back() {
+        Some(Event::FilesRestored {
+            files,
+            conversation,
+            ..
+        }) => (files, conversation),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_turn_can_be_undone_and_redone() {
+    let f = Fixture::new(vec![
+        Step::Say("Hello."),
+        Step::Call(vec![write("c.txt")]),
+        Step::Say("Written."),
+        Step::Say("Again."),
+        Step::Say("Sure."),
+    ]);
+    let config = f.config();
+    config.gate.set_mode(Mode::AcceptEdits);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("first");
+    client.turn().await;
+    client.say("second");
+    client.turn().await;
+    assert!(f.root.join("c.txt").exists());
+
+    let done = |e: &Event| matches!(e, Event::FilesRestored { .. });
+    client.thread.send(Command::Undo { conversation: true });
+    let undone = restored(client.until(done).await);
+    assert_eq!(undone, (vec!["c.txt".to_owned()], true));
+    assert!(!f.root.join("c.txt").exists());
+    client.thread.send(Command::Redo);
+    client.until(done).await;
+    assert!(f.root.join("c.txt").exists());
+
+    // The model no longer knows the turn, also after a restart.
+    let id = client.thread.id().to_owned();
+    client.thread.close().await;
+    let mut client = Client::new(Thread::resume(f.config(), &id).unwrap());
+    client.say("third");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert_eq!(last.len(), 3);
+    assert!(!format!("{last:?}").contains("second"));
+
+    // Taking everything back brings the opening back too.
+    client.thread.send(Command::Undo { conversation: true });
+    client.until(done).await;
+    client.thread.send(Command::Undo { conversation: true });
+    client.until(done).await;
+    client.say("fresh");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert_eq!(last.len(), 1);
+    assert!(
+        last[0].text().starts_with("<environment>") || last[0].text().contains("<environment>")
+    );
+}
+
+#[tokio::test]
+async fn an_approved_plan_ends_plan_mode() {
+    let plan = || ("present_plan", json!({"plan": "Write c.txt"}));
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("c.txt")]),
+        Step::Call(vec![plan()]),
+        Step::Call(vec![write("c.txt")]),
+        Step::Say("Done."),
+    ]);
+    let mut client = f.start();
+    client.thread.send(Command::SetMode { mode: Mode::Plan });
+    client.say("write");
+    let approval = client.approval().await;
+    assert_eq!(approval.detail, "Write c.txt");
+    assert!(!f.root.join("c.txt").exists());
+    client.decide(&approval.id, Decision::AllowForSession);
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    use ToolStatus::Succeeded;
+    assert_eq!(statuses(&events), [Succeeded, Succeeded]);
+    assert_eq!(client.thread.mode(), Mode::AcceptEdits);
+    assert!(f.root.join("c.txt").exists());
+    let requests = f.requests();
+    assert!(requests[0][0].text().contains("\"plan\""));
+    // The approval itself told the model, so there is no second note.
+    assert!(!requests[2].last().unwrap().text().contains("<note>"));
 }
