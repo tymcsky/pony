@@ -328,6 +328,10 @@ export interface AgentInfo {
    * Whether a model without a known price was used, so that the cost is too low.
    */
   cost_incomplete: boolean;
+  /**
+   * The folder with its own copy of the project. `None` if it works in the project itself.
+   */
+  copy?: string | null;
 }
 /**
  * Everything it has used so far.
