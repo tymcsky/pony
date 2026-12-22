@@ -4,16 +4,16 @@ import {
   FolderTree,
   Globe,
   Keyboard,
+  ListChecks,
   Maximize2,
   Minimize2,
   PanelLeft,
   PanelRight,
-  Pencil,
   SquareTerminal,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { emptyView } from "../session";
+import { useEffect, useRef } from "react";
+import { emptyView, running } from "../session";
 import {
   attempt,
   call,
@@ -31,10 +31,12 @@ import {
   useFolder,
   useStore,
 } from "../store";
+import { agentsOf, RunningBar } from "./Activity";
 import { AgentChat } from "./Agent";
 import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat, Shoe } from "./Chat";
 import { Composer } from "./Composer";
+import { ContextMenu } from "./ContextMenu";
 import { LineCounts } from "./Diff";
 import { SidePanel } from "./Panes";
 import { Divider, folderName, IconButton, Menu } from "./parts";
@@ -53,8 +55,11 @@ const KEYS: [string, string][] = [
   ["Ctrl+Shift+Tab", "Previous session"],
   ["Esc", "Stop the current work"],
   ["Shift+Tab", "Next permission mode"],
+  ["↑", "Your earlier messages, in an empty prompt box"],
+  ["1 to 9", "Pick from an open menu"],
   ["Ctrl+Enter", "Allow once, or send the review comments"],
   ["Ctrl+B", "Sessions"],
+  ["Ctrl+Shift+A", "Tasks and agents"],
   ["Ctrl+Shift+D", "Changes"],
   ["Ctrl+`", "Terminal"],
   ["Ctrl+Shift+B", "Browser"],
@@ -67,6 +72,7 @@ const KEYS: [string, string][] = [
 ];
 
 const PANES: [Pane, string, string, typeof Globe][] = [
+  ["tasks", "Tasks and agents", "Ctrl+Shift+A", ListChecks],
   ["changes", "Changes", "Ctrl+Shift+D", FileDiff],
   ["terminal", "Terminal", "Ctrl+`", SquareTerminal],
   ["browser", "Browser", "Ctrl+Shift+B", Globe],
@@ -112,7 +118,7 @@ function useKeys(showKeys: () => void) {
       if (!ctrl || event.altKey) return;
       if (code === "Tab") return done(() => step(shift ? -1 : 1));
       if (shift) {
-        const panes: Record<string, Pane> = { KeyD: "changes", KeyB: "browser", KeyF: "files" };
+        const panes: Record<string, Pane> = { KeyA: "tasks", KeyD: "changes", KeyB: "browser", KeyF: "files" };
         const menus: Record<string, string> = { KeyM: "mode-menu", KeyI: "model-menu" };
         if (panes[code]) done(() => togglePane(panes[code]!));
         else if (menus[code]) done(() => document.getElementById(menus[code]!)?.click());
@@ -211,6 +217,7 @@ export function App() {
                       more={view.approvals.length - 1}
                     />
                   )}
+                  <RunningBar session={session} view={view} />
                   <Composer view={view} />
                 </div>
               </>
@@ -239,6 +246,7 @@ export function App() {
           )}
         </div>
       </div>
+      <ContextMenu />
       <KeyList dialog={keys} />
       <Toasts />
     </div>
@@ -246,12 +254,13 @@ export function App() {
 }
 
 function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) {
-  const { active, agent, pane, paneWide, rail, detail, views } = useStore();
+  const { active, agent, pane, paneWide, rail, detail, views, naming } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const changes = useStore((state) => (session ? state.changes[session.cwd] : undefined));
-  const inView = active ? views[active]?.agents : undefined;
-  const agents = (inView?.length ? inView : session?.agents) ?? [];
-  const [naming, setNaming] = useState(false);
+  const agents = agentsOf(session, active ? views[active] : undefined);
+  const now = running(agents, session?.background ?? []);
+  const atWork = now.agents.length + now.commands.length;
+  const setNaming = (naming: boolean) => useStore.setState({ naming });
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
   const rename = (name: string) => {
@@ -291,7 +300,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
         button={<Ellipsis size={17} />}
         items={[
           ...(session
-            ? [{ label: "Rename", icon: <Pencil size={15} />, onPick: () => setNaming(true) }, ...sessionMenu(session), "line" as const]
+            ? [...sessionMenu(session), "line" as const]
             : []),
           ...(agents.length > 0
             ? [
@@ -320,6 +329,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
       {PANES.map(([id, label, keys, Icon]) => (
         <IconButton key={id} label={label} keys={keys} active={pane === id} onClick={() => togglePane(id)}>
           <Icon size={17} />
+          {id === "tasks" && atWork > 0 && <span className="count">{atWork}</span>}
           {id === "changes" && added + removed > 0 && pane !== id && <LineCounts added={added} removed={removed} />}
         </IconButton>
       ))}

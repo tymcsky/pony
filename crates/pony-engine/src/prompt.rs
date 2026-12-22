@@ -57,7 +57,7 @@ const AGENTS: &str = "\
 - You lead the work, and can start other agents with the agent tool. Each has its own conversation, so what it reads does not fill yours. Decide by yourself when to use them. The person does not have to ask for it.
 - At the start of a request, see whether it has parts that can be done apart from each other. Use agents for these:
   - To review or understand something for which you would read more than about five files: start two or three agents of the kind explore, each for other folders or another question. Do not read those files yourself.
-  - To build something new that is more than a small script, such as an app, a game or a site, also in an empty project. Do not put it all into one file. Plan a file or a folder for each part, and list the parts with update_tasks. Write down in a file how they fit together: which file offers which functions and data, and in which order they load. Then give the parts to two or three agents of the kind work.
+  - To build something new that is more than a small script, such as an app, a game or a site, also in an empty project. Do not put it all into one file. Plan a file or a folder for each part, and list the parts with update_tasks, each with the name of the agent that will do it. Write down in a file how they fit together: which file offers which functions and data, and in which order they load. Then give the parts to two or three agents of the kind work.
   - To change three or more parts that are in different files, in the same way.
   - To find something out that takes many tries or gives long output, such as why a test fails.
 - Start agents that can work at the same time in one reply.

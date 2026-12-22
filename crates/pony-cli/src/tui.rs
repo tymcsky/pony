@@ -20,7 +20,7 @@ use futures_util::StreamExt;
 use pony_engine::{Approvals, Skill, Thread, settings};
 use pony_protocol::{
     AgentInfo, AgentState, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData,
-    Item, ItemKind, Mode, NoticeLevel, TurnStatus, Usage,
+    Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
 };
 use pony_providers::{MODELS, model_info};
 use pony_tools::{JobSummary, load_image};
@@ -42,7 +42,8 @@ const HELP: &str = "\
 /undo files      take back only the changes to files
 /redo            bring back the files that the last undo changed
 /compact         replace the conversation with a summary, to make room
-/tasks           commands that run in the background. /tasks stop <number> ends one
+/tasks           what goes on: the steps, the agents that work and the commands in the
+                 background. /tasks stop <name or number> ends an agent or a command
 /agents          the agents that Pony started. /agents stop <name> ends one's work, and
                  /agents tell <name> <message> tells it something
 /skills          the skills that Pony found. /<name> uses one
@@ -122,6 +123,8 @@ struct App {
     answer: String,
     reasoning: String,
     running: Vec<Running>,
+    /// The list of steps that the model wrote last.
+    tasks: String,
     /// The agents that work now, and what each of them does.
     agents: Vec<(AgentInfo, String, Instant)>,
     approvals: VecDeque<Approval>,
@@ -161,6 +164,7 @@ impl App {
             images,
             working_since: None,
             activity: String::new(),
+            tasks: String::new(),
             context: 0,
             last_key: Instant::now(),
             quit_asked: None,
@@ -439,6 +443,9 @@ impl App {
                 ..
             } => {
                 self.running.retain(|call| call.id != item.id);
+                if tool == "update_tasks" && status == ToolStatus::Succeeded {
+                    self.tasks.clone_from(&output);
+                }
                 let call = view::ToolCall {
                     tool: &tool,
                     title: &title,
@@ -893,17 +900,36 @@ impl App {
                     let state = job.end.as_deref().unwrap_or("running");
                     format!("{:>3}  {}  ({state})", job.id, job.title)
                 };
-                let lines: Vec<_> = thread.background().list().iter().map(line).collect();
-                match lines.is_empty() {
-                    true => self.info("Nothing runs in the background."),
-                    false => self.info(&lines.join("\n")),
-                }
+                let agents = thread.agents();
+                let working = agents.iter().filter(|agent| {
+                    matches!(agent.state, AgentState::Working | AgentState::Waiting)
+                });
+                let parts = [
+                    ("Steps", self.tasks.lines().map(Into::into).collect()),
+                    ("Agents at work", working.map(view::agent_summary).collect()),
+                    (
+                        "In the background",
+                        thread.background().list().iter().map(line).collect(),
+                    ),
+                ];
+                let describe = |(title, lines): &(&str, Vec<String>)| match lines.is_empty() {
+                    true => format!("{title}: none"),
+                    false => format!("{title}:\n{}", lines.join("\n")),
+                };
+                self.info(&parts.each_ref().map(describe).join("\n\n"));
             }
             ("tasks", action) => {
-                let number = action.strip_prefix("stop").map(str::trim);
-                let stopped = match number.and_then(|number| number.parse().ok()) {
-                    Some(id) => thread.background().stop(id),
-                    None => Err("Use /tasks or /tasks stop <number>.".into()),
+                let wanted = action.strip_prefix("stop").map(str::trim);
+                let agents = thread.agents();
+                let agent = agents.iter().find(|agent| Some(&*agent.name) == wanted);
+                let stopped = match (agent, wanted.and_then(|wanted| wanted.parse().ok())) {
+                    (Some(agent), _) => {
+                        let name = agent.name.clone();
+                        thread.send(Command::StopAgent { name });
+                        return Next::Go;
+                    }
+                    (None, Some(id)) => thread.background().stop(id),
+                    _ => Err("Use /tasks or /tasks stop <name or number>.".into()),
                 };
                 match stopped {
                     Ok(()) => self.info("Stopped."),

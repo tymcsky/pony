@@ -2,6 +2,7 @@ import {
   Archive,
   ArchiveRestore,
   Bell,
+  CircleStop,
   BellOff,
   Copy,
   Ellipsis,
@@ -9,6 +10,7 @@ import {
   ListFilter,
   Monitor,
   Moon,
+  Pencil,
   Plus,
   Search,
   Settings,
@@ -26,9 +28,11 @@ import {
   openAgent,
   openSession,
   sessionTitle,
+  stopAgent,
   type Theme,
   useStore,
 } from "../store";
+import { showMenu } from "./ContextMenu";
 import { age, folderName, IconButton, Menu } from "./parts";
 
 const STATES = { needs_you: "Needs you", working: "Working", idle: "Idle" } as const;
@@ -186,16 +190,16 @@ function Row({ session }: { session: SessionInfo }) {
   const agent = useStore((state) => (state.active === id ? state.agent : null));
   const live = useStore((state) => state.views[id]?.agents);
   const agents = live?.length ? live : session.agents;
-  const active = isOpen && !agents.some((one) => one.id === agent);
-  // Those of other sessions are only shown while they work.
-  const shown = agents.filter(({ state }) => isOpen || isActive(state));
+  // The others are still in the list of tasks, and in the chat where they were started.
+  const shown = agents.filter(({ state }) => isActive(state));
+  const active = isOpen && !shown.some((one) => one.id === agent);
   const unread = useStore((state) => !!state.unread[id]);
   const name = useStore((state) => state.views[id]?.name);
   const title = name ?? sessionTitle(session);
   const state = session.state === "idle" && unread ? "unread" : session.state;
   const label = { needs_you: "Needs you", working: "Working", unread: "Done", idle: "" }[state];
   const row = (
-    <div className={`session ${active ? "active" : ""}`}>
+    <div className={`session ${active ? "active" : ""}`} onContextMenu={(event) => showMenu(event, sessionMenu(session))}>
       <button type="button" className="session-open" aria-current={active} onClick={() => openSession(id)}>
         <span className={`dot ${state}`} role="img" aria-label={label || "Idle"} title={label} />
         <span className="session-title">{title}</span>
@@ -231,6 +235,9 @@ function Row({ session }: { session: SessionInfo }) {
               <span className="session-title">{one.name}</span>
               <span className="agent-state">{one.state}</span>
             </button>
+            <IconButton label={`Stop ${one.name}`} onClick={() => stopAgent(id, one.name)}>
+              <CircleStop size={15} />
+            </IconButton>
           </li>
         ))}
       </ul>
@@ -241,6 +248,15 @@ function Row({ session }: { session: SessionInfo }) {
 export function sessionMenu(session: SessionInfo) {
   const id = session.session_id;
   return [
+    {
+      label: "Rename",
+      icon: <Pencil size={15} />,
+      onPick: () => {
+        const { active, agent } = useStore.getState();
+        if (active !== id || agent) openSession(id);
+        useStore.setState({ naming: true });
+      },
+    },
     { label: "Continue in a copy", icon: <Copy size={15} />, onPick: () => void branch(id) },
     {
       label: "Show the folder",

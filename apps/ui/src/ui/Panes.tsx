@@ -29,6 +29,7 @@ import {
   useFolder,
   useStore,
 } from "../store";
+import { TasksPane } from "./Activity";
 import { Diff, LineCounts } from "./Diff";
 import { highlightLines, languageOf } from "./highlight";
 import { openUrl } from "./Markdown";
@@ -39,6 +40,16 @@ const close = () => useStore.setState({ pane: null });
 
 export function SidePanel({ pane }: { pane: Pane }) {
   const cwd = useFolder();
+  if (pane === "tasks")
+    return (
+      <>
+        <PaneHeader onClose={close}>
+          <strong>Tasks</strong>
+          <span className="space" />
+        </PaneHeader>
+        <TasksPane />
+      </>
+    );
   if (!cwd)
     return (
       <>
@@ -132,6 +143,7 @@ function ChangesPane({ cwd }: { cwd: string }) {
                 <button
                   type="button"
                   className="change-head"
+                  data-file={file.path}
                   aria-expanded={!shut}
                   onClick={() => setClosed({ ...closed, [file.path]: !shut })}
                 >
@@ -387,7 +399,7 @@ function FilesPane({ cwd }: { cwd: string }) {
       clearTimeout(timer);
     };
   }, [cwd, query]);
-  const open = (openFile: string | null) => useStore.setState({ openFile });
+  const open = (openFile: string | null) => useStore.setState({ openFile, openLine: null });
   if (path) return <FileView key={path} cwd={cwd} path={path} onBack={() => open(null)} />;
   return (
     <>
@@ -409,7 +421,7 @@ function FilesPane({ cwd }: { cwd: string }) {
             <Empty title="No file matches" />
           ) : (
             found.map((file) => (
-              <button type="button" key={file} onClick={() => open(file)}>
+              <button type="button" key={file} data-file={file} onClick={() => open(file)}>
                 <FileIcon size={14} /> {file}
               </button>
             ))
@@ -436,6 +448,7 @@ function FolderView({ cwd, path, depth, onOpen }: { cwd: string; path: string; d
       <button
         type="button"
         className={entry.ignored ? "ignored" : ""}
+        data-file={entry.is_folder ? undefined : entry.path}
         style={{ paddingLeft: 12 + depth * 16 }}
         aria-expanded={entry.is_folder ? !!open[entry.path] : undefined}
         onClick={() => (entry.is_folder ? setOpen({ ...open, [entry.path]: !open[entry.path] }) : onOpen(entry.path))}
@@ -459,6 +472,11 @@ function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: ()
     call("workspace/read", { cwd, path }).then(setFile, (reason) => setError(describeError(reason)));
   }, [cwd, path, changes]);
   const lines = useMemo(() => (file?.text ? highlightLines(file.text.replace(/\r\n/g, "\n"), languageOf(path)) : []), [file, path]);
+  const line = useStore((state) => state.openLine);
+  const source = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (line) source.current?.querySelector(".at-line")?.scrollIntoView({ block: "center" });
+  }, [line, lines]);
   const save = () =>
     attempt(async () => {
       if (!file || edited === null) return;
@@ -473,7 +491,7 @@ function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: ()
         <button type="button" onClick={onBack} disabled={edited !== null}>
           All files
         </button>
-        <span className="path" title={path}>
+        <span className="path" title={path} data-file={path}>
           <bdi>{path}</bdi>
         </span>
         <span className="space" />
@@ -516,11 +534,11 @@ function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: ()
           <img src={file.image} alt={path} />
         </div>
       ) : file?.text != null ? (
-        <div className="pane-body source">
+        <div className="pane-body source" ref={source}>
           <table>
             <tbody>
               {lines.map((html, index) => (
-                <tr key={index}>
+                <tr key={index} className={index + 1 === line ? "at-line" : undefined}>
                   <td className="number">{index + 1}</td>
                   <td className="line" dangerouslySetInnerHTML={{ __html: html || " " }} />
                 </tr>

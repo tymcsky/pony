@@ -42,7 +42,93 @@ export interface Choice {
 }
 export type MenuItem = Choice | { heading: string } | "line";
 
-/** A button that opens a list. Arrow keys move in it, and Escape closes it. */
+/** The open list. Arrow keys move in it, a digit picks one, and Escape closes it. */
+export function MenuList({
+  items,
+  label,
+  className = "",
+  style,
+  onClose,
+}: {
+  items: MenuItem[];
+  label: string;
+  className?: string;
+  style?: CSSProperties;
+  onClose: () => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const place = list.current!;
+    const first = place.querySelector<HTMLElement>('[aria-checked="true"]') ?? place.querySelector<HTMLElement>("button");
+    first?.focus();
+    const outside = (event: globalThis.PointerEvent) => {
+      // The button of the menu closes it by itself.
+      if (!(place.closest(".menu-place") ?? place).contains(event.target as Node)) close.current();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, []);
+  return (
+    <div
+      ref={list}
+      className={`menu ${className}`}
+      style={style}
+      role="menu"
+      aria-label={label}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+        const choices = [...list.current!.querySelectorAll<HTMLElement>("button:enabled")];
+        if (/^[1-9]$/.test(event.key) && !event.ctrlKey && !event.altKey && !event.metaKey) {
+          event.preventDefault();
+          choices[Number(event.key) - 1]?.click();
+        }
+        const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+        if (!step) return;
+        event.preventDefault();
+        const at = choices.indexOf(document.activeElement as HTMLElement);
+        choices[(at + step + choices.length) % choices.length]?.focus();
+      }}
+    >
+      {items.map((item, index) => {
+        if (item === "line") return <hr key={index} />;
+        if ("heading" in item)
+          return (
+            <div className="menu-heading" key={index}>
+              {item.heading}
+            </div>
+          );
+        return (
+          <button
+            type="button"
+            key={index}
+            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={item.checked}
+            disabled={item.disabled}
+            className={item.danger ? "danger" : ""}
+            onClick={() => {
+              onClose();
+              item.onPick();
+            }}
+          >
+            {item.icon}
+            <span className="menu-label">
+              {item.label}
+              {item.hint && <small>{item.hint}</small>}
+            </span>
+            {item.checked && <Check size={15} />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A button that opens a list. */
 export function Menu({
   button,
   items,
@@ -64,42 +150,13 @@ export function Menu({
   id?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const place = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const list = place.current?.querySelector<HTMLElement>(".menu");
-    (list?.querySelector<HTMLElement>('[aria-checked="true"]') ?? list?.querySelector<HTMLElement>("button"))?.focus();
-    const outside = (event: globalThis.PointerEvent) => {
-      if (!place.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
-  }, [open]);
-  const close = () => {
-    setOpen(false);
-    place.current?.querySelector<HTMLElement>(".menu-button")?.focus();
-  };
+  const opener = useRef<HTMLButtonElement>(null);
   return (
-    <div
-      className="menu-place"
-      ref={place}
-      onKeyDown={(event) => {
-        if (!open) return;
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          close();
-        }
-        const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-        if (!step) return;
-        event.preventDefault();
-        const choices = [...place.current!.querySelectorAll<HTMLElement>(".menu button:enabled")];
-        const at = choices.indexOf(document.activeElement as HTMLElement);
-        choices[(at + step + choices.length) % choices.length]?.focus();
-      }}
-    >
+    <div className="menu-place">
       <button
         type="button"
         id={id}
+        ref={opener}
         className={`menu-button ${className}`}
         aria-label={label}
         title={label}
@@ -110,38 +167,15 @@ export function Menu({
         {button}
       </button>
       {open && (
-        <div className={`menu ${up ? "up" : ""} ${end ? "end" : ""}`} role="menu" aria-label={label}>
-          {items.map((item, index) => {
-            if (item === "line") return <hr key={index} />;
-            if ("heading" in item)
-              return (
-                <div className="menu-heading" key={index}>
-                  {item.heading}
-                </div>
-              );
-            return (
-              <button
-                type="button"
-                key={index}
-                role={item.checked === undefined ? "menuitem" : "menuitemradio"}
-                aria-checked={item.checked}
-                disabled={item.disabled}
-                className={item.danger ? "danger" : ""}
-                onClick={() => {
-                  close();
-                  item.onPick();
-                }}
-              >
-                {item.icon}
-                <span className="menu-label">
-                  {item.label}
-                  {item.hint && <small>{item.hint}</small>}
-                </span>
-                {item.checked && <Check size={15} />}
-              </button>
-            );
-          })}
-        </div>
+        <MenuList
+          items={items}
+          label={label}
+          className={`${up ? "up" : ""} ${end ? "end" : ""}`}
+          onClose={() => {
+            setOpen(false);
+            opener.current?.focus();
+          }}
+        />
       )}
     </div>
   );

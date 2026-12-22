@@ -2,8 +2,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal as Xterm } from "@xterm/xterm";
 import { useEffect, useRef } from "react";
-import { call, type Terminal, terminalOutput, toast } from "../store";
-import { copy, openUrl } from "./Markdown";
+import { call, copy, type Terminal, terminalOutput, toast } from "../store";
+import { showMenu } from "./ContextMenu";
+import { openUrl } from "./Markdown";
 
 const color = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -100,6 +101,24 @@ export function TerminalView({ terminal }: { terminal: Terminal }) {
       void write();
     });
     xterm.onResize(({ cols, rows }) => void call("terminal/resize", { terminal_id: id, cols, rows }).catch(quiet));
+    const paste = () =>
+      navigator.clipboard.readText().then(
+        (text) => {
+          xterm.focus();
+          xterm.paste(text);
+        },
+        () => toast("The clipboard cannot be used right now.", true),
+      );
+    const menu = (event: MouseEvent) => {
+      const selected = xterm.getSelection();
+      showMenu(event, [
+        { label: "Copy", disabled: !selected, onPick: () => void copy(selected) },
+        { label: "Paste", onPick: () => void paste() },
+        { label: "Clear", onPick: () => xterm.clear() },
+      ]);
+    };
+    const area = place.current!;
+    area.addEventListener("contextmenu", menu);
     xterm.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const ctrl = event.ctrlKey && !event.altKey;
@@ -112,10 +131,7 @@ export function TerminalView({ terminal }: { terminal: Terminal }) {
       }
       if (ctrl && event.code === "KeyV") {
         event.preventDefault();
-        navigator.clipboard.readText().then(
-          (text) => xterm.paste(text),
-          () => toast("The clipboard cannot be used right now.", true),
-        );
+        void paste();
         return false;
       }
       // The shortcuts of the app go on to it.
@@ -132,6 +148,7 @@ export function TerminalView({ terminal }: { terminal: Terminal }) {
     recolor.observe(document.documentElement, { attributeFilter: ["data-theme"] });
     xterm.focus();
     return () => {
+      area.removeEventListener("contextmenu", menu);
       observer.disconnect();
       recolor.disconnect();
       terminalOutput.removeEventListener(id, onEvent);
