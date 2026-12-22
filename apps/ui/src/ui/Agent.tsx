@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowUp, Square } from "lucide-react";
 import type { AgentInfo, SessionInfo } from "../api";
-import { emptyDraft, openAgent, send, sendTo, setDraft, useStore } from "../store";
+import { emptyDraft, openAgent, sendTo, setDraft, stopAgent, useStore } from "../store";
 import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat } from "./Chat";
 
@@ -62,7 +62,7 @@ export function AgentChat({ session, agent }: { session: SessionInfo; agent: Age
                 className="send stop"
                 title={`Stop ${name}`}
                 aria-label={`Stop ${name}`}
-                onClick={() => void send(session.session_id, { type: "stop_agent", name })}
+                onClick={() => stopAgent(session.session_id, name)}
               >
                 <Square size={13} fill="currentColor" />
               </button>

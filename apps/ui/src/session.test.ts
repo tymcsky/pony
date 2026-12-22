@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Event, EventEnvelope, Item } from "./api";
-import { applyEvents, emptyView, groupRows, localAddresses, splitQuestion, summarize, type ToolEntry } from "./session";
+import { applyEvents, doer, emptyView, groupRows, localAddresses, namedFile, splitQuestion, summarize, type ToolEntry } from "./session";
 
 let seq = 0;
 const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
@@ -113,4 +113,25 @@ test("a question is taken apart from its choices", () => {
 test("the note above the task of an agent is hidden", () => {
   const view = run(user("<note>\nAnother agent gave you the task below. Decide yourself.\n</note>\n\nCheck."), user("<note>\nMine\n</note>"));
   expect(view.entries.map((entry) => entry.kind === "user" && entry.text)).toEqual(["Check.", "<note>\nMine\n</note>"]);
+});
+
+test("a task names who does it only if that is certain", () => {
+  const task = { title: "Sound", status: "in_progress" } as const;
+  expect(doer({ ...task, agent: "sound" }, [])).toBe("sound");
+  expect(doer(task, [{ state: "done" }])).toBeNull();
+  expect(doer(task, [{ state: "working" }])).toBeUndefined();
+  expect(doer({ ...task, status: "pending" }, [])).toBeUndefined();
+});
+
+test("files that an answer names are told apart from other code", () => {
+  expect(namedFile("src/game.js:12-20")).toEqual({ path: "src/game.js", line: 12 });
+  expect(namedFile("C:\\a\\b.rs")).toEqual({ path: "C:/a/b.rs" });
+  expect(namedFile("./index.html")).toEqual({ path: "index.html" });
+  for (const other of ["Math.max", "npm run dev", "localhost:3000", "//cdn.example/x.js", "https://a.b/x.js", ".js", "a && b.js"])
+    expect(namedFile(other), other).toBeNull();
+});
+
+test("an agent that the user stopped has not failed", () => {
+  const item = { ...tool("a", "agent"), status: "failed", output: "[The person stopped this agent. Do not start it again.]" } as Item;
+  expect(run(done(item)).entries).toMatchObject([{ status: "cancelled" }]);
 });

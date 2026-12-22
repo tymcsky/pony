@@ -1,6 +1,7 @@
 // Turns the events of a session into what the chat shows.
 import type {
   AgentInfo,
+  BackgroundCommand,
   Approval,
   Effort,
   EventEnvelope,
@@ -36,6 +37,8 @@ export type ToolEntry = Extract<Entry, { kind: "tool" }>;
 export interface Task {
   title: string;
   status: "pending" | "in_progress" | "done";
+  /** The name of the agent that does it, if the model said so. */
+  agent?: string;
 }
 
 export interface SessionView {
@@ -163,7 +166,10 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
           entry = { id: item.id, kind: "reasoning", text: item.text, streaming: !done };
           break;
         case "tool_call": {
-          const { tool, title, input, status, output, diff } = item;
+          const { tool, title, input, output, diff } = item;
+          // For the model it is an error that the answer is missing. For the user nothing failed.
+          const stopped = item.status === "failed" && /^\[(?:The person stopped this agent|It was stopped)\./.test(output);
+          const status = stopped ? "cancelled" : item.status;
           const startedAt = old?.kind === "tool" ? old.startedAt : at_ms;
           const endedAt = done ? at_ms : undefined;
           entry = {
@@ -275,6 +281,36 @@ export function groupRows(entries: Entry[]): Row[] {
 
 /** Whether an agent still has something to do. */
 export const isActive = (state: AgentInfo["state"]) => state === "working" || state === "waiting";
+
+/**
+ * Who does a task: `null` for Pony itself, or the name of an agent. `undefined` if that is not
+ * certain, because agents work and the model did not say which of them has the task.
+ */
+export function doer(task: Task, agents: Pick<AgentInfo, "state">[]): string | null | undefined {
+  if (task.agent?.trim()) return task.agent.trim();
+  if (task.status !== "in_progress") return undefined;
+  return agents.some(({ state }) => isActive(state)) ? undefined : null;
+}
+
+/** What `/tasks` and the line above the prompt box count. */
+export function running(agents: AgentInfo[], background: BackgroundCommand[]) {
+  return {
+    agents: agents.filter(({ state }) => isActive(state)),
+    commands: background.filter(({ end }) => end == null),
+  };
+}
+
+const EXTENSIONS =
+  /\.(?:[cm]?[jt]sx?|rs|py|rb|go|java|kt|cs?|cc|cpp|hp?p?|swift|php|lua|sh|ps1|bat|cmd|html?|s?css|less|vue|svelte|json[c5]?|ya?ml|toml|ini|xml|svg|png|jpe?g|gif|webp|md|txt|csv|sql|lock|glsl|wgsl)$/i;
+
+/** The file that a piece of code in an answer names, such as `src/game.js:12`, with its line. */
+export function namedFile(text: string): { path: string; line?: number } | null {
+  const [, name = "", line] = /^(.+?)(?::(\d+)(?:[:-]\d+)*)?$/.exec(text) ?? [];
+  // A name with a slash can also be an address, a command or a route.
+  if (!/^(?:[a-z]:[\\/])?[\w@.+()[\]\\/-]+$/i.test(name) || /^\/\/|^\.[^.\\/]*$/.test(name) || !EXTENSIONS.test(name)) return null;
+  const path = name.replace(/\\/g, "/").replace(/^\.\//, "");
+  return line ? { path, line: Number(line) } : { path };
+}
 
 const KINDS: [string[], string, string, string][] = [
   [["edit_file", "write_file"], "Edited", "file", "files"],

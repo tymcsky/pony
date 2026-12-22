@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { call, say, startModel } from "./model.mjs";
+import { call, hang, say, startModel } from "./model.mjs";
 
 const args = process.argv.slice(2);
 const bridge = args[0] === "--bridge";
@@ -45,6 +45,16 @@ const model = await startModel([
   say("All sums are right."),
   say("The agent agrees."),
   say("Yes, I counted twice."),
+  // What the agent said also goes to the session.
+  say("It counted twice."),
+  [
+    ...call("update_tasks", { tasks: [{ title: "Look for more sums", status: "in_progress", agent: "looker" }, { title: "Add them up", status: "pending" }] }),
+    ...call("agent", { name: "looker", task: "Look for more sums." }),
+  ],
+  hang(),
+  say("Then I go on without it. All sums are in `sums.txt:2`."),
+  // Pony reminds the model of the steps that are still open.
+  say("The rest is not needed."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -206,13 +216,49 @@ try {
     await page.keyboard.press("Escape");
     await page.getByText("The agent agrees.").waitFor();
   });
+  await step("the user sees which agent has a task, and can stop it", async () => {
+    await page.getByText("It counted twice.").waitFor();
+    await page.getByLabel("Message", { exact: true }).fill("Look for more");
+    await page.keyboard.press("Enter");
+    await page.getByText("1 agent at work").waitFor();
+    await page.getByLabel("Message", { exact: true }).fill("/tasks");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    const list = page.locator(".activity");
+    await list.locator(".in_progress", { hasText: "Look for more sums" }).getByRole("button", { name: "looker" }).waitFor();
+    await shot("8-tasks");
+    // Its question to the model has to be the one that gets no answer.
+    while (!JSON.stringify(model.requests.at(-1).messages[0]).includes("Look for more sums")) await page.waitForTimeout(50);
+    await list.getByRole("button", { name: "Stop looker" }).click();
+    await page.getByText("Then I go on without it.").waitFor();
+    assert.match(JSON.stringify(model.requests.at(-1).messages), /The person stopped this agent/);
+    await page.getByText("The rest is not needed.").waitFor();
+    assert.equal(await page.locator(".session-agents, .running-bar").count(), 0);
+  });
+  await step("a right click offers what fits, and a named file opens at its line", async () => {
+    const file = page.locator(".markdown a", { hasText: "sums.txt:2" });
+    await file.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Add to the message" }).click();
+    assert.equal(await page.getByLabel("Message", { exact: true }).inputValue(), "sums.txt ");
+    await page.getByLabel("Message", { exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Paste" }).waitFor();
+    await shot("9-menu");
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Message", { exact: true }).fill("");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.getByLabel("Message", { exact: true }).inputValue(), "Look for more");
+    await page.getByLabel("Message", { exact: true }).fill("");
+    await file.click();
+    await page.locator(".at-line", { hasText: "2 + 2 = 4" }).waitFor();
+    await page.keyboard.press("Control+Backslash");
+  });
   await step("the session is still there after the app was closed", async () => {
     await close();
     await open();
     page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
     await page.getByRole("button", { name: /Fix the sums/ }).first().click();
     await page.getByText("I changed it as you asked.").waitFor();
-    await shot("8-again");
+    await shot("10-again");
   });
   assert.deepEqual(errors, []);
 } catch (error) {

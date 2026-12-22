@@ -20,6 +20,8 @@ struct Input {
 struct Task {
     title: String,
     status: Status,
+    /// Who does it. `None` if it is the model that keeps the list.
+    agent: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
@@ -51,6 +53,11 @@ impl Tool for UpdateTasks {
                             "properties": {
                                 "title": {"type": "string"},
                                 "status": {"enum": ["pending", "in_progress", "done"]},
+                                "agent": {
+                                    "type": "string",
+                                    "description": "The name of the agent that does it, if it is \
+                                                    not you.",
+                                },
                             },
                             "required": ["title", "status"],
                             "additionalProperties": false,
@@ -75,7 +82,11 @@ impl Tool for UpdateTasks {
                 Status::Done => "✓",
             };
             let title = task.title.replace('\n', " ");
-            writeln!(list, "{mark} {title}").unwrap();
+            let agent = match task.agent.as_deref().map(str::trim) {
+                None | Some("") => String::new(),
+                Some(name) => format!(" (agent {})", name.replace('\n', " ")),
+            };
+            writeln!(list, "{mark} {title}{agent}").unwrap();
         }
         Ok(Prepared {
             access: Access::Nothing,
@@ -90,5 +101,22 @@ impl Tool for UpdateTasks {
 impl Action for Show {
     async fn run(self: Box<Self>, _: &ToolContext, _: Running) -> ToolOutput {
         ToolOutput::ok(self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Project;
+
+    #[tokio::test]
+    async fn the_list_says_which_agent_does_a_task() {
+        let tasks = json!({"tasks": [
+            {"title": "Sound", "status": "in_progress", "agent": "sound"},
+            {"title": "Menu", "status": "pending"},
+            {"title": "Page", "status": "done", "agent": ""},
+        ]});
+        let output = Project::new(&[]).call(&UpdateTasks, tasks).await;
+        assert_eq!(output.text, "▶ Sound (agent sound)\n○ Menu\n✓ Page\n");
     }
 }

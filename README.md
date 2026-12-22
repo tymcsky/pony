@@ -38,8 +38,10 @@ Run `pony` in a project folder and write what you want.
 | Shift+Tab | switch the mode |
 | Ctrl+C twice | leave |
 
-`/tasks` lists the commands that run in the background, such as a development server, and
-`/tasks stop 1` ends one. They end when you leave Pony.
+`/tasks` shows what goes on: the steps of the current work and which agent does each of them, the
+agents that work, and the commands that run in the background, such as a development server.
+`/tasks stop 1` ends a command and `/tasks stop <name>` an agent. Commands end when you
+leave Pony.
 
 `/help` lists the commands, such as `/model`, `/effort`, `/image` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
