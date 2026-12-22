@@ -64,37 +64,11 @@ const HELP: &str = "\
 Shift+Tab switches the mode. Enter sends, also while Pony works. Ctrl+J starts a new line, and so does \\ before Enter.
 Esc stops the current work. Ctrl+C twice leaves.";
 
-const COMMIT: &str = "Commit the current changes. Look at the status, the diff and the latest \
-commit messages first, and add only the files that belong to the change.";
-
-const INIT: &str = "Write an AGENTS.md in the project folder, which coding agents read at the start \
-of each session. Look at the README, the build files, the CI settings and the folder structure \
-first. Say how to build, how to test, how to run a single test and how to check the style, with \
-commands that you found in the project. Then say what each main part does, and which rules of the \
-project the code alone does not show. Leave out what is obvious and general advice, and stay under \
-60 lines. If there is an AGENTS.md or a CLAUDE.md already, improve that file instead.";
-
-const REVIEW: &str = "Review code for bugs, and change nothing. Work in this order:
-1. Find out what belongs to the review. If it is more than three files, make a task list with one \
-task for each folder or group of files.
-2. Read one group at a time, with the code it depends on where you need it. After each group, write \
-down what you found, each with its path, its line and what goes wrong, and mark the task as done. Do \
-not go back to a finished group.
-3. For each finding, check in the code that it can really happen. Drop it if you cannot name an \
-input or a state that leads to it.
-4. Answer with the findings, the most serious ones first, and say which files you did not look at. \
-Leave out matters of taste. If there is nothing, say so.
-
-What to review: ";
-
-const COORDINATE: &str = "Reach the goal below as a coordinator. First look at the project only as \
-much as you need to split the work into parts that do not depend on each other and change \
-different files. Then give each part to an agent of its own, all in one reply and with background \
-set. Tell each one everything it needs: the goal, its part, the files, what the others do, and how \
-to check the result. Do not do their work yourself. When an agent is done, look at what it changed \
-and send it back with message_agent if something is missing. Start what depends on a part only \
-after that part is done. At the end, check everything together, and report what was done and what \
-is open. If the goal is too small to split, just do it.\n\nThe goal: ";
+// The desktop app offers the same.
+const COMMIT: &str = include_str!("../prompts/commit.md");
+const INIT: &str = include_str!("../prompts/init.md");
+const COORDINATE: &str = include_str!("../prompts/coordinate.md");
+const REVIEW: &str = include_str!("../prompts/review.md");
 
 const MODES: &str = "\
 ask           asks about each change and each command
@@ -1035,7 +1009,7 @@ impl App {
                 let message = "The settings turn agents off, under [agents].";
                 self.notice(NoticeLevel::Error, message);
             }
-            ("coordinate", goal) => self.say(&format!("{COORDINATE}{goal}"), thread),
+            ("coordinate", goal) => self.say(&format!("{COORDINATE}\n\nThe goal: {goal}"), thread),
             ("branch", _) if self.working_since.is_some() => {
                 self.notice(NoticeLevel::Error, "Stop the current work first.");
             }

@@ -3,8 +3,8 @@
 A coding agent for the terminal, written in Rust. It reads and changes the files of a project, runs
 commands, and asks before it does anything that is not harmless.
 
-Pony is an agent in the terminal, which can start other agents, and a mode for scripts. A desktop
-app and a phone client build on the same engine later.
+Pony is an agent in the terminal, which can start other agents, a desktop app, and a mode for
+scripts. A phone client comes later.
 
 ## Install
 
@@ -127,6 +127,16 @@ Look for mistakes in the logic and for missing tests. Name the file and line of 
 
 Without `tools` it has all of them. It gets no copy of the project if none of its tools can change
 anything. `model` in such a file has no effect yet.
+
+## Desktop app
+
+The app shows the sessions of all your projects in one window, with the changes, a terminal, a
+preview of your dev server and the project's files beside the chat. On Windows, take the installer
+from the latest run of [Desktop app](https://github.com/tymcsky/pony/actions/workflows/app.yml) on
+`main`, under "Artifacts". It is not signed, so Windows warns about it: choose "More info" and "Run
+anyway". It brings its own `pony`, and uses the same settings and sessions as the one in the terminal.
+
+Ctrl+/ shows the keyboard shortcuts. [apps/desktop](apps/desktop) says how to build it.
 
 ## Background process
 
@@ -458,6 +468,7 @@ cargo clippy --all-targets
 | `pony-engine` | the agent loop, permissions and settings |
 | `pony-daemon` | how the background process and its clients talk to each other |
 | `pony-workspace` | changes, files, terminals and dev servers, for the desktop app |
+| `pony-app` | what the desktop app does behind its window |
 | `pony-cli` | the `pony` program |
 
 The tests do not use the network or an API key.
