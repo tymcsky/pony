@@ -2,7 +2,7 @@
 //! models rarely need this, but small ones that run locally do.
 
 use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
 
@@ -20,6 +20,9 @@ const TASKS_ARE_STALE: u32 = 10;
 /// After how many replies in a turn the model is reminded of the whole request. In a long turn, small
 /// models lose themselves in one detail while other parts are not even begun.
 const STEPS_BETWEEN_REMINDERS: u32 = 12;
+/// After how many files that the model read in one turn it is reminded of its agents. If it reads all
+/// of a project by itself, its conversation has to be summarized again and again.
+const FILES_FOR_AGENTS: usize = 8;
 /// How much of the request a reminder repeats.
 const MAX_REQUEST_CHARS: usize = 400;
 /// A result that is shorter than this is not worth replacing.
@@ -50,6 +53,8 @@ pub struct Steer {
     /// What the user asked for first and last in this turn.
     requests: Vec<String>,
     tasks: Option<Tasks>,
+    /// The files that it read in this turn. `None` if it has no agents, or knows about them.
+    alone: Option<HashSet<String>>,
     /// The files that the model read, the latest last.
     files: Vec<String>,
 }
@@ -79,7 +84,8 @@ impl Steer {
         steer
     }
 
-    pub fn start_turn(&mut self) {
+    pub fn start_turn(&mut self, has_agents: bool) {
+        self.alone = has_agents.then(HashSet::new);
         (self.repeated, self.nudges, self.steps) = (0, 0, 0);
         self.requests.clear();
         if let Some(tasks) = &mut self.tasks {
@@ -163,6 +169,12 @@ impl Steer {
         }
         if name == "read_file" {
             self.add_file(input);
+            if let (Some(alone), Some(file)) = (&mut self.alone, self.files.last()) {
+                alone.insert(file.clone());
+            }
+        }
+        if name == "agent" {
+            self.alone = None;
         }
         // The other tools change something, or tell only what is new.
         if !matches!(
@@ -196,6 +208,15 @@ impl Steer {
                  know: take a step that you have not taken yet, or give your answer."
                     .into(),
             );
+        }
+        let read = self.alone.as_ref().map_or(0, HashSet::len);
+        if read >= FILES_FOR_AGENTS {
+            self.alone = None;
+            return Course::Note(format!(
+                "You have read {read} files by yourself. If much is still to be read or done, split \
+                 the rest into parts now, and give each part to an agent, all in one reply. If you \
+                 know enough, go on yourself."
+            ));
         }
         if let Some(tasks) = self.tasks.as_mut().filter(|tasks| tasks.is_open) {
             tasks.age += 1;
@@ -393,13 +414,38 @@ mod tests {
         steer.update_tasks(&json!({"tasks": [{"title": "Sound", "status": "pending"}]}));
         steer.steps = STEPS_BETWEEN_REMINDERS - 1;
         assert_eq!(steer.after_calls(false), Course::Fine);
-        steer.start_turn();
+        steer.start_turn(false);
         assert!(steer.requests.is_empty());
         steer.asked(&"x".repeat(MAX_REQUEST_CHARS + 1));
         assert_eq!(steer.first_request(), None);
         steer.update_tasks(&json!({"tasks": []}));
         steer.steps = STEPS_BETWEEN_REMINDERS - 1;
         assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("x [...]")));
+    }
+
+    #[test]
+    fn a_model_that_reads_everything_itself_is_reminded_of_its_agents() {
+        let mut steer = Steer::default();
+        let read = |steer: &mut Steer, count: usize| {
+            for file in 0..count {
+                let input = json!({"path": format!("{file}.rs")});
+                steer.check_result("read_file", &input, &mut file.to_string());
+            }
+            steer.after_calls(false)
+        };
+        steer.start_turn(true);
+        assert_eq!(read(&mut steer, FILES_FOR_AGENTS - 1), Course::Fine);
+        assert!(matches!(
+            read(&mut steer, FILES_FOR_AGENTS),
+            Course::Note(_)
+        ));
+        assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
+        // Not if it uses them, and not if it has none.
+        steer.start_turn(true);
+        steer.check_result("agent", &json!({}), &mut String::new());
+        assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
+        steer.start_turn(false);
+        assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
     }
 
     #[test]

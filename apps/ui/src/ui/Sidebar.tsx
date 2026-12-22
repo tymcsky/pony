@@ -16,12 +16,14 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
+import { isActive } from "../session";
 import {
   archive,
   attempt,
   branch,
   call,
   chooseFolder,
+  openAgent,
   openSession,
   sessionTitle,
   type Theme,
@@ -180,13 +182,19 @@ function ListOptions() {
 
 function Row({ session }: { session: SessionInfo }) {
   const id = session.session_id;
-  const active = useStore((state) => state.active === id);
+  const isOpen = useStore((state) => state.active === id);
+  const agent = useStore((state) => (state.active === id ? state.agent : null));
+  const live = useStore((state) => state.views[id]?.agents);
+  const agents = live?.length ? live : session.agents;
+  const active = isOpen && !agents.some((one) => one.id === agent);
+  // Those of other sessions are only shown while they work.
+  const shown = agents.filter(({ state }) => isOpen || isActive(state));
   const unread = useStore((state) => !!state.unread[id]);
   const name = useStore((state) => state.views[id]?.name);
   const title = name ?? sessionTitle(session);
   const state = session.state === "idle" && unread ? "unread" : session.state;
   const label = { needs_you: "Needs you", working: "Working", unread: "Done", idle: "" }[state];
-  return (
+  const row = (
     <div className={`session ${active ? "active" : ""}`}>
       <button type="button" className="session-open" aria-current={active} onClick={() => openSession(id)}>
         <span className={`dot ${state}`} role="img" aria-label={label || "Idle"} title={label} />
@@ -201,6 +209,32 @@ function Row({ session }: { session: SessionInfo }) {
         items={sessionMenu(session)}
       />
     </div>
+  );
+  if (shown.length === 0) return row;
+  return (
+    <>
+      {row}
+      <ul className="session-agents" aria-label={`Agents of ${title}`}>
+        {shown.map((one) => (
+          <li key={one.id} className={`session ${one.id === agent ? "active" : ""}`}>
+            <button
+              type="button"
+              className="session-open"
+              title={one.task}
+              aria-current={one.id === agent}
+              onClick={() => {
+                if (!isOpen) openSession(id);
+                openAgent(one.id);
+              }}
+            >
+              <span className={`dot ${one.state}`} />
+              <span className="session-title">{one.name}</span>
+              <span className="agent-state">{one.state}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

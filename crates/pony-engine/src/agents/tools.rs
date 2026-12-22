@@ -49,10 +49,11 @@ impl Tool for StartAgent {
         ToolSpec {
             name: "agent".into(),
             description: "Gives a task to another agent, which works on it alone and returns only \
-                          its final answer. Use it for a part of the work that needs much reading \
-                          but has a short result, so that your own conversation stays small, or to \
-                          have independent parts done at the same time: make several calls in one \
-                          reply. Do small things yourself."
+                          its final answer. Use it without being asked: to read or search through \
+                          many files, to find out something that takes many tries, and to do parts \
+                          of the work in different files at the same time. For agents that work at \
+                          the same time, make several calls in one reply. Do a small change or a \
+                          quick look yourself."
                 .into(),
             input_schema: json!({
                 "type": "object",

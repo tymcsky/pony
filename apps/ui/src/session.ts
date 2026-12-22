@@ -273,6 +273,9 @@ export function groupRows(entries: Entry[]): Row[] {
   return rows;
 }
 
+/** Whether an agent still has something to do. */
+export const isActive = (state: AgentInfo["state"]) => state === "working" || state === "waiting";
+
 const KINDS: [string[], string, string, string][] = [
   [["edit_file", "write_file"], "Edited", "file", "files"],
   [["read_file"], "Read", "file", "files"],

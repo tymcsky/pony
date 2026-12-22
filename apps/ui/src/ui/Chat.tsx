@@ -17,7 +17,7 @@ import {
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLines } from "../diff";
 import { type Entry, groupRows, type Row, type SessionView, summarize, type ToolEntry } from "../session";
-import { type Detail, useStore } from "../store";
+import { type Detail, openAgent, useStore } from "../store";
 import { Diff, LineCounts } from "./Diff";
 import { Markdown } from "./Markdown";
 import { duration, shortNumber } from "./parts";
@@ -257,11 +257,22 @@ function Step({ step, open }: { step: ToolEntry; open: boolean }) {
   );
 }
 
+function OpenAgent({ name }: { name: string }) {
+  const agent = useStore((state) => state.active && state.views[state.active]?.agents.find((one) => one.name === name));
+  if (!agent) return null;
+  return (
+    <button type="button" className="open-agent" onClick={() => openAgent(agent.id)}>
+      Open its conversation
+    </button>
+  );
+}
+
 function StepBody({ step }: { step: ToolEntry }) {
   const path = String(step.input?.path ?? "");
   if (step.diff && step.status !== "failed") return <Diff patch={step.diff} path={path} />;
   const command = step.tool === "shell" ? String(step.input?.command ?? "") : "";
   const { output } = step;
+  const agent = ["agent", "message_agent"].includes(step.tool) ? String(step.input?.name ?? "") : "";
   const cut = output.length - MAX_OUTPUT;
   const text =
     cut > 0
@@ -269,6 +280,7 @@ function StepBody({ step }: { step: ToolEntry }) {
       : output;
   return (
     <div className="output">
+      {agent && <OpenAgent name={agent} />}
       {command && command !== step.title && <pre className="command">{command}</pre>}
       <pre>{text || (step.status === "running" ? "No output yet" : "No output")}</pre>
     </div>

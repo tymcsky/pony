@@ -226,7 +226,7 @@ impl Thread {
             cwd: config.context.root.clone(),
             model: config.model.clone(),
             effort: config.effort,
-            system: prompt::SYSTEM.into(),
+            system: prompt::system(config.agents.is_some()),
             tools: config.tools.iter().map(|tool| tool.spec()).collect(),
             pony_version: env!("CARGO_PKG_VERSION").into(),
             parent: config.parent.as_ref().map(|parent| parent.id.clone()),

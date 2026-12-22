@@ -203,6 +203,9 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height:
 .session-age { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
 .session .menu-place { position: absolute; right: 4px; }
 .session:is(:hover, :focus-within) .session-age { visibility: hidden; }
+.session-agents { margin: 0 0 3px 13px; padding: 0 0 0 6px; border-left: 1px solid var(--line); list-style: none; }
+.session-agents .session-open { padding-block: 4px; font-size: 13px; }
+.agent-state { color: var(--ink-3); font-size: 12px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--line-strong); }
 .dot.needs_you { border-color: var(--straw); background: var(--straw); box-shadow: 0 0 0 3px color-mix(in srgb, var(--straw) 28%, transparent); }
 .dot:has(+ .session-title) + .session-title { font-weight: 450; }
@@ -263,6 +266,7 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height:
 .step { margin-left: 13px; }
 .step > button > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step > button > .mono { font-size: 13px; }
+.open-agent { margin: 8px 12px 2px; font-size: 13px; }
 .output { margin: 4px 0 8px 7px; border-radius: 8px; background: var(--sunken); }
 .output pre { max-height: 320px; margin: 0; overflow: auto; padding: 9px 12px; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .output .command { border-bottom: 1px solid var(--line); }
