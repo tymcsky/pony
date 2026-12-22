@@ -21,6 +21,13 @@ jobs:
           path: installer
       - shell: pwsh
         run: Start-Process (Get-Item installer/*.exe).FullName /S -Wait
+      - name: Let the test control the app's window
+        # WebView2 ignores the environment variable for this in elevated processes, as here.
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'pony-desktop.exe' '--remote-debugging-port=0'
       - run: node apps/desktop/e2e/run.mjs "$LOCALAPPDATA/Pony/pony-desktop.exe"
         env:
           SHOTS: ${{ runner.temp }}/shots

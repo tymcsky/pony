@@ -95,6 +95,13 @@ jobs:
           Start-Process $installer /S -Wait
           if (Get-Process pony -ErrorAction Ignore) { throw 'the background process still runs' }
           if ((Get-Item "$folder\pony.exe").LastWriteTime.Year -eq 2000) { throw 'pony was not replaced' }
+      - name: Let the test control the app's window
+        # WebView2 ignores the environment variable for this in elevated processes, as here.
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'pony-desktop.exe' '--remote-debugging-port=0'
       - name: Do a whole task in the installed app
         run: node apps/desktop/e2e/run.mjs "$LOCALAPPDATA/Pony/pony-desktop.exe"
         env:

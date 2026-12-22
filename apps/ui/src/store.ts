@@ -1,3 +1,6 @@
+import COMMIT from "../../../crates/pony-cli/prompts/commit.md?raw";
+import INIT from "../../../crates/pony-cli/prompts/init.md?raw";
+import REVIEW from "../../../crates/pony-cli/prompts/review.md?raw";
 import { create } from "zustand";
 import type {
   Backend,
@@ -501,8 +504,8 @@ export function closeTerminal(id: string) {
   });
 }
 
-const COMMIT =
-  "Commit the current changes. Look at the status, the diff and the latest commit messages first, and add only the files that belong to the change.";
+const UNCOMMITTED =
+  "the changes that are not committed yet. If there are none, the commits of this branch that the main branch does not have.";
 
 export interface SlashCommand {
   name: string;
@@ -549,7 +552,27 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       { name: "new", description: "Start a new session", run: () => openSession(null) },
     );
   }
-  own.push({ name: "commit", description: "Commit the changes", run: () => void sendMessage(COMMIT) });
+  const prompt = (text: string, more: string) => void sendMessage(more.trim() ? `${text}\n\n${more.trim()}` : text);
+  own.push(
+    {
+      name: "commit",
+      description: "Commit the changes",
+      takesText: true,
+      run: (more) => prompt(COMMIT, more),
+    },
+    {
+      name: "review",
+      description: "Look for bugs in the current changes, or in what you name",
+      takesText: true,
+      run: (what) => void sendMessage(`${REVIEW}${what.trim() || UNCOMMITTED}`),
+    },
+    {
+      name: "init",
+      description: "Write an AGENTS.md that tells Pony about this project",
+      takesText: true,
+      run: (more) => prompt(INIT, more),
+    },
+  );
   const skills = (project?.skills ?? []).filter(({ name }) => !own.some((c) => c.name === name));
   return [
     ...own,

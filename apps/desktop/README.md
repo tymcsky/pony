@@ -31,3 +31,6 @@ cd apps/desktop
 npm install --prefix e2e
 node e2e/run.mjs path/to/pony-desktop.exe
 ```
+
+In an elevated terminal it cannot reach the window, unless a policy allows it as in
+[`app.yml`](../../.github/workflows/app.yml).
