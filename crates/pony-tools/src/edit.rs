@@ -12,6 +12,12 @@ use similar::TextDiff;
 
 use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths};
 
+mod nearly;
+
+/// How many lines around a change its result shows, and how many in all.
+const SHOWN_AROUND: usize = 2;
+const MAX_SHOWN: usize = 30;
+
 pub struct EditFile;
 pub struct WriteFile;
 
@@ -138,7 +144,7 @@ fn replace(text: &str, input: &EditInput) -> Result<String, String> {
         return Err("old_text and new_text are the same.".into());
     }
     match text.matches(&old).count() {
-        0 => Err("old_text was not found. Read the file again and copy the text exactly.".into()),
+        0 => nearly::replace(text, &old, &new),
         1 => Ok(text.replacen(&old, &new, 1)),
         _ if input.replace_all => Ok(text.replace(&old, &new)),
         n => Err(format!(
@@ -191,11 +197,52 @@ impl Action for Change {
             Some(_) => "Changed",
             None => "Created",
         };
+        let mut result = format!("{verb} {name}.");
+        if let Some(before) = &self.before {
+            let shown = changed_lines(before, &self.after);
+            result.push_str(&format!(
+                " This is how it looks now, so there is no need to read it again:\n{shown}"
+            ));
+        }
         context.mark_seen(&self.path, self.after);
-        ToolOutput::ok(format!(
-            "{verb} {name}. The file now has exactly this content, so there is no need to read it again."
-        ))
+        ToolOutput::ok(result)
     }
+}
+
+/// The lines that changed and a few around them, with their numbers.
+fn changed_lines(before: &[u8], after: &[u8]) -> String {
+    let (before, after) = (
+        String::from_utf8_lossy(before),
+        String::from_utf8_lossy(after),
+    );
+    let (old, new): (Vec<_>, Vec<_>) = (before.lines().collect(), after.lines().collect());
+    let same =
+        |pairs: &mut dyn Iterator<Item = (&&str, &&str)>| pairs.take_while(|(a, b)| a == b).count();
+    let start = same(&mut old.iter().zip(&new));
+    let most = old.len().min(new.len()) - start;
+    let end = new.len() - same(&mut old.iter().rev().zip(new.iter().rev())).min(most);
+    numbered(&new, start, end)
+}
+
+/// Lines `start` to `end`, counted from 0, with a few around them.
+fn numbered(lines: &[&str], start: usize, end: usize) -> String {
+    let start = start.saturating_sub(SHOWN_AROUND);
+    let end = (end + SHOWN_AROUND).min(lines.len());
+    let mut text = String::new();
+    for (index, line) in lines
+        .iter()
+        .enumerate()
+        .take(end)
+        .skip(start)
+        .take(MAX_SHOWN)
+    {
+        let line: String = line.chars().take(400).collect();
+        text.push_str(&format!("{}\t{line}\n", index + 1));
+    }
+    if end.saturating_sub(start) > MAX_SHOWN {
+        text.push_str(&format!("[and on to line {end}]\n"));
+    }
+    text
 }
 
 /// Writes through a temporary file, so that a crash cannot leave half a file.
@@ -260,6 +307,27 @@ mod tests {
         let input = json!({"path": "a.txt", "old_text": "x", "new_text": "y", "replace_all": true});
         project.call(&EditFile, input).await;
         assert_eq!(project.text("a.txt"), "y\ny\n");
+    }
+
+    #[tokio::test]
+    async fn a_change_shows_its_surroundings() {
+        let text: String = (1..=9).map(|n| format!("line {n}\n")).collect();
+        let project = Project::new(&[("a.txt", &text)]);
+        project.call(&ReadFile, json!({"path": "a.txt"})).await;
+        let output = edit(&project, "line 5\n", "five\nand more\n").await.text;
+        let shown: Vec<_> = output.lines().skip(1).collect();
+        let expected = [
+            "3\tline 3",
+            "4\tline 4",
+            "5\tfive",
+            "6\tand more",
+            "7\tline 6",
+            "8\tline 7",
+        ];
+        assert_eq!(shown, expected);
+        // Repeated lines must not confuse it.
+        assert_eq!(changed_lines(b"a\na\n", b"a\na\na\n"), "1\ta\n2\ta\n3\ta\n");
+        assert_eq!(changed_lines(b"a\n", b""), "");
     }
 
     #[tokio::test]
