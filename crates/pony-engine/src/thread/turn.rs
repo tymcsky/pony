@@ -849,7 +849,7 @@ impl Worker {
                     if reply.stop == Stop::ToolUse {
                         permit.keep();
                     }
-                    self.record_usage(&reply);
+                    self.record_usage(&model, &reply);
                     return Ok(Some(reply));
                 }
                 Some(Err(error)) => error,
@@ -906,8 +906,10 @@ impl Worker {
         tuning
     }
 
-    fn record_usage(&self, reply: &ModelReply) {
-        let cost = cost_usd(&reply.model, &reply.usage);
+    fn record_usage(&self, model: &str, reply: &ModelReply) {
+        let own = ModelSettings::find(&self.config.models, model);
+        let own = own.and_then(|own| own.cost_usd(&reply.usage));
+        let cost = own.or_else(|| cost_usd(&reply.model, &reply.usage));
         self.shared.add_usage(reply.usage, cost);
         if let Some(cost) = cost.filter(|cost| *cost > 0.0) {
             spending::record(&self.config.home, cost);
