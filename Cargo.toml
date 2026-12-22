@@ -21,6 +21,7 @@ pony-providers = { path = "crates/pony-providers" }
 pony-sandbox = { path = "crates/pony-sandbox" }
 pony-mcp = { path = "crates/pony-mcp" }
 pony-tools = { path = "crates/pony-tools" }
+pony-workspace = { path = "crates/pony-workspace" }
 pony-engine = { path = "crates/pony-engine" }
 
 anthropic = "0.4"
@@ -39,6 +40,7 @@ htmd = "0.8"
 http = "1"
 ignore = "0.4"
 keyring = "4"
+portable-pty = "0.9"
 nix = { version = "0.32", features = ["signal"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
