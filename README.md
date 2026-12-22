@@ -138,7 +138,7 @@ programs (`.git/hooks` and `.git/config`) stay read-only.
 
 | System | Method | Network |
 |---|---|---|
-| Windows | a restricted token, without administrator rights | **not limited yet** |
+| Windows | a restricted token, and a Windows user of its own after the setup | off after `pony sandbox --setup` |
 | Linux, WSL2 | [bubblewrap](https://github.com/containers/bubblewrap), which you may have to install | off |
 | macOS | Seatbelt | off |
 
@@ -147,9 +147,10 @@ command in it. If there is no sandbox, Pony says so when it starts.
 
 - **On Linux and macOS a command can still read what you can read**, including files that a `read`
   rule denies.
-- **On Windows a command can use the network**, so it could send away what it can read. In your own
-  user folder that is only the project and the places where development tools are installed. It can
-  also create new files where Windows lets every user do that, such as in `C:\ProgramData`.
+- **On Windows a command can use the network until you run the setup below**, so it could send away
+  what it can read. In your own user folder that is only the project and the places where
+  development tools are installed. It can also create new files where Windows lets every user do
+  that, such as in `C:\ProgramData`.
 - A command that needs more, such as `npm install` or `git push`, can ask to run outside the
   sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
 - On Windows, Pony adds entries to the permissions of the project and of tool folders such as
@@ -160,9 +161,38 @@ command in it. If there is no sandbox, Pony says so when it starts.
 [sandbox]
 enabled = true
 network = false          # true lets commands use the network
+hosts = ["crates.io"]    # hosts that commands may still reach, for Windows
 write = ["~/.cargo"]     # more folders that commands may change
 read = ["~/tools"]       # more folders that commands may read, for Windows
 ```
+
+### Blocking the network on Windows
+
+```
+pony sandbox --setup
+```
+
+This shows what it changes and asks before it starts. Windows then asks for the approval of an
+administrator, which has to be the user who runs Pony. It is needed once.
+
+- It adds a Windows user, `pony-` and eight characters, hidden from the sign-in screen. Commands run
+  as this user, and firewall rules named "Pony sandbox" keep it off the network. Nobody else is
+  affected.
+- Pony tests the block each time it starts. If it does not work, `pony doctor` and `/sandbox` say
+  why.
+- Commands can still connect to programs on your computer at port 49152 and above, which Windows
+  hands out by itself, so tests that start a server work. Lower ports, such as those of databases
+  and development servers, are blocked. You can open a server that a command started in your browser.
+- Git sees that a repository which a command created belongs to another user. Run the command that
+  Git suggests if you want to use it yourself.
+
+`pony sandbox --remove` undoes all of it.
+
+`hosts` lets commands reach some sites anyway, through a proxy that Pony runs. `*.crates.io` stands
+for all names below `crates.io`, but not for `crates.io` itself. Only programs that follow the
+`HTTPS_PROXY` variable can use it, such as Git, Cargo, npm, pip and curl. A command can also send
+data to an allowed site, so do not list sites where anyone can upload something, unless you accept
+that.
 
 ## Local models
 
