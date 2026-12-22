@@ -1,0 +1,141 @@
+//! Pony's desktop app: a window around the interface in `apps/ui`.
+//!
+//! The work happens elsewhere. Sessions live in Pony's background process, and `pony-app` answers
+//! what the interface asks about them and about the project's files and terminals.
+
+// Windows opens a console next to the window otherwise.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+
+use pony_app::App;
+use serde_json::{Value, json};
+use tauri::{
+    AppHandle, Emitter, Manager, State, Url, UserAttentionType, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, async_runtime,
+};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+
+#[tauri::command]
+async fn call(
+    method: String,
+    params: Value,
+    window: WebviewWindow,
+    app: State<'_, App>,
+) -> Result<Value, String> {
+    match method.strip_prefix("app/") {
+        Some(method) => own(method, &params, &window, &app).await,
+        None => app.call(&method, params).await,
+    }
+}
+
+/// The interface listens now.
+#[tauri::command]
+async fn ready(app: State<'_, App>) -> Result<(), String> {
+    app.connect().await
+}
+
+/// What needs the window or the desktop.
+async fn own(
+    method: &str,
+    params: &Value,
+    window: &WebviewWindow,
+    app: &App,
+) -> Result<Value, String> {
+    let handle = window.app_handle();
+    let text = |name: &str| params[name].as_str().unwrap_or_default();
+    match method {
+        "pick_folder" => {
+            let dialog = handle.dialog().file().set_parent(window);
+            let dialog = dialog.set_title("Choose the project folder");
+            let picked = async_runtime::spawn_blocking(move || dialog.blocking_pick_folder());
+            let picked = picked.await.map_err(|error| error.to_string())?;
+            let path = picked.map(|path| path.into_path());
+            let path = path.transpose().map_err(|error| error.to_string())?;
+            Ok(json!(path))
+        }
+        "open_url" => {
+            let url = Url::parse(text("url")).map_err(|error| error.to_string())?;
+            // Anything else could start a program.
+            if !["http", "https"].contains(&url.scheme()) {
+                return Err("Only web pages can be opened.".into());
+            }
+            let opened = handle.opener().open_url(url, None::<&str>);
+            opened.map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
+        "reveal" => {
+            let path = app.file(text("cwd"), text("path"))?;
+            let shown = handle.opener().reveal_item_in_dir(path);
+            shown.map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
+        "notify" => {
+            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+            let notification = handle.notification().builder();
+            let shown = notification.title(text("title")).body(text("body")).show();
+            shown.map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
+        _ => Err(format!("The app does not know {method}.")),
+    }
+}
+
+/// The window only ever shows the interface. The preview is a frame inside of it.
+fn may_open(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let own = url.scheme() == "tauri" || host == "tauri.localhost";
+    let dev = cfg!(debug_assertions) && host == "127.0.0.1" && url.port() == Some(5199);
+    // Outside of Windows, frames are asked about as well.
+    let local = ["localhost", "127.0.0.1"].contains(&host) || host.ends_with(".localhost");
+    let frame = cfg!(not(windows)) && (local || url.as_str() == "about:blank");
+    own || dev || frame
+}
+
+fn show(handle: &AppHandle) {
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// The installer puts `pony` next to the app. A developer has it in the path.
+fn pony() -> PathBuf {
+    let name = format!("pony{}", std::env::consts::EXE_SUFFIX);
+    let beside = std::env::current_exe().ok();
+    let beside = beside.map(|own| own.with_file_name(&name));
+    beside.filter(|path| path.is_file()).unwrap_or(name.into())
+}
+
+fn main() {
+    tauri::Builder::default()
+        // This has to come first: a second start only shows the window of the first one.
+        .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
+            show(handle);
+        }))
+        .plugin(tauri_plugin_window_state::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|tauri| {
+            let handle = tauri.handle().clone();
+            tauri.manage(App::new(pony(), move |notification| {
+                let _ = handle.emit("notification", notification);
+            })?);
+            WebviewWindowBuilder::new(tauri, "main", WebviewUrl::default())
+                .title("Pony")
+                .inner_size(1360.0, 860.0)
+                .min_inner_size(380.0, 480.0)
+                // Files that are dropped go to the page, as pictures for a message.
+                .disable_drag_drop_handler()
+                .on_navigation(may_open)
+                .build()?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![call, ready])
+        .run(tauri::generate_context!())
+        .expect("the window cannot be opened");
+}

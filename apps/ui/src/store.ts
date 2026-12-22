@@ -1,0 +1,587 @@
+import COMMIT from "../../../crates/pony-cli/prompts/commit.md?raw";
+import INIT from "../../../crates/pony-cli/prompts/init.md?raw";
+import REVIEW from "../../../crates/pony-cli/prompts/review.md?raw";
+import { create } from "zustand";
+import type {
+  Backend,
+  Changes,
+  Command,
+  Decision,
+  Effort,
+  ImageData,
+  Mode,
+  Notification,
+  ProjectInfo,
+  Scope,
+  SessionInfo,
+  TerminalInfo,
+} from "./api";
+import { type Comment, commentsMessage } from "./diff";
+import { applyEvents, emptyView, localAddresses, type SessionView } from "./session";
+
+export type Pane = "changes" | "terminal" | "browser" | "files";
+export type Detail = "normal" | "thinking" | "verbose";
+export type Theme = "system" | "light" | "dark";
+export type Grouping = "project" | "state" | "none";
+
+export interface Draft {
+  text: string;
+  images: ImageData[];
+}
+
+export interface Terminal extends TerminalInfo {
+  /** The exit code once it has ended. */
+  ended?: number;
+}
+
+export interface Toast {
+  id: number;
+  text: string;
+  error: boolean;
+}
+
+/** What stays the same when the app starts again. */
+interface Preferences {
+  theme: Theme;
+  detail: Detail;
+  grouping: Grouping;
+  sidebar: boolean;
+  sidebarWidth: number;
+  rail: boolean;
+  panelWidth: number;
+  notify: boolean;
+  /** The project of the last new session, and how it was started. */
+  folder: string | null;
+  mode: Mode;
+}
+
+interface State extends Preferences {
+  connection: "connecting" | "ready" | "lost";
+  connectionError: string | null;
+  otherVersion: boolean;
+  sessions: Record<string, SessionInfo>;
+  views: Record<string, SessionView>;
+  /** `null` shows the page for a new session. */
+  active: string | null;
+  drafts: Record<string, Draft>;
+  comments: Record<string, Comment[]>;
+  projects: Record<string, ProjectInfo>;
+  changes: Record<string, Changes>;
+  scope: Scope;
+  /** The model for the next new session, if it is not the default of the project. */
+  newModel: string | null;
+  newEffort: Effort | null;
+  pane: Pane | null;
+  paneWide: boolean;
+  openFile: string | null;
+  openChange: string | null;
+  browserUrl: Record<string, string>;
+  foundUrls: Record<string, string[]>;
+  terminals: Terminal[];
+  terminal: Record<string, string>;
+  /** Sessions that finished while the user looked at something else. */
+  unread: Record<string, true>;
+  /** The sidebar as a drawer, in a narrow window. */
+  drawer: boolean;
+  showArchived: boolean;
+  toasts: Toast[];
+}
+
+const PREFERENCES = "pony.preferences";
+
+const defaults: Preferences = {
+  theme: "system",
+  detail: "normal",
+  grouping: "project",
+  sidebar: true,
+  sidebarWidth: 264,
+  rail: true,
+  panelWidth: 560,
+  notify: true,
+  folder: null,
+  mode: "ask",
+};
+
+function loadPreferences(): Preferences {
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem(PREFERENCES) ?? "{}") };
+  } catch {
+    return defaults;
+  }
+}
+
+export const useStore = create<State>(() => ({
+  ...loadPreferences(),
+  connection: "connecting",
+  connectionError: null,
+  otherVersion: false,
+  sessions: {},
+  views: {},
+  active: null,
+  drafts: {},
+  comments: {},
+  projects: {},
+  changes: {},
+  scope: "uncommitted",
+  newModel: null,
+  newEffort: null,
+  pane: null,
+  paneWide: false,
+  openFile: null,
+  openChange: null,
+  browserUrl: {},
+  foundUrls: {},
+  terminals: [],
+  terminal: {},
+  unread: {},
+  drawer: false,
+  showArchived: false,
+  toasts: [],
+}));
+
+const get = useStore.getState;
+const set = useStore.setState;
+
+useStore.subscribe((state) => {
+  const kept = Object.fromEntries(
+    Object.keys(defaults).map((key) => [key, state[key as keyof Preferences]]),
+  );
+  localStorage.setItem(PREFERENCES, JSON.stringify(kept));
+});
+
+let backend: Backend;
+export const call: Backend["call"] = (method, params) => backend.call(method, params);
+
+/** Terminals take their output directly, without going through the state. */
+export const terminalOutput = new EventTarget();
+
+let nextToast = 1;
+export function toast(text: string, error = false) {
+  const id = nextToast++;
+  set(({ toasts }) => ({ toasts: [...toasts.slice(-3), { id, text, error }] }));
+  setTimeout(() => dismissToast(id), error ? 9000 : 4000);
+}
+export function dismissToast(id: number) {
+  set(({ toasts }) => ({ toasts: toasts.filter((toast) => toast.id !== id) }));
+}
+
+export function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Runs something, and tells the user if it fails. */
+export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await work();
+  } catch (error) {
+    toast(describeError(error), true);
+    return undefined;
+  }
+}
+
+export async function start(connected: Backend) {
+  backend = connected;
+  await backend.listen(receive);
+  await refresh();
+}
+
+async function refresh() {
+  try {
+    const sessions = await call("sessions/list", {});
+    set({
+      sessions: Object.fromEntries(sessions.map((session) => [session.session_id, session])),
+      connection: "ready",
+      connectionError: null,
+    });
+    const latest = sessions.toSorted((a, b) => b.updated_ms - a.updated_ms)[0];
+    if (!get().folder && latest) set({ folder: latest.cwd });
+    set({ terminals: await call("terminal/list", {}) });
+  } catch (error) {
+    set({ connection: "lost", connectionError: describeError(error) });
+    return;
+  }
+  // Only what happened since the connection was lost.
+  for (const id of Object.keys(get().views)) await attempt(() => subscribe(id));
+}
+
+function receive(notification: Notification) {
+  switch (notification.method) {
+    case "connection": {
+      const { connected, error, other_version: otherVersion = false } = notification.params;
+      if (connected) void refresh();
+      else set({ connection: "lost", connectionError: error ?? null, otherVersion });
+      break;
+    }
+    case "sessions/changed":
+      sessionChanged(notification.params);
+      break;
+    case "event":
+      waiting.push(notification.params);
+      schedule();
+      break;
+    case "terminal": {
+      const event = notification.params;
+      const { terminal_id: id } = event;
+      if (event.type === "output") {
+        const cwd = get().terminals.find((terminal) => terminal.terminal_id === id)?.cwd;
+        if (cwd) foundUrls(cwd, event.text);
+      } else {
+        const ended = event.code;
+        set(({ terminals }) => ({
+          terminals: terminals.map((t) => (t.terminal_id === id ? { ...t, ended } : t)),
+        }));
+      }
+      terminalOutput.dispatchEvent(new CustomEvent(id, { detail: event }));
+      break;
+    }
+  }
+}
+
+function sessionChanged(session: SessionInfo) {
+  const { sessions, active } = get();
+  const id = session.session_id;
+  const before = sessions[id];
+  set({ sessions: { ...sessions, [id]: session } });
+  const away = id !== active || !document.hasFocus();
+  if (!before || before.state === session.state || !away) return;
+  if (session.state === "needs_you") notify(session, "needs your answer");
+  if (session.state === "idle" && before.state === "working") {
+    if (id !== active) set(({ unread }) => ({ unread: { ...unread, [id]: true } }));
+    notify(session, "is done");
+  }
+}
+
+function notify(session: SessionInfo, what: string) {
+  if (!get().notify) return;
+  const body = `${sessionTitle(session)} ${what}.`;
+  // Without a desktop there is nothing to show it on.
+  call("app/notify", { title: "Pony", body }).catch(() => {});
+}
+
+// Text arrives in many small pieces. Drawing once per frame is enough.
+let waiting: import("./api").EventEnvelope[] = [];
+let scheduled = false;
+function schedule() {
+  if (scheduled) return;
+  scheduled = true;
+  // A hidden window has no frames.
+  if (document.hidden) setTimeout(flush, 50);
+  else requestAnimationFrame(flush);
+}
+function flush() {
+  scheduled = false;
+  const events = waiting;
+  waiting = [];
+  const views = { ...get().views };
+  for (const id of new Set(events.map((event) => event.thread_id))) {
+    const view = views[id];
+    if (!view) continue;
+    const own = events.filter((event) => event.thread_id === id);
+    views[id] = applyEvents(view, own);
+    const cwd = get().sessions[id]?.cwd;
+    if (!cwd) continue;
+    for (const { event } of own) {
+      if (event.type === "item_completed" && event.item.kind === "tool_call") {
+        foundUrls(cwd, event.item.output);
+        if (event.item.diff || event.item.tool === "shell") refreshChangesSoon(cwd);
+      }
+      if (["turn_completed", "files_restored"].includes(event.type)) refreshChangesSoon(cwd);
+    }
+  }
+  set({ views });
+}
+
+function foundUrls(cwd: string, text: string) {
+  const urls = localAddresses(text);
+  const known = get().foundUrls[cwd] ?? [];
+  const fresh = urls.filter((url) => !known.includes(url));
+  if (fresh.length === 0) return;
+  set({ foundUrls: { ...get().foundUrls, [cwd]: [...fresh, ...known].slice(0, 8) } });
+}
+
+async function subscribe(id: string) {
+  const after = get().views[id]?.lastSeq ?? 0;
+  const session = await call("sessions/open", { session_id: id });
+  set(({ sessions, views }) => ({
+    sessions: { ...sessions, [id]: { ...sessions[id], ...session } },
+    views: { ...views, [id]: views[id] ?? emptyView },
+  }));
+  const { events } = await call("sessions/subscribe", { session_id: id, after });
+  // Newer events may have arrived before this answer.
+  waiting = [...events, ...waiting.filter((event) => event.thread_id !== id || event.seq > (events.at(-1)?.seq ?? after))];
+  flush();
+}
+
+export function openSession(id: string | null) {
+  const unread = { ...get().unread };
+  if (id) delete unread[id];
+  set({ active: id, unread, drawer: false, openFile: null, openChange: null });
+  if (!id) return;
+  const cwd = get().sessions[id]?.cwd;
+  if (cwd) {
+    void refreshChanges(cwd);
+    void loadProject(cwd);
+  }
+  if (!get().views[id]) void attempt(() => subscribe(id));
+}
+
+export async function loadProject(cwd: string) {
+  const project = await attempt(() => call("project/info", { cwd }));
+  if (project) set(({ projects }) => ({ projects: { ...projects, [cwd]: project } }));
+}
+
+export async function refreshChanges(cwd: string) {
+  const { scope } = get();
+  try {
+    const changes = await call("workspace/changes", { cwd, scope });
+    if (get().scope === scope) set((state) => ({ changes: { ...state.changes, [cwd]: changes } }));
+  } catch (error) {
+    // This also runs without the user asking for it.
+    if (get().pane === "changes") toast(describeError(error), true);
+  }
+}
+const soon = new Map<string, number>();
+function refreshChangesSoon(cwd: string) {
+  clearTimeout(soon.get(cwd));
+  soon.set(cwd, window.setTimeout(() => void refreshChanges(cwd), 400));
+}
+
+export function send(id: string, command: Command) {
+  return attempt(() => call("sessions/send", { session_id: id, command }));
+}
+
+export const NEW = "new";
+export const emptyDraft: Draft = { text: "", images: [] };
+export function setDraft(key: string, change: Partial<Draft>) {
+  set(({ drafts }) => ({ drafts: { ...drafts, [key]: { ...(drafts[key] ?? emptyDraft), ...change } } }));
+}
+
+/** Sends a message, and starts a session for it if there is none. Returns whether it was sent. */
+export async function sendMessage(text: string, images: ImageData[] = []): Promise<boolean> {
+  let id = get().active;
+  if (!id) {
+    const { folder: cwd, mode, newModel, newEffort } = get();
+    if (!cwd) {
+      toast("Choose a project folder first.", true);
+      return false;
+    }
+    const model = newModel ?? undefined;
+    const effort = newEffort ?? undefined;
+    const session = await attempt(() => call("sessions/start", { cwd, mode, model, effort }));
+    if (!session) return false;
+    id = session.session_id;
+    set((state) => ({
+      sessions: { ...state.sessions, [session.session_id]: session },
+      newModel: null,
+      newEffort: null,
+    }));
+    openSession(id);
+  }
+  const session = id;
+  const queue = (change: (queued: string[]) => string[]) =>
+    set(({ views }) => {
+      const view = views[session] ?? emptyView;
+      return { views: { ...views, [session]: { ...view, queued: change(view.queued) } } };
+    });
+  queue((queued) => [...queued, text]);
+  try {
+    const command: Command = { type: "send_message", text, images };
+    await call("sessions/send", { session_id: session, command });
+    return true;
+  } catch (error) {
+    queue((queued) => queued.filter((_, at) => at !== queued.lastIndexOf(text)));
+    toast(describeError(error), true);
+    return false;
+  }
+}
+
+export function answer(session: string, approval_id: string, decision: Decision) {
+  return send(session, { type: "resolve_approval", approval_id, decision });
+}
+
+export function setMode(mode: Mode) {
+  const { active } = get();
+  if (active) void send(active, { type: "set_mode", mode });
+  else set({ mode });
+}
+
+export function configure(change: { model?: string; effort?: Effort }) {
+  const { active } = get();
+  if (active) return void send(active, { type: "configure", ...change });
+  if (change.model) set({ newModel: change.model });
+  if (change.effort) set({ newEffort: change.effort });
+}
+
+export async function trust(cwd: string, trusted: boolean) {
+  await attempt(() => call("project/trust", { cwd, trusted }));
+  await loadProject(cwd);
+}
+
+export async function branch(id: string) {
+  const session = await attempt(() => call("sessions/branch", { session_id: id }));
+  if (!session) return;
+  set(({ sessions }) => ({ sessions: { ...sessions, [session.session_id]: session } }));
+  openSession(session.session_id);
+  toast("This is a copy. The first session stays as it is.");
+}
+
+export async function archive(id: string, archived: boolean) {
+  const done = await attempt(async () => {
+    await call("sessions/archive", { session_id: id, archived });
+    return true;
+  });
+  const session = get().sessions[id];
+  if (!done || !session) return;
+  set(({ sessions }) => ({ sessions: { ...sessions, [id]: { ...session, archived } } }));
+  if (archived && get().active === id) openSession(null);
+}
+
+export async function pickFolder() {
+  const cwd = await attempt(() => call("app/pick_folder", {}));
+  if (cwd) chooseFolder(cwd);
+}
+export function chooseFolder(cwd: string) {
+  set({ folder: cwd, newModel: null, newEffort: null });
+  void loadProject(cwd);
+}
+
+/** The folder that the panes beside the chat show. */
+export function useFolder(): string | null {
+  return useStore(({ active, sessions, folder }) => (active ? (sessions[active]?.cwd ?? null) : folder));
+}
+
+export function sessionTitle(session: Pick<SessionInfo, "name" | "preview">): string {
+  return session.name || session.preview.split("\n")[0]?.trim() || "New session";
+}
+
+export function togglePane(pane: Pane) {
+  set((state) => ({ pane: state.pane === pane ? null : pane }));
+}
+
+export function showFile(path: string) {
+  set({ pane: "files", openFile: path });
+}
+
+export function addComment(cwd: string, comment: Comment) {
+  set(({ comments }) => ({ comments: { ...comments, [cwd]: [...(comments[cwd] ?? []), comment] } }));
+}
+export function removeComment(cwd: string, id: string) {
+  set(({ comments }) => ({
+    comments: { ...comments, [cwd]: (comments[cwd] ?? []).filter((comment) => comment.id !== id) },
+  }));
+}
+export async function sendComments(cwd: string) {
+  const comments = get().comments[cwd] ?? [];
+  if (comments.length === 0 || !(await sendMessage(commentsMessage(comments)))) return;
+  set((state) => ({ comments: { ...state.comments, [cwd]: [] } }));
+}
+
+export async function openTerminal(
+  cwd: string,
+  options: { title?: string; command?: import("./api").ProgramCommand; folder?: string } = {},
+) {
+  const { title, command, folder } = options;
+  const terminal = await attempt(() =>
+    call("terminal/open", { cwd, folder, cols: 80, rows: 24, title, command }),
+  );
+  if (!terminal) return;
+  set((state) => ({
+    terminals: [...state.terminals, terminal],
+    terminal: { ...state.terminal, [cwd]: terminal.terminal_id },
+  }));
+}
+
+export function closeTerminal(id: string) {
+  const { terminals, terminal } = get();
+  const closed = terminals.find((t) => t.terminal_id === id);
+  if (closed?.ended === undefined) void attempt(() => call("terminal/close", { terminal_id: id }));
+  const left = terminals.filter((t) => t.terminal_id !== id);
+  const cwd = closed?.cwd ?? "";
+  const next = left.findLast((t) => t.cwd === cwd)?.terminal_id;
+  set({
+    terminals: left,
+    terminal: terminal[cwd] === id ? { ...terminal, [cwd]: next ?? "" } : terminal,
+  });
+}
+
+const UNCOMMITTED =
+  "the changes that are not committed yet. If there are none, the commits of this branch that the main branch does not have.";
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+  /** Whether it takes text after its name. */
+  takesText?: boolean;
+  run: (text: string) => void;
+}
+
+/** What `/` offers in the prompt box. */
+export function slashCommands(active: string | null, project?: ProjectInfo): SlashCommand[] {
+  const own: SlashCommand[] = [];
+  if (active) {
+    own.push(
+      {
+        name: "undo",
+        description: "Take back the last turn, with its changes to files. /undo files keeps the chat",
+        takesText: true,
+        run: (text) => void send(active, { type: "undo", conversation: text.trim() !== "files" }),
+      },
+      {
+        name: "redo",
+        description: "Bring back the files that the last undo changed",
+        run: () => void send(active, { type: "redo" }),
+      },
+      {
+        name: "compact",
+        description: "Replace the conversation with a summary, to make room",
+        run: () => void send(active, { type: "compact" }),
+      },
+      {
+        name: "rename",
+        description: "Name this session",
+        takesText: true,
+        run: (name) => {
+          if (name.trim()) void send(active, { type: "rename", name: name.trim() });
+        },
+      },
+      {
+        name: "branch",
+        description: "Go on in a copy, and keep this session as it is",
+        run: () => void branch(active),
+      },
+      { name: "new", description: "Start a new session", run: () => openSession(null) },
+    );
+  }
+  const prompt = (text: string, more: string) => void sendMessage(more.trim() ? `${text}\n\n${more.trim()}` : text);
+  own.push(
+    {
+      name: "commit",
+      description: "Commit the changes",
+      takesText: true,
+      run: (more) => prompt(COMMIT, more),
+    },
+    {
+      name: "review",
+      description: "Look for bugs in the current changes, or in what you name",
+      takesText: true,
+      run: (what) => void sendMessage(`${REVIEW}${what.trim() || UNCOMMITTED}`),
+    },
+    {
+      name: "init",
+      description: "Write an AGENTS.md that tells Pony about this project",
+      takesText: true,
+      run: (more) => prompt(INIT, more),
+    },
+  );
+  const skills = (project?.skills ?? []).filter(({ name }) => !own.some((c) => c.name === name));
+  return [
+    ...own,
+    ...skills.map(({ name, description }) => ({
+      name,
+      description,
+      takesText: true,
+      run: (text: string) =>
+        void sendMessage(`Use the skill ${name}.${text.trim() ? ` ${text.trim()}` : ""}`),
+    })),
+  ];
+}

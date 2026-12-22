@@ -1,0 +1,114 @@
+name: Desktop app
+
+on:
+  push:
+    branches: [main]
+    paths: ["apps/**", "crates/**", "Cargo.*", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["apps/**", ".github/workflows/app.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interface:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/*/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            apps/desktop/target
+          key: app-windows-${{ hashFiles('Cargo.lock', 'apps/desktop/Cargo.lock', 'rust-toolchain.toml') }}
+      - run: npm ci --prefix apps/ui
+      - run: npm ci --prefix apps/desktop/e2e
+      - name: Build pony
+        run: |
+          cargo build --release --locked --package pony-cli
+          mkdir apps/desktop/binaries
+          cp target/release/pony.exe apps/desktop/binaries/pony-x86_64-pc-windows-msvc.exe
+      - name: Compare the interface's types with the protocol
+        run: |
+          target/release/pony.exe schema > "$RUNNER_TEMP/schema.json"
+          npm run --prefix apps/ui protocol -- "$RUNNER_TEMP/schema.json"
+          git diff --exit-code apps/ui/src/protocol.gen.ts
+      - name: Build the app and its installer
+        working-directory: apps/desktop
+        run: ../ui/node_modules/.bin/tauri build --config tauri.release.json --bundles nsis -- --locked
+      - run: cargo fmt --check
+        working-directory: apps/desktop
+      - run: cargo clippy --release --all-targets --locked
+        working-directory: apps/desktop
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pony-desktop-windows
+          path: apps/desktop/target/release/bundle/nsis/*.exe
+      - name: Install it, also while its background process runs
+        shell: pwsh
+        run: |
+          $installer = (Get-Item apps/desktop/target/release/bundle/nsis/*.exe).FullName
+          $folder = "$env:LOCALAPPDATA\Pony"
+          Start-Process $installer /S -Wait
+          Get-ChildItem $folder
+          Start-Process "$folder\pony.exe" 'daemon', 'run' -WindowStyle Hidden
+          for ($i = 0; -not (& "$folder\pony.exe" daemon status | Select-String 'Runs as'); $i++) {
+            if ($i -gt 20) { throw 'the background process did not start' }
+            Start-Sleep 1
+          }
+          (Get-Item "$folder\pony.exe").LastWriteTime = '2000-01-01'
+          Start-Process $installer /S -Wait
+          if (Get-Process pony -ErrorAction Ignore) { throw 'the background process still runs' }
+          if ((Get-Item "$folder\pony.exe").LastWriteTime.Year -eq 2000) { throw 'pony was not replaced' }
+      - name: Let the test control the app's window
+        # WebView2 ignores the environment variable for this in elevated processes, as here.
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'pony-desktop.exe' '--remote-debugging-port=0'
+      - name: Do a whole task in the installed app
+        run: node apps/desktop/e2e/run.mjs "$LOCALAPPDATA/Pony/pony-desktop.exe"
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

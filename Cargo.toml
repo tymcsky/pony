@@ -23,6 +23,7 @@ pony-mcp = { path = "crates/pony-mcp" }
 pony-tools = { path = "crates/pony-tools" }
 pony-workspace = { path = "crates/pony-workspace" }
 pony-engine = { path = "crates/pony-engine" }
+pony-app = { path = "crates/pony-app" }
 pony-daemon = { path = "crates/pony-daemon" }
 
 anthropic = "0.4"

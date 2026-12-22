@@ -1,0 +1,218 @@
+// Does a whole task in the real app, with a stand-in for the model.
+//
+//   node run.mjs path/to/pony-desktop.exe      Windows, where the window can be controlled
+//   node run.mjs --bridge path/to/bridge path/to/pony      a browser, while `npm run dev` runs in apps/ui
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+import { call, say, startModel } from "./model.mjs";
+
+const args = process.argv.slice(2);
+const bridge = args[0] === "--bridge";
+const shots = process.env.SHOTS ?? join(tmpdir(), "pony-shots");
+mkdirSync(shots, { recursive: true });
+
+const folder = realpathSync.native(mkdtempSync(join(tmpdir(), "pony-e2e-")));
+const home = join(folder, "home");
+const project = join(folder, "sums");
+mkdirSync(home);
+mkdirSync(project);
+writeFileSync(join(project, "sums.txt"), "1 + 1 = 3\n2 + 2 = 4\n");
+const git = (...rest) => execFileSync("git", rest, { cwd: project });
+git("init", "--quiet", "--initial-branch=main");
+git("add", ".");
+git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "Start");
+
+// The page of the project's "dev server".
+const site = createServer((_, response) => {
+  response.writeHead(200, { "content-type": "text/html" }).end("<h1>Sums that add up</h1>");
+});
+await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+const address = `http://localhost:${site.address().port}`;
+
+const model = await startModel([
+  call("read_file", { path: "sums.txt" }),
+  call("edit_file", { path: "sums.txt", old_text: "1 + 1 = 3", new_text: "1 + 1 = 2" }),
+  call("shell", { command: `echo "The page is on ${address}/"` }),
+  say("The first sum was wrong. It is **2** now."),
+  call("ask_user", { question: "Which sums are next?", choices: [{ label: "Harder ones", explanation: "With three numbers." }, { label: "None" }] }),
+  say("I changed it as you asked."),
+]);
+writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
+
+const env = { ...process.env, PONY_HOME: home };
+let app;
+let browser;
+let page;
+
+async function open() {
+  if (bridge) {
+    app = spawn(args[1], [args[2]], { env, stdio: ["ignore", "pipe", "inherit"] });
+    const url = await new Promise((resolve) => app.stdout.once("data", (data) => resolve(String(data).trim())));
+    browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
+    page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+    await page.goto(url);
+    return;
+  }
+  const data = join(folder, "webview");
+  // The browser writes the port that it chose into this file.
+  const chosen = join(data, "EBWebView", "DevToolsActivePort");
+  rmSync(chosen, { force: true });
+  app = spawn(args[0], [], {
+    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0", WEBVIEW2_USER_DATA_FOLDER: data },
+    stdio: "inherit",
+  });
+  let problem;
+  for (let round = 0; round < 60; round++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (app.exitCode !== null) throw new Error(`The app ended with exit code ${app.exitCode}.`);
+    try {
+      const port = readFileSync(chosen, "utf8").split("\n")[0].trim();
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      page = browser.contexts()[0].pages()[0];
+      if (page) return;
+      problem = new Error("The browser has no page.");
+      await browser.close();
+    } catch (error) {
+      problem = error;
+    }
+  }
+  throw problem;
+}
+
+async function close() {
+  await browser?.close().catch(() => {});
+  app?.kill();
+  await new Promise((resolve) => (app && app.exitCode === null && !app.signalCode ? app.once("exit", resolve) : resolve()));
+}
+
+const errors = [];
+let current = "start";
+const failed = (text) => {
+  // On Windows, Tauri's own script also runs in the frame of the preview, where it finds nothing.
+  const known = current.includes("preview") && text.endsWith("Cannot read properties of undefined (reading 'plugins')");
+  if (!known) errors.push(`${current}: ${text}`);
+};
+const shot = async (name) => page.screenshot({ path: join(shots, `${name}.png`) });
+const step = async (name, work) => {
+  const start = Date.now();
+  current = name;
+  await work();
+  console.log(`ok  ${name} (${Date.now() - start} ms)`);
+};
+
+try {
+  await open();
+  page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
+  page.on("pageerror", (error) => failed(String(error)));
+  page.on("console", (message) => message.type() === "error" && failed(message.text()));
+
+  await step("the app starts and shows the page for a new session", async () => {
+    // The dialog for folders belongs to the system, so the folder is set as if it was chosen before.
+    await page.addInitScript((folder) => {
+      if (window !== top || localStorage.getItem("pony.preferences")?.includes("sums")) return;
+      localStorage.setItem("pony.preferences", JSON.stringify({ folder }));
+    }, project);
+    await page.reload();
+    await page.getByText("What's next in sums?").waitFor();
+    await page.getByRole("button", { name: /Model and effort/ }).getByText("local").waitFor();
+    await shot("1-new");
+  });
+  await step("a message starts a session, which asks before it changes a file", async () => {
+    await page.getByLabel("Message").fill("Fix the sums");
+    await page.keyboard.press("Enter");
+    await page.getByText("Make this change?").waitFor();
+    await shot("2-question");
+    assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /= 3/);
+    await page.getByRole("button", { name: "Allow once" }).click();
+  });
+  await step("the command runs after it was allowed", async () => {
+    // The command only reads in some shells, and does not need an answer there.
+    const question = page.getByText("Run this command?");
+    const answer = page.getByText("The first sum was wrong.");
+    await question.or(answer).first().waitFor();
+    if (await question.isVisible()) await page.getByRole("button", { name: "Allow once" }).click();
+    await answer.waitFor();
+    assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /1 \+ 1 = 2/);
+  });
+  await step("the changes can be reviewed", async () => {
+    await page.keyboard.press("Control+Shift+D");
+    const line = page.locator(".panel tr.added", { hasText: "1 + 1 = 2" });
+    await line.waitFor();
+    await line.hover();
+    await line.getByRole("button").click();
+    await page.getByLabel("Comment", { exact: true }).fill("Say why.");
+    await page.keyboard.press("Enter");
+    await shot("3-review");
+    await page.getByRole("button", { name: "Send to Pony" }).click();
+    await page.getByRole("button", { name: "Harder ones With three numbers." }).waitFor();
+    await shot("3-choices");
+    await page.getByRole("button", { name: "Harder ones" }).click();
+    await page.getByText("I changed it as you asked.").waitFor();
+    assert.match(JSON.stringify(model.requests.at(-1).messages.at(-1)), /Harder ones/);
+    assert.match(JSON.stringify(model.requests.at(-1).messages), /sums\.txt, line 1.*Say why\./);
+  });
+  await step("the terminal runs a command", async () => {
+    await page.keyboard.press("Control+Backquote");
+    const rows = page.locator(".terminal .xterm-rows");
+    await rows.waitFor();
+    await page.locator(".terminal textarea").focus();
+    // The shell has to be ready.
+    await page.waitForFunction(() => document.querySelector(".xterm-rows")?.textContent.trim());
+    await page.keyboard.type("git status --short > seen.txt; echo do''ne");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /(^|[^'])done/.test(document.querySelector(".xterm-rows")?.textContent ?? ""));
+    assert.match(readFileSync(join(project, "seen.txt")).toString().replaceAll("\0", ""), /M sums\.txt/);
+    await shot("4-terminal");
+  });
+  await step("the preview shows the page that the output named", async () => {
+    await page.keyboard.press("Control+Shift+KeyB");
+    await page.getByRole("button", { name: `Open ${address}` }).click();
+    await page.frameLocator("iframe").getByText("Sums that add up").waitFor();
+    await shot("5-preview");
+  });
+  await step("a file can be edited", async () => {
+    await page.keyboard.press("Control+Shift+KeyF");
+    await page.getByRole("button", { name: "sums.txt", exact: true }).click();
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    const text = page.getByLabel("Text of sums.txt");
+    await text.fill("1 + 1 = 2\n2 + 2 = 4\n3 + 3 = 6\n");
+    await page.keyboard.press("Control+KeyS");
+    await text.waitFor({ state: "detached" });
+    assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /3 \+ 3 = 6/);
+    await shot("6-file");
+  });
+  await step("the session is still there after the app was closed", async () => {
+    await close();
+    await open();
+    page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
+    await page.getByRole("button", { name: /Fix the sums/ }).first().click();
+    await page.getByText("I changed it as you asked.").waitFor();
+    await shot("7-again");
+  });
+  assert.deepEqual(errors, []);
+} catch (error) {
+  await shot("failure").catch(() => {});
+  console.error(errors.join("\n"));
+  process.exitCode = 1;
+  console.error(error);
+} finally {
+  await close().catch(() => {});
+  const pony = bridge ? args[2] : join(args[0], "..", process.platform === "win32" ? "pony.exe" : "pony");
+  if (existsSync(pony)) execFileSync(pony, ["daemon", "stop"], { env, stdio: "inherit" });
+  const log = join(home, "daemon", "log");
+  if (process.exitCode && existsSync(log)) console.error(readFileSync(log, "utf8"));
+  model.close();
+  site.closeAllConnections();
+  site.close();
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    // The browser can hold on to its files for a while.
+    console.warn(`${folder} is left: ${error.message}`);
+  }
+}
