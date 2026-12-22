@@ -111,6 +111,21 @@ max_running = 4          # how many work at the same time
 copies = true            # false lets those that change files take turns in the project itself
 ```
 
+You can describe agents of your own in `.pony/agents/<name>.md`, in the project or in your user
+folder. Files in `.claude/agents` work too. The model then finds them as further kinds of agents:
+
+```markdown
+---
+name: reviewer
+description: Reviews a change before it is committed
+tools: read_file, grep, glob
+---
+Look for mistakes in the logic and for missing tests. Name the file and line of each one.
+```
+
+Without `tools` it has all of them. It gets no copy of the project if none of its tools can change
+anything. `model` in such a file has no effect yet.
+
 ## Background process
 
 `pony daemon` is for the desktop app. This process holds the sessions, so that their work goes on

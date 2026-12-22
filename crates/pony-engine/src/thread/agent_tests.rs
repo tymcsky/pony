@@ -8,6 +8,7 @@ use super::{
     tests::{Client, Fixture, Script, Step, read, results, write},
     *,
 };
+use crate::{Roles, settings::AgentSettings};
 use pony_tools::{Shell, ToolContext};
 
 fn fixture(
@@ -28,7 +29,10 @@ fn fixture(
 
 fn with_agents(f: &Fixture) -> ThreadConfig {
     ThreadConfig {
-        agents: Some(Arc::new(Agents::new(4, true))),
+        agents: Some(Arc::new(Agents::new(
+            &AgentSettings::default(),
+            Roles::default(),
+        ))),
         ..f.config()
     }
 }
@@ -415,4 +419,47 @@ async fn work_in_a_sandboxed_copy_asks_once_for_everything() {
     client.decide(&approval.id, Decision::Allow);
     client.turn().await;
     assert!(f.root.join("c.txt").exists() && f.root.join("d.txt").exists());
+}
+
+#[tokio::test]
+async fn an_agent_of_the_users_own_kind_has_only_its_tools() {
+    let f = fixture(
+        vec![
+            Step::Call(vec![
+                agent("one", "TASK-1", "reviewer"),
+                agent("two", "TASK-2", "unknown"),
+            ]),
+            Step::Say("Done."),
+        ],
+        vec![(
+            "TASK-1",
+            vec![
+                Step::Call(vec![read("a.txt"), ("shell", json!({"command": "echo x"}))]),
+                Step::Say("fine"),
+            ],
+        )],
+        None,
+    );
+    let folder = f.root.join(".pony/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = "---\nname: reviewer\ndescription: x\ntools: Read\n---\nBe strict.";
+    std::fs::write(folder.join("reviewer.md"), text).unwrap();
+    let mut config = with_agents(&f);
+    let roles = Roles::load(&config.home, None, &f.root);
+    let agents = Agents::new(&AgentSettings::default(), roles);
+    config.agents = Some(Arc::new(agents));
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    client.turn().await;
+    let requests = f.requests();
+    let last = requests.iter().rfind(|m| m[0].text().contains("TASK-1"));
+    let last = last.unwrap();
+    assert!(last[0].text().contains("Be strict."));
+    let answers = results(&last[2]);
+    assert!(!answers[0].2 && answers[1].1.contains("no tool named shell"));
+    let answers = main_requests(&f)[1][2].clone();
+    let answers = results(&answers);
+    assert_eq!(answers[0].1, "fine");
+    assert!(answers[1].1.contains("explore, work, reviewer"));
+    assert_eq!(client.thread.agents()[0].kind, "reviewer");
 }

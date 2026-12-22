@@ -25,10 +25,10 @@ use tokio::sync::{OnceCell, Semaphore, mpsc::UnboundedReceiver, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, Gate, Lane, Skills, Thread, ThreadConfig,
+    Approvals, Gate, Lane, Role, Roles, Skills, Thread, ThreadConfig,
     hooks::Hooks,
     prompt,
-    settings::ModelSettings,
+    settings::{AgentSettings, ModelSettings},
     thread::Shared,
     worktree::{self, Worktree},
 };
@@ -59,13 +59,6 @@ impl Kind {
         match self {
             Kind::Explore => "explore",
             Kind::Work => "work",
-        }
-    }
-
-    fn named(name: &str) -> Self {
-        match name {
-            "explore" => Kind::Explore,
-            _ => Kind::Work,
         }
     }
 }
@@ -104,6 +97,8 @@ pub struct Agents {
     changing: Semaphore,
     /// Whether agents that change files get a copy of the project.
     copies: bool,
+    /// The kinds that the user added.
+    roles: Roles,
     /// Copies are made one after the other. The first one also removes old ones.
     copying: tokio::sync::Mutex<bool>,
     /// Whether the user wrote something that the parent has not seen. The parent then stops waiting.
@@ -113,6 +108,7 @@ pub struct Agents {
 
 struct Agent {
     kind: Kind,
+    role: Option<Role>,
     info: Mutex<AgentInfo>,
     thread: Mutex<Option<Thread>>,
     /// `None` if it works in the project itself.
@@ -132,15 +128,14 @@ struct Report {
 }
 
 impl Agents {
-    /// At most `max_running` agents work at the same time. With `copies`, those that change files
-    /// do so in copies of the project, or else one after the other.
-    pub fn new(max_running: usize, copies: bool) -> Self {
+    pub fn new(settings: &AgentSettings, roles: Roles) -> Self {
         Agents {
             base: OnceLock::new(),
             list: Mutex::default(),
-            places: Semaphore::new(max_running.max(1)),
+            places: Semaphore::new(settings.max_running.max(1)),
             changing: Semaphore::new(1),
-            copies,
+            copies: settings.copies,
+            roles,
             copying: tokio::sync::Mutex::default(),
             user_waits: watch::Sender::new(false),
             closing: CancellationToken::new(),
@@ -197,9 +192,31 @@ impl Agents {
             if info.state.is_active() {
                 info.state = AgentState::Stopped;
             }
-            Arc::new(Agent::new(info))
+            let (kind, role) = self.kind(&info.kind).unwrap_or((Kind::Explore, None));
+            Arc::new(Agent::new(info, kind, role))
         });
         self.list.lock().unwrap().extend(known);
+    }
+
+    /// What the name of a kind stands for.
+    fn kind(&self, name: &str) -> Option<(Kind, Option<Role>)> {
+        for kind in [Kind::Explore, Kind::Work] {
+            if kind.as_str() == name {
+                return Some((kind, None));
+            }
+        }
+        let role = self.roles.find(name)?;
+        let kind = match role.only_reads() {
+            true => Kind::Explore,
+            false => Kind::Work,
+        };
+        Some((kind, Some(role.clone())))
+    }
+
+    fn kinds(&self) -> Vec<&str> {
+        let own = [Kind::Explore, Kind::Work].map(Kind::as_str);
+        let added = self.roles.all.iter().map(|role| role.name.as_str());
+        own.into_iter().chain(added).collect()
     }
 
     fn base(&self) -> &Base {
@@ -292,7 +309,9 @@ impl Agents {
     }
 
     /// Starts an agent. It works until its task is done, whether or not anybody waits for it.
-    fn start(self: &Arc<Self>, name: &str, kind: Kind, task: &str) -> Result<Arc<Agent>, String> {
+    fn start(self: &Arc<Self>, name: &str, kind: &str, task: &str) -> Result<Arc<Agent>, String> {
+        let (does, role) = self.kind(kind).ok_or("There is no such kind of agent.")?;
+        let first = prompt::agent_task(role.as_ref(), does == Kind::Explore, task);
         let agent = {
             let mut list = self.list.lock().unwrap();
             if list.iter().any(|agent| agent.info().name == name) {
@@ -306,22 +325,26 @@ impl Agents {
                     "This session has already started {MAX_AGENTS} agents, which is the limit."
                 ));
             }
-            let first = task.trim().lines().next().unwrap_or_default();
-            let agent = Arc::new(Agent::new(AgentInfo {
-                id: pony_protocol::new_id(),
-                name: name.into(),
-                kind: kind.as_str().into(),
-                task: first.chars().take(200).collect(),
-                copy: None,
-                state: AgentState::Waiting,
-                usage: Usage::default(),
-                cost_usd: 0.0,
-                cost_incomplete: false,
-            }));
+            let line = task.trim().lines().next().unwrap_or_default();
+            let agent = Arc::new(Agent::new(
+                AgentInfo {
+                    id: pony_protocol::new_id(),
+                    name: name.into(),
+                    kind: kind.into(),
+                    task: line.chars().take(200).collect(),
+                    copy: None,
+                    state: AgentState::Waiting,
+                    usage: Usage::default(),
+                    cost_usd: 0.0,
+                    cost_incomplete: false,
+                },
+                does,
+                role,
+            ));
             list.push(agent.clone());
             agent
         };
-        self.begin(&agent, prompt::agent_task(kind == Kind::Explore, task));
+        self.begin(&agent, first);
         Ok(agent)
     }
 
@@ -390,10 +413,12 @@ impl Agents {
         let parent = base.parent.upgrade().ok_or("The session is closed.")?;
         let (model, effort) = parent.model();
         let read_only = agent.kind == Kind::Explore;
-        let tools = base
-            .tools
-            .iter()
-            .filter(|tool| !(read_only && FOR_CHANGES.contains(&tool.spec().name.as_str())));
+        let tools = base.tools.iter().filter(|tool| {
+            let name = &tool.spec().name;
+            let role = agent.role.as_ref();
+            role.is_none_or(|role| role.may_use(name))
+                && !(read_only && FOR_CHANGES.contains(&name.as_str()))
+        });
         let copy = agent.copy.get().and_then(Option::as_ref);
         let (root, sandbox) = match copy {
             Some(copy) => (&copy.files.root, &copy.sandbox),
@@ -647,13 +672,14 @@ impl Agents {
 }
 
 impl Agent {
-    fn new(info: AgentInfo) -> Self {
+    fn new(info: AgentInfo, kind: Kind, role: Option<Role>) -> Self {
         let report = (!matches!(info.state, AgentState::Waiting)).then(|| Report {
             text: String::new(),
             state: info.state,
         });
         Agent {
-            kind: Kind::named(&info.kind),
+            kind,
+            role,
             info: Mutex::new(info),
             thread: Mutex::default(),
             copy: OnceCell::new(),
