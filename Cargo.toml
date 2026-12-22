@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+poney-protocol = { path = "crates/poney-protocol" }
+poney-store = { path = "crates/poney-store" }
+poney-providers = { path = "crates/poney-providers" }
+poney-tools = { path = "crates/poney-tools" }
+poney-engine = { path = "crates/poney-engine" }
+
+anthropic = "0.4"
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.23"
+clap = { version = "4", features = ["derive"] }
+crossterm = { version = "0.29", features = ["event-stream"] }
+dirs = "7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+globset = "0.4"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+keyring = "4"
+nix = { version = "0.32", features = ["signal"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+ratatui = "0.30"
+rpassword = "7"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "3"
+tempfile = "3"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+toml = "1"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v7"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

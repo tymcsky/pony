@@ -1,0 +1,232 @@
+use anthropic::transport::mock::MockHttpClient;
+use poney_protocol::{Effort, model::ToolSpec};
+use tokio::sync::mpsc::unbounded_channel;
+
+use super::*;
+
+fn events(blocks: &[(Value, Vec<Value>)], stop_reason: &str) -> Vec<(&'static str, Value)> {
+    let mut events = vec![(
+        "message_start",
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6",
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 10, "output_tokens": 1,
+                "cache_read_input_tokens": 200, "cache_creation_input_tokens": 30},
+        }}),
+    )];
+    for (index, (block, deltas)) in blocks.iter().enumerate() {
+        events.push((
+            "content_block_start",
+            json!({"type": "content_block_start", "index": index, "content_block": block}),
+        ));
+        for delta in deltas {
+            events.push((
+                "content_block_delta",
+                json!({"type": "content_block_delta", "index": index, "delta": delta}),
+            ));
+        }
+        events.push((
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": index}),
+        ));
+    }
+    events.push((
+        "message_delta",
+        json!({"type": "message_delta",
+            "delta": {"stop_reason": stop_reason, "stop_sequence": null},
+            "usage": {"output_tokens": 25}}),
+    ));
+    events.push(("message_stop", json!({"type": "message_stop"})));
+    events
+}
+
+fn tool_call(json: &str) -> (Value, Vec<Value>) {
+    (
+        json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {}}),
+        vec![json!({"type": "input_json_delta", "partial_json": json})],
+    )
+}
+
+fn thinking() -> (Value, Vec<Value>) {
+    (
+        json!({"type": "thinking", "thinking": "", "signature": ""}),
+        vec![
+            json!({"type": "thinking_delta", "thinking": "Look first."}),
+            json!({"type": "signature_delta", "signature": "sig=="}),
+        ],
+    )
+}
+
+fn text(text: &str) -> (Value, Vec<Value>) {
+    (
+        json!({"type": "text", "text": ""}),
+        vec![json!({"type": "text_delta", "text": text})],
+    )
+}
+
+async fn send(
+    mock: &MockHttpClient,
+    messages: &[Message],
+) -> (Result<ModelReply, ProviderError>, Vec<StreamPart>) {
+    let tools = [ToolSpec {
+        name: "shell".into(),
+        description: "Runs a command".into(),
+        input_schema: json!({"type": "object"}),
+    }];
+    let request = ModelRequest {
+        model: "claude-opus-5-6",
+        effort: Effort::High,
+        system: "Be useful.",
+        tools: &tools,
+        messages,
+    };
+    let (sender, mut receiver) = unbounded_channel();
+    let result = Anthropic::new(mock.client()).send(request, &sender).await;
+    drop(sender);
+    let mut parts = Vec::new();
+    while let Some(part) = receiver.recv().await {
+        parts.push(part);
+    }
+    (result, parts)
+}
+
+fn hello() -> Message {
+    Message::user(vec![Block::Text { text: "hi".into() }])
+}
+
+#[tokio::test]
+async fn a_reply_is_streamed_and_replayed_unchanged() {
+    let mock = MockHttpClient::new();
+    let blocks = [
+        thinking(),
+        text("Running it."),
+        tool_call(r#"{"command":"ls"}"#),
+    ];
+    mock.push_events(events(&blocks, "tool_use"));
+    let (reply, parts) = send(&mock, &[hello()]).await;
+    let reply = reply.unwrap();
+    assert_eq!(
+        parts,
+        [
+            StreamPart::Reasoning("Look first.".into()),
+            StreamPart::Text("Running it.".into()),
+            StreamPart::ToolCall {
+                name: "shell".into()
+            },
+        ]
+    );
+    assert_eq!(reply.stop, Stop::ToolUse);
+    let expected = Usage {
+        input: 10,
+        output: 25,
+        cache_read: 200,
+        cache_write: 30,
+    };
+    assert_eq!(reply.usage, expected);
+    let call = reply.message.tool_uses().next().unwrap();
+    assert_eq!(call.input, &json!({"command": "ls"}));
+
+    mock.push_events(events(&[text("Done.")], "end_turn"));
+    let result = Message::user(vec![Block::ToolResult {
+        tool_use_id: "toolu_1".into(),
+        text: "a.txt".into(),
+        image: None,
+        is_error: false,
+    }]);
+    let (second, _) = send(&mock, &[hello(), reply.message, result]).await;
+    second.unwrap();
+
+    let requests = mock.requests();
+    let (first, second) = (requests[0].json(), requests[1].json());
+    for fixed in ["system", "tools"] {
+        assert_eq!(first[fixed], second[fixed]);
+    }
+    assert_eq!(first["messages"][0], second["messages"][0]);
+    let replayed = &second["messages"][1]["content"];
+    assert_eq!(replayed[0]["thinking"], "Look first.");
+    assert_eq!(replayed[0]["signature"], "sig==");
+    assert_eq!(replayed[2]["input"]["command"], "ls");
+    assert_eq!(second["messages"][2]["content"][0]["type"], "tool_result");
+    assert_eq!(first["output_config"]["effort"], "high");
+    assert_eq!(first["thinking"]["type"], "adaptive");
+    assert_eq!(first["stream"], true);
+}
+
+#[tokio::test]
+async fn malformed_tool_input_is_kept_visible() {
+    let mock = MockHttpClient::new();
+    mock.push_events(events(&[tool_call(r#"{"command":"l"#)], "max_tokens"));
+    let (reply, _) = send(&mock, &[hello()]).await;
+    let reply = reply.unwrap();
+    assert_eq!(reply.stop, Stop::MaxTokens);
+    let call = reply.message.tool_uses().next().unwrap();
+    assert_eq!(call.input["INVALID_JSON"], r#"{"command":"l"#);
+}
+
+#[tokio::test]
+async fn calls_from_before_a_fallback_are_dropped() {
+    let mock = MockHttpClient::new();
+    let switch = (
+        json!({"type": "fallback", "from": {"model": "claude-opus-5-6"},
+            "to": {"model": "claude-opus-4-8"},
+            "trigger": {"type": "refusal", "category": null}}),
+        vec![],
+    );
+    let blocks = [
+        thinking(),
+        text("Let me"),
+        tool_call("{}"),
+        switch,
+        text("Hello"),
+    ];
+    mock.push_events(events(&blocks, "end_turn"));
+    let (reply, _) = send(&mock, &[hello()]).await;
+    let message = reply.unwrap().message;
+    assert_eq!(message.tool_uses().count(), 0);
+    let raw = message.raw.unwrap().content;
+    let kinds: Vec<_> = (raw.as_array().unwrap().iter())
+        .map(|block| block["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["text", "fallback", "text"]);
+}
+
+#[tokio::test]
+async fn a_rejected_key_is_a_credentials_error() {
+    let mock = MockHttpClient::new();
+    let body = json!({"type": "error",
+        "error": {"type": "authentication_error", "message": "invalid x-api-key"}});
+    mock.push_json(401, body);
+    let (reply, _) = send(&mock, &[hello()]).await;
+    let error = reply.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Credentials);
+    assert!(!error.retryable);
+}
+
+#[tokio::test]
+async fn an_error_inside_the_stream_can_be_retried() {
+    let mock = MockHttpClient::new();
+    let mut partial = events(&[text("Hal")], "end_turn");
+    partial.truncate(3);
+    let error = json!({"type": "error",
+        "error": {"type": "overloaded_error", "message": "Overloaded"}});
+    partial.push(("error", error));
+    mock.push_events(partial);
+    let (reply, parts) = send(&mock, &[hello()]).await;
+    let error = reply.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unavailable);
+    assert!(error.retryable);
+    assert_eq!(parts, [StreamPart::Text("Hal".into())]);
+}
+
+#[test]
+fn optional_fields_are_only_sent_to_anthropic() {
+    let request = ModelRequest {
+        model: "claude-opus-5-6",
+        effort: Effort::Medium,
+        system: "",
+        tools: &[],
+        messages: &[],
+    };
+    assert_eq!(request_body(&request, true)["fallbacks"], "default");
+    assert!(request_body(&request, false).get("fallbacks").is_none());
+}

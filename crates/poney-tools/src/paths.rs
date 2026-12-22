@@ -1,0 +1,158 @@
+//! Finding out which file a path really means.
+
+use std::{
+    ffi::OsString,
+    io,
+    path::{Component, Path, PathBuf},
+};
+
+/// Like [`std::fs::canonicalize`], but without the `\\?\` prefix that Windows adds.
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(text) = path.to_str()
+        && let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return Ok(PathBuf::from(rest));
+    }
+    Ok(path)
+}
+
+/// Resolves a path that may not exist yet. Links are followed in the part that exists, so the
+/// result shows where a write would really end up.
+pub fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
+    if path.is_empty() {
+        return Err("The path is empty.".into());
+    }
+    if path.contains('\0') {
+        return Err("The path contains a null character.".into());
+    }
+    let full = root.join(path);
+    if cfg!(windows) && is_device_path(&full) {
+        return Err(format!(
+            "{path} is a device path or an alternate data stream."
+        ));
+    }
+    let mut existing = full.as_path();
+    let mut missing: Vec<OsString> = Vec::new();
+    loop {
+        match canonical(existing) {
+            Ok(mut resolved) => {
+                resolved.extend(missing.iter().rev());
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // A dangling link would send the write somewhere we cannot check.
+                if existing.is_symlink() {
+                    return Err(format!("{path} goes through a broken symbolic link."));
+                }
+                let name = match existing.components().next_back() {
+                    Some(Component::Normal(name)) => name.to_owned(),
+                    _ => return Err(format!("{path} does not exist.")),
+                };
+                missing.push(name);
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| format!("{path} does not exist."))?;
+            }
+            Err(error) => return Err(format!("Cannot open {path}: {error}")),
+        }
+    }
+}
+
+/// `C:\dir\file:stream` and `\\.\pipe\name` are not ordinary files.
+fn is_device_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    text.starts_with(r"\\.\")
+        || path.components().any(
+            |part| matches!(part, Component::Normal(name) if name.to_string_lossy().contains(':')),
+        )
+}
+
+/// The path as the user would write it: relative to the project if it is inside.
+pub fn display(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => ".".into(),
+        Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// Whether a file usually holds secrets. Reading one always needs the user's permission.
+pub fn is_sensitive(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_lowercase().replace('\\', "/");
+    let name = lower.rsplit('/').next().unwrap_or("");
+    let example = [".example", ".sample", ".template"]
+        .iter()
+        .any(|ending| name.ends_with(ending));
+    let secret_name = name == ".env"
+        || (name.starts_with(".env.") && !example)
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || [".pem", ".key", ".p12", ".pfx", ".keystore"]
+            .iter()
+            .any(|ending| name.ends_with(ending))
+        || [
+            ".netrc",
+            "_netrc",
+            ".npmrc",
+            ".pypirc",
+            ".git-credentials",
+            "credentials",
+            "credentials.json",
+            "credentials.toml",
+        ]
+        .contains(&name);
+    let secret_folder = ["/.ssh/", "/.aws/", "/.gnupg/"]
+        .iter()
+        .any(|folder| lower.contains(folder));
+    secret_name || secret_folder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_files_resolve_inside_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        assert_eq!(
+            resolve(&root, "a/b.txt").unwrap(),
+            root.join("a").join("b.txt")
+        );
+        assert_eq!(resolve(&root, ".").unwrap(), root);
+        assert!(resolve(&root, "missing/../../x").is_err());
+        assert!(!resolve(&root, "..").unwrap().starts_with(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/x", root.join("broken")).unwrap();
+        let target = resolve(&root, "link/new.txt").unwrap();
+        assert!(!target.starts_with(&root));
+        assert!(resolve(&root, "broken").is_err());
+    }
+
+    #[test]
+    fn secrets_are_recognized() {
+        for path in [
+            ".env",
+            "a/.env.local",
+            "/home/u/.ssh/config",
+            "certs/server.PEM",
+        ] {
+            assert!(is_sensitive(Path::new(path)), "{path}");
+        }
+        for path in [".env.example", "src/env.rs", "keys.rs", "credentials.rs"] {
+            assert!(!is_sensitive(Path::new(path)), "{path}");
+        }
+    }
+}

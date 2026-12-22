@@ -1,0 +1,301 @@
+//! The Anthropic Messages API, through the official SDK.
+
+use anthropic::{
+    ApiErrorKind, CallError, Client, StreamError,
+    streaming::EventStream,
+    types::beta::messages::{
+        BetaContentBlock as ContentBlock, BetaContentBlockDelta as Delta,
+        BetaContentBlockStartEventContentBlock as StartBlock, BetaMessage,
+        BetaMessageStreamEvent as StreamEvent, BetaStopReason as StopReason,
+    },
+};
+use async_trait::async_trait;
+use poney_protocol::{
+    Usage,
+    model::{Block, ImageData, Message, RawReply, Role},
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{
+    ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, model_info,
+};
+
+const NAME: &str = "anthropic";
+const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+
+pub struct Anthropic {
+    client: Client,
+}
+
+impl Anthropic {
+    pub fn new(client: Client) -> Self {
+        Anthropic { client }
+    }
+
+    /// Gateways can reject optional fields, so those are only sent to Anthropic itself.
+    fn is_first_party(&self) -> bool {
+        let url = self.client.base_url();
+        url.trim_end_matches('/') == "https://api.anthropic.com"
+    }
+}
+
+#[async_trait]
+impl Provider for Anthropic {
+    fn name(&self) -> &str {
+        NAME
+    }
+
+    async fn send(
+        &self,
+        request: ModelRequest<'_>,
+        parts: &UnboundedSender<StreamPart>,
+    ) -> Result<ModelReply, ProviderError> {
+        let first_party = self.is_first_party();
+        let body = request_body(&request, first_party);
+        let mut call = self
+            .client
+            .post::<EventStream<StreamEvent>>("/v1/messages")
+            .query("beta", "true")
+            .json_body(&body);
+        if body.get("fallbacks").is_some() {
+            call = call.header("anthropic-beta", FALLBACK_BETA);
+        }
+        let mut stream = call.accumulate().await.map_err(call_error)?;
+        while let Some(event) = stream.try_next().await.map_err(stream_error)? {
+            if let Some(part) = stream_part(&event) {
+                // The receiver only goes away when the turn was cancelled.
+                let _ = parts.send(part);
+            }
+        }
+        let message = stream.final_message().await.map_err(stream_error)?;
+        Ok(reply(&message))
+    }
+}
+
+fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
+    let info = model_info(request.model);
+    let tools: Vec<_> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            let mut json = json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema,
+            });
+            if first_party {
+                // Long inputs, such as whole files, then arrive while they are written.
+                json["eager_input_streaming"] = true.into();
+            }
+            json
+        })
+        .collect();
+    let cache = json!({ "type": "ephemeral" });
+    let mut body = json!({
+        "model": request.model,
+        "max_tokens": info.map_or(64_000, |info| info.max_output),
+        "stream": true,
+        // One breakpoint after the fixed part, and an automatic one that moves with the messages.
+        "system": [{ "type": "text", "text": request.system, "cache_control": cache }],
+        "cache_control": cache,
+        "tools": tools,
+        "messages": request.messages.iter().map(message_json).collect::<Vec<_>>(),
+    });
+    if info.is_none_or(|info| info.adaptive_thinking) {
+        body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+        body["output_config"] = json!({ "effort": request.effort.as_str() });
+    }
+    if first_party && info.is_some_and(|info| info.fallback) {
+        body["fallbacks"] = "default".into();
+    }
+    body
+}
+
+fn message_json(message: &Message) -> Value {
+    if let Some(raw) = message.raw.as_ref().filter(|raw| raw.provider == NAME) {
+        return json!({ "role": "assistant", "content": raw.content });
+    }
+    let content: Vec<_> = message.content.iter().filter_map(block_json).collect();
+    let role = match message.role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    };
+    json!({ "role": role, "content": content })
+}
+
+fn block_json(block: &Block) -> Option<Value> {
+    Some(match block {
+        Block::Text { text } if text.is_empty() => return None,
+        Block::Text { text } => json!({ "type": "text", "text": text }),
+        Block::Image { image } => image_json(image),
+        Block::Reasoning { .. } => return None,
+        Block::ToolUse { id, name, input } => {
+            json!({ "type": "tool_use", "id": id, "name": name, "input": input })
+        }
+        Block::ToolResult {
+            tool_use_id,
+            text,
+            image,
+            is_error,
+        } => {
+            let mut content = Vec::new();
+            if !text.is_empty() {
+                content.push(json!({ "type": "text", "text": text }));
+            }
+            content.extend(image.as_ref().map(image_json));
+            json!({
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": content,
+                "is_error": is_error,
+            })
+        }
+    })
+}
+
+fn image_json(image: &ImageData) -> Value {
+    json!({
+        "type": "image",
+        "source": { "type": "base64", "media_type": image.media_type, "data": image.data },
+    })
+}
+
+fn stream_part(event: &StreamEvent) -> Option<StreamPart> {
+    match event {
+        StreamEvent::ContentBlockDelta(event) => match &event.delta {
+            Delta::Text(delta) => Some(StreamPart::Text(delta.text.clone())),
+            Delta::Thinking(delta) => Some(StreamPart::Reasoning(delta.thinking.clone())),
+            _ => None,
+        },
+        StreamEvent::ContentBlockStart(event) => match &event.content_block {
+            StartBlock::ToolUse(call) => Some(StreamPart::ToolCall {
+                name: call.name.clone(),
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn reply(message: &BetaMessage) -> ModelReply {
+    // After a fallback, reasoning and calls that come before the switch belong to the model that
+    // declined. They must be neither run nor sent back.
+    let switch = (message.content.iter()).rposition(|block| block.kind() == "fallback");
+    let kept: Vec<_> = message
+        .content
+        .iter()
+        .enumerate()
+        .filter(|(index, block)| match block.kind() {
+            "text" => !matches!(block, ContentBlock::Text(text) if text.text.is_empty()),
+            "fallback" => true,
+            _ => switch.is_none_or(|switch| *index > switch),
+        })
+        .map(|(_, block)| block)
+        .collect();
+    let content = kept
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(Block::Text {
+                text: text.text.clone(),
+            }),
+            ContentBlock::Thinking(block) if !block.thinking.is_empty() => Some(Block::Reasoning {
+                text: block.thinking.clone(),
+            }),
+            ContentBlock::ToolUse(call) => Some(Block::ToolUse {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                input: serde_json::to_value(&call.input).unwrap_or_default(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let raw = serde_json::to_value(&kept).unwrap_or_default();
+    let usage = &message.usage;
+    ModelReply {
+        message: Message {
+            role: Role::Assistant,
+            content,
+            raw: Some(RawReply {
+                provider: NAME.into(),
+                content: raw,
+            }),
+        },
+        stop: stop(message),
+        usage: Usage {
+            input: count(Some(usage.input_tokens)),
+            output: count(Some(usage.output_tokens)),
+            cache_read: count(usage.cache_read_input_tokens),
+            cache_write: count(usage.cache_creation_input_tokens),
+        },
+        model: message.model.as_str().into(),
+    }
+}
+
+fn count(tokens: Option<i64>) -> u64 {
+    tokens.and_then(|n| u64::try_from(n).ok()).unwrap_or(0)
+}
+
+fn stop(message: &BetaMessage) -> Stop {
+    match &message.stop_reason {
+        Some(StopReason::EndTurn | StopReason::StopSequence) => Stop::EndTurn,
+        Some(StopReason::ToolUse) => Stop::ToolUse,
+        Some(StopReason::PauseTurn) => Stop::Pause,
+        Some(StopReason::MaxTokens) => Stop::MaxTokens,
+        Some(StopReason::ModelContextWindowExceeded) => Stop::ContextFull,
+        Some(StopReason::Refusal) => {
+            let details = serde_json::to_value(&message.stop_details).unwrap_or_default();
+            Stop::Refusal(details["explanation"].as_str().map(Into::into))
+        }
+        Some(other) => Stop::Other(other.as_str().into()),
+        None => Stop::Other("no reason given".into()),
+    }
+}
+
+fn call_error(error: CallError) -> ProviderError {
+    let kind = match &error {
+        CallError::Api(error) => kind(error.kind()),
+        CallError::Request(_) => ErrorKind::InvalidRequest,
+        CallError::Timeout(_) | CallError::Connection(_) => ErrorKind::Connection,
+        _ => ErrorKind::Other,
+    };
+    ProviderError {
+        kind,
+        message: error.to_string(),
+        // The SDK has already retried what can be retried.
+        retryable: false,
+    }
+}
+
+/// The SDK does not retry once a stream has started, so the engine has to.
+fn stream_error(error: StreamError) -> ProviderError {
+    let (kind, retryable) = match &error {
+        StreamError::Event(event) => (kind(event.kind()), event.is_retryable()),
+        StreamError::Timeout(_) | StreamError::Connection(_) => (ErrorKind::Connection, true),
+        _ => (ErrorKind::Other, false),
+    };
+    ProviderError {
+        kind,
+        message: error.to_string(),
+        retryable,
+    }
+}
+
+fn kind(kind: ApiErrorKind) -> ErrorKind {
+    match kind {
+        ApiErrorKind::Authentication
+        | ApiErrorKind::PermissionDenied
+        | ApiErrorKind::PaymentRequired => ErrorKind::Credentials,
+        ApiErrorKind::RateLimit => ErrorKind::RateLimit,
+        ApiErrorKind::BadRequest | ApiErrorKind::NotFound | ApiErrorKind::ContentTooLarge => {
+            ErrorKind::InvalidRequest
+        }
+        ApiErrorKind::InternalServerError
+        | ApiErrorKind::ServiceUnavailable
+        | ApiErrorKind::Overloaded => ErrorKind::Unavailable,
+        _ => ErrorKind::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,470 @@
+use std::{collections::VecDeque, path::Path, time::Duration};
+
+use async_trait::async_trait;
+use poney_protocol::{Item, ItemKind, ToolStatus, model::Block, model::Role};
+use poney_providers::{ErrorKind, ModelReply, ModelRequest, ProviderError, Stop, StreamPart};
+use poney_tools::{Shell, builtin, paths};
+use serde_json::{Value, json};
+use tokio::{sync::mpsc::UnboundedSender, time::timeout};
+
+use super::*;
+use crate::Rules;
+
+/// What the scripted model does with one request.
+enum Step {
+    Say(&'static str),
+    Call(Vec<(&'static str, Value)>),
+    Stop(Stop, Vec<Block>),
+    /// Sends some text and then never finishes.
+    Hang(&'static str),
+    Fail(bool),
+}
+
+#[derive(Default)]
+struct Script {
+    steps: Mutex<VecDeque<Step>>,
+    requests: Mutex<Vec<Vec<Message>>>,
+}
+
+#[async_trait]
+impl Provider for Script {
+    fn name(&self) -> &str {
+        "script"
+    }
+
+    async fn send(
+        &self,
+        request: ModelRequest<'_>,
+        parts: &UnboundedSender<StreamPart>,
+    ) -> Result<ModelReply, ProviderError> {
+        let count = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request.messages.to_vec());
+            requests.len()
+        };
+        let step = self.steps.lock().unwrap().pop_front();
+        let (content, stop) = match step.expect("the script has no step left") {
+            Step::Say(text) => {
+                parts.send(StreamPart::Text(text.into())).unwrap();
+                (vec![Block::Text { text: text.into() }], Stop::EndTurn)
+            }
+            Step::Call(calls) => {
+                let calls = calls.into_iter().enumerate();
+                let blocks = calls.map(|(index, (name, input))| Block::ToolUse {
+                    id: format!("call-{count}-{index}"),
+                    name: name.into(),
+                    input,
+                });
+                (blocks.collect(), Stop::ToolUse)
+            }
+            Step::Stop(stop, content) => (content, stop),
+            Step::Hang(text) => {
+                parts.send(StreamPart::Text(text.into())).unwrap();
+                std::future::pending().await
+            }
+            Step::Fail(retryable) => {
+                parts.send(StreamPart::Text("half a rep".into())).unwrap();
+                return Err(ProviderError {
+                    kind: ErrorKind::Connection,
+                    message: "lost".into(),
+                    retryable,
+                });
+            }
+        };
+        Ok(ModelReply {
+            message: Message {
+                role: Role::Assistant,
+                content,
+                raw: None,
+            },
+            stop,
+            usage: Usage {
+                input: 1_000_000,
+                ..Usage::default()
+            },
+            model: request.model.into(),
+        })
+    }
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    script: Arc<Script>,
+}
+
+impl Fixture {
+    fn new(steps: Vec<Step>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        std::fs::write(root.join("b.txt"), "two\n").unwrap();
+        let script = Script::default();
+        script.steps.lock().unwrap().extend(steps);
+        Fixture {
+            root: paths::canonical(&root).unwrap(),
+            dir,
+            script: Arc::new(script),
+        }
+    }
+
+    fn config(&self) -> ThreadConfig {
+        let shell = Shell::detect();
+        let home = self.dir.path().join("home");
+        ThreadConfig {
+            provider: self.script.clone(),
+            store: Store::new(home.join("sessions")),
+            model: "claude-opus-5-6".into(),
+            effort: Effort::Medium,
+            tools: builtin(&shell),
+            gate: Gate::new(
+                self.root.clone(),
+                home.clone(),
+                shell.kind,
+                Rules::default(),
+            ),
+            home,
+            context: ToolContext::new(self.root.clone(), shell, vec![]),
+            approvals: Approvals::Ask,
+            max_requests: None,
+            max_cost_usd: None,
+        }
+    }
+
+    fn start(&self) -> Client {
+        Client::new(Thread::start(self.config()).unwrap())
+    }
+
+    fn requests(&self) -> Vec<Vec<Message>> {
+        self.script.requests.lock().unwrap().clone()
+    }
+}
+
+struct Client {
+    thread: Thread,
+    events: UnboundedReceiver<EventEnvelope>,
+}
+
+impl Client {
+    fn new(thread: Thread) -> Self {
+        let (_, events) = thread.subscribe(0);
+        Client { thread, events }
+    }
+
+    fn say(&self, text: &str) {
+        self.thread.send(Command::SendMessage {
+            text: text.into(),
+            images: vec![],
+        });
+    }
+
+    /// Collects events up to the first one that `last` accepts.
+    async fn until(&mut self, last: impl Fn(&Event) -> bool) -> Vec<Event> {
+        let mut seen = Vec::new();
+        loop {
+            let next = timeout(Duration::from_secs(20), self.events.recv());
+            let event = next.await.expect("no event came").unwrap().event;
+            seen.push(event);
+            if last(seen.last().unwrap()) {
+                return seen;
+            }
+        }
+    }
+
+    async fn turn(&mut self) -> (TurnStatus, Vec<Event>) {
+        let events = self
+            .until(|e| matches!(e, Event::TurnCompleted { .. }))
+            .await;
+        match events.last().unwrap() {
+            Event::TurnCompleted { status, .. } => (status.clone(), events),
+            _ => unreachable!(),
+        }
+    }
+
+    async fn approval(&mut self) -> poney_protocol::Approval {
+        let asked = |e: &Event| matches!(e, Event::ApprovalRequested { .. });
+        match self.until(asked).await.pop().unwrap() {
+            Event::ApprovalRequested { approval } => approval,
+            _ => unreachable!(),
+        }
+    }
+
+    fn decide(&self, approval_id: &str, decision: Decision) {
+        self.thread.send(Command::ResolveApproval {
+            approval_id: approval_id.into(),
+            decision,
+        });
+    }
+}
+
+fn statuses(events: &[Event]) -> Vec<ToolStatus> {
+    let status = |event: &Event| match event {
+        Event::ItemCompleted {
+            item:
+                Item {
+                    kind: ItemKind::ToolCall { status, .. },
+                    ..
+                },
+        } => Some(*status),
+        _ => None,
+    };
+    events.iter().filter_map(status).collect()
+}
+
+fn results(message: &Message) -> Vec<(&str, &str, bool)> {
+    let result = |block| match block {
+        &Block::ToolResult {
+            ref tool_use_id,
+            ref text,
+            is_error,
+            ..
+        } => Some((tool_use_id.as_str(), text.as_str(), is_error)),
+        _ => None,
+    };
+    message.content.iter().filter_map(result).collect()
+}
+
+fn read(path: &str) -> (&'static str, Value) {
+    ("read_file", json!({"path": path}))
+}
+
+fn write(path: &str) -> (&'static str, Value) {
+    ("write_file", json!({"path": path, "content": "new\n"}))
+}
+
+#[tokio::test]
+async fn calls_run_and_their_results_go_back_in_order() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![read("a.txt"), read("b.txt"), ("nothing", json!({}))]),
+        Step::Say("Done."),
+    ]);
+    let mut client = f.start();
+    client.say("look");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    use ToolStatus::{Failed, Succeeded};
+    assert_eq!(statuses(&events), [Succeeded, Succeeded, Failed]);
+    let requests = f.requests();
+    // The facts about the project come before the first message.
+    assert!(requests[0][0].text().starts_with("<environment>"));
+    assert!(requests[0][0].text().ends_with("look"));
+    // The conversation only ever grows.
+    assert_eq!(requests[1][..1], requests[0][..]);
+    let results = results(&requests[1][2]);
+    assert_eq!(results[0], ("call-1-0", "1\tone\n", false));
+    assert_eq!(results[1], ("call-1-1", "1\ttwo\n", false));
+    assert!(results[2].2);
+    let totals = client.thread.totals();
+    assert_eq!(totals.usage.input, 2_000_000);
+    assert_eq!(totals.known_cost(), Some(8.0));
+}
+
+#[tokio::test]
+async fn a_change_waits_for_approval() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("c.txt")]),
+        Step::Call(vec![write("d.txt")]),
+        Step::Call(vec![write("e.txt")]),
+        Step::Say("Done."),
+    ]);
+    let mut client = f.start();
+    client.say("write");
+    let approval = client.approval().await;
+    assert!(approval.detail.contains("+new"));
+    assert!(!f.root.join("c.txt").exists());
+    let reason = Some("not there".into());
+    client.decide(&approval.id, Decision::Deny { reason });
+    let approval = client.approval().await;
+    client.decide(&approval.id, Decision::AllowForSession);
+    // The third call is covered by the answer to the second.
+    let (_, events) = client.turn().await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ApprovalRequested { .. }))
+    );
+    assert!(!f.root.join("c.txt").exists());
+    assert!(f.root.join("d.txt").exists() && f.root.join("e.txt").exists());
+    assert!(results(&f.requests()[1][2])[0].1.contains("not there"));
+}
+
+#[tokio::test]
+async fn without_a_user_everything_that_asks_is_declined() {
+    let f = Fixture::new(vec![Step::Call(vec![write("c.txt")]), Step::Say("No.")]);
+    let mut config = f.config();
+    config.approvals = Approvals::Decline;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("write");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    assert_eq!(statuses(&events), [ToolStatus::Denied]);
+    assert!(!f.root.join("c.txt").exists());
+}
+
+#[tokio::test]
+async fn messages_sent_during_a_turn_steer_it() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("c.txt")]),
+        Step::Say("Changed course."),
+    ]);
+    let mut client = f.start();
+    client.say("write");
+    let approval = client.approval().await;
+    client.say("use tabs");
+    client.decide(&approval.id, Decision::Allow);
+    client.turn().await;
+    let requests = f.requests();
+    assert_eq!(requests.len(), 2);
+    let last = requests[1].last().unwrap();
+    assert_eq!(results(last).len(), 1);
+    assert_eq!(last.text(), "use tabs");
+}
+
+#[tokio::test]
+async fn interrupting_a_reply_keeps_the_session_usable() {
+    let f = Fixture::new(vec![Step::Hang("Let me thi"), Step::Say("Hello.")]);
+    let mut client = f.start();
+    client.say("first");
+    client.until(|e| matches!(e, Event::ItemDelta { .. })).await;
+    client.thread.send(Command::Interrupt);
+    let (status, _) = client.turn().await;
+    assert_eq!(status, TurnStatus::Interrupted);
+    client.say("second");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    assert_eq!(f.requests()[1].len(), 2);
+}
+
+#[tokio::test]
+async fn interrupting_gives_every_call_a_result() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![
+            read("a.txt"),
+            ("shell", json!({"command": "sleep 30"})),
+            write("c.txt"),
+        ]),
+        Step::Say("Stopped."),
+    ]);
+    let mut client = f.start();
+    client.say("go");
+    let approval = client.approval().await;
+    client.decide(&approval.id, Decision::Allow);
+    let running = |e: &Event| matches!(e, Event::ItemStarted { .. });
+    client.until(running).await;
+    client.thread.send(Command::Interrupt);
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Interrupted);
+    use ToolStatus::Cancelled;
+    assert_eq!(statuses(&events), [Cancelled, Cancelled]);
+    client.say("and now?");
+    client.turn().await;
+    assert_eq!(results(&f.requests()[1][2]).len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_breaks_off_is_requested_again() {
+    let f = Fixture::new(vec![
+        Step::Fail(true),
+        Step::Say("Whole."),
+        Step::Fail(false),
+    ]);
+    let mut client = f.start();
+    client.say("go");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = f.requests();
+    assert_eq!(requests[0], requests[1]);
+    client.say("again");
+    assert!(matches!(client.turn().await.0, TurnStatus::Failed { .. }));
+}
+
+#[tokio::test]
+async fn calls_only_run_when_the_reply_is_complete() {
+    let call = || Block::ToolUse {
+        id: "x".into(),
+        name: "read_file".into(),
+        input: json!({"path": "a.txt"}),
+    };
+    let f = Fixture::new(vec![
+        Step::Stop(Stop::MaxTokens, vec![call()]),
+        Step::Stop(Stop::Refusal(Some("Unsafe.".into())), vec![call()]),
+        Step::Say("Fine."),
+    ]);
+    let mut client = f.start();
+    client.say("go");
+    let (status, events) = client.turn().await;
+    let TurnStatus::Failed { message } = status else {
+        panic!("{status:?}");
+    };
+    assert!(message.contains("Unsafe."));
+    assert!(statuses(&events).is_empty());
+    assert!(results(&f.requests()[1][2])[0].1.contains("cut off"));
+    client.say("something else");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    // The declined reply is not part of the conversation.
+    let last = f.requests().pop().unwrap();
+    let assistants = last.iter().filter(|m| m.role == Role::Assistant);
+    assert_eq!(assistants.count(), 1);
+}
+
+#[tokio::test]
+async fn limits_stop_a_turn() {
+    let steps = || vec![Step::Call(vec![read("a.txt")]), Step::Say("Done.")];
+    let f = Fixture::new(steps());
+    let mut config = f.config();
+    config.max_requests = Some(1);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    assert!(matches!(client.turn().await.0, TurnStatus::Failed { .. }));
+
+    let f = Fixture::new(steps());
+    let mut config = f.config();
+    config.max_cost_usd = Some(1.0);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let (status, _) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { message } if message.contains("$4.00")));
+}
+
+#[tokio::test]
+async fn a_session_is_resumed_as_it_was() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![read("a.txt")]),
+        Step::Say("One."),
+        Step::Say("Two."),
+    ]);
+    let mut client = f.start();
+    client.say("first");
+    client.turn().await;
+    client.thread.send(Command::Configure {
+        model: Some("claude-sonnet-5-6".into()),
+        effort: None,
+    });
+    let id = client.thread.id().to_owned();
+    let totals = client.thread.totals();
+    client.thread.close().await;
+
+    let thread = Thread::resume(f.config(), &id).unwrap();
+    assert_eq!(thread.model().0, "claude-sonnet-5-6");
+    assert_eq!(thread.totals(), totals);
+    let (history, _) = thread.subscribe(0);
+    let seqs: Vec<_> = history.iter().map(|e| e.seq).collect();
+    assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]));
+    let mut client = Client::new(thread);
+    client.say("second");
+    client.turn().await;
+    let requests = f.requests();
+    assert_eq!(requests[2][..3], requests[1][..]);
+    assert_eq!(requests[2].len(), 5);
+}
+
+#[tokio::test]
+async fn a_client_can_catch_up() {
+    let f = Fixture::new(vec![Step::Say("Hello.")]);
+    let mut client = f.start();
+    client.say("hi");
+    client.turn().await;
+    let (all, _) = client.thread.subscribe(0);
+    let (missed, _) = client.thread.subscribe(all[1].seq);
+    assert_eq!(missed.len(), all.len() - 2);
+    assert!(Path::new(&f.dir.path().join("home/sessions")).is_dir());
+}

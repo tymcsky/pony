@@ -1,0 +1,16 @@
+[package]
+name = "poney-protocol"
+description = "Commands, events and conversation types shared by the Poney engine and its clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
