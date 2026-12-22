@@ -340,15 +340,16 @@ impl Gate {
             return false;
         };
         // PowerShell reads more than files this way, such as `env:NAME`.
-        if self.shell == ShellKind::PowerShell
-            && words[0] != "git"
-            && args.iter().any(|arg| arg.contains(':'))
-        {
+        let git = words[0] == "git";
+        if self.shell == ShellKind::PowerShell && !git && args.iter().any(|arg| arg.contains(':')) {
             return false;
         }
         args.iter()
             // `--file=x`, Git's `HEAD:x` and PowerShell's `x,y` hold paths too.
-            .flat_map(|arg| arg.split(['=', ',']).chain(arg.split(':')).chain([&**arg]))
+            .flat_map(|arg| {
+                let whole = (!git || !arg.contains(':')).then_some(&**arg);
+                arg.split(['=', ',', ':']).chain(whole)
+            })
             .filter(|part| !part.is_empty())
             .all(|part| match paths::resolve(&self.root, part) {
                 Ok(path) => self.check_read(&path) == Verdict::Allow,

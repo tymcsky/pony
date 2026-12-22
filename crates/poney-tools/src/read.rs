@@ -218,13 +218,13 @@ mod tests {
 
     #[tokio::test]
     async fn images_and_binaries_are_told_apart() {
-        let project = Project::new(&[("nul.bin", "a\0b")]);
+        let project = Project::new(&[("binary.bin", "a\0b")]);
         std::fs::write(project.dir.path().join("p.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
         let image = project.call(&ReadFile, json!({"path": "p.png"})).await;
         assert_eq!(image.image.unwrap().media_type, "image/png");
         assert!(
             project
-                .call(&ReadFile, json!({"path": "nul.bin"}))
+                .call(&ReadFile, json!({"path": "binary.bin"}))
                 .await
                 .is_error
         );

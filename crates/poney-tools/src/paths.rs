@@ -61,13 +61,20 @@ pub fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// `C:\dir\file:stream` and `\\.\pipe\name` are not ordinary files.
+/// `C:\dir\file:stream`, `\\.\pipe\name` and `con.txt` are not ordinary files on Windows.
 fn is_device_path(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    text.starts_with(r"\\.\")
-        || path.components().any(
-            |part| matches!(part, Component::Normal(name) if name.to_string_lossy().contains(':')),
-        )
+    let special = |name: &str| {
+        let stem = name.split('.').next().unwrap_or(name).trim_end();
+        let stem = stem.to_ascii_uppercase();
+        let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+        name.contains(':')
+            || matches!(&*stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || port.is_some_and(|port| port.chars().count() == 1 && port != "0")
+    };
+    path.to_string_lossy().starts_with(r"\\.\")
+        || path
+            .components()
+            .any(|part| matches!(part, Component::Normal(name) if special(&name.to_string_lossy())))
 }
 
 /// The path as the user would write it: relative to the project if it is inside.
@@ -124,7 +131,9 @@ mod tests {
             root.join("a").join("b.txt")
         );
         assert_eq!(resolve(&root, ".").unwrap(), root);
-        assert!(resolve(&root, "missing/../../x").is_err());
+        // Windows works such a path out from its text, and other systems do not open it.
+        let up = resolve(&root, "missing/../../x");
+        assert!(!up.is_ok_and(|path| path.starts_with(&root)));
         assert!(!resolve(&root, "..").unwrap().starts_with(&root));
     }
 
@@ -139,6 +148,16 @@ mod tests {
         let target = resolve(&root, "link/new.txt").unwrap();
         assert!(!target.starts_with(&root));
         assert!(resolve(&root, "broken").is_err());
+    }
+
+    #[test]
+    fn devices_are_recognized() {
+        for path in ["file:stream", "a/NUL", "con.txt", "com1", r"\\.\pipe\x"] {
+            assert!(is_device_path(Path::new(path)), "{path}");
+        }
+        for path in ["a/b.txt", "console.log", "com.rs", "compat"] {
+            assert!(!is_device_path(Path::new(path)), "{path}");
+        }
     }
 
     #[test]
