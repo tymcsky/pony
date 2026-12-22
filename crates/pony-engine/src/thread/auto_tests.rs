@@ -1,0 +1,190 @@
+use pony_protocol::{Aside, AsideState, Mode, ToolStatus};
+use serde_json::json;
+
+use super::{
+    tests::{Client, Fixture, Step, results, write},
+    *,
+};
+use crate::Rules;
+
+fn shell(command: &str) -> Step {
+    Step::Call(vec![("shell", json!({"command": command}))])
+}
+
+fn in_auto(f: &Fixture) -> Client {
+    let config = f.config();
+    config.gate.set_mode(Mode::Auto);
+    Client::new(Thread::start(config).unwrap())
+}
+
+fn asks(events: &[Event]) -> usize {
+    let asks = |event: &&Event| matches!(event, Event::ApprovalRequested { .. });
+    events.iter().filter(asks).count()
+}
+
+#[tokio::test]
+async fn auto_mode_asks_only_about_what_the_check_does_not_like() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("c.txt")]),
+        shell("sort a.txt -o a.txt"),
+        Step::Say("ALLOW"),
+        // The same again is not checked twice.
+        shell("sort a.txt -o a.txt"),
+        shell("rm -rf ../other"),
+        Step::Say("ASK: deletes a folder outside the project."),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("sort the file");
+    let approval = client.approval().await;
+    assert_eq!(approval.reason, "Deletes a folder outside the project");
+    assert!(f.root.join("c.txt").exists());
+    client.decide(&approval.id, Decision::Deny { reason: None });
+    client.turn().await;
+    let requests = f.requests();
+    assert_eq!(requests.len(), 7);
+    let check = requests[2][0].text();
+    assert!(requests[2].len() == 1 && check.contains("sort the file"));
+    assert!(check.contains("sort a.txt -o a.txt") && !check.contains("<environment>"));
+    // The conversation does not grow by the checks, but their cost counts.
+    assert_eq!(requests[3].len(), 5);
+    assert_eq!(client.thread.totals().usage.input, 7_000_000);
+}
+
+#[tokio::test]
+async fn auto_mode_leaves_rules_and_guarded_files_to_the_person() {
+    let f = Fixture::new(vec![
+        shell("touch d.txt"),
+        shell("touch .git/config"),
+        write_guarded(),
+        // The check fails, so the usual question comes.
+        shell("touch e.txt"),
+        Step::Fail(false),
+        Step::Say("Done."),
+    ]);
+    let mut config = f.config();
+    let rules = Rules {
+        ask: vec!["shell(touch d.txt)".parse().unwrap()],
+        ..Rules::default()
+    };
+    let shell = config.context.shell.kind;
+    config.gate = Arc::new(Gate::new(f.root.clone(), config.home.clone(), shell, rules));
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("touch");
+    for reason in ["The rule", "No rule", "Changes to Git", "No rule"] {
+        let approval = client.approval().await;
+        assert!(approval.reason.starts_with(reason), "{}", approval.reason);
+        client.decide(&approval.id, Decision::Deny { reason: None });
+    }
+    client.turn().await;
+    assert_eq!(f.requests().len(), 6);
+}
+
+fn write_guarded() -> Step {
+    let input = json!({"path": ".git/hooks/x", "content": "x"});
+    Step::Call(vec![("write_file", input)])
+}
+
+#[tokio::test]
+async fn without_a_user_auto_mode_still_declines_what_it_should_ask_about() {
+    let f = Fixture::new(vec![
+        shell("echo x > c.txt"),
+        Step::Say("ALLOW"),
+        shell("echo x > d.txt"),
+        Step::Say("ASK: does something odd"),
+        Step::Say("Done."),
+    ]);
+    let mut config = f.config();
+    config.gate.set_mode(Mode::Auto);
+    config.approvals = Approvals::Decline;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("touch");
+    let (_, events) = client.turn().await;
+    assert_eq!(asks(&events), 0);
+    assert!(f.root.join("c.txt").exists() && !f.root.join("d.txt").exists());
+    let requests = f.requests();
+    let told = results(requests[4].last().unwrap())[0].1;
+    assert!(told.starts_with("Does something odd"), "{told}");
+}
+
+async fn answered(client: &mut Client) -> Aside {
+    let is_over = |event: &Event| matches!(event, Event::AsideChanged { aside } if aside.state != AsideState::Working);
+    match client.until(is_over).await.pop().unwrap() {
+        Event::AsideChanged { aside } => aside,
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_question_on_the_side_does_not_reach_the_conversation() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("c.txt")]),
+        Step::Say("Because of the tests."),
+        Step::Say("Two files."),
+        Step::Say("Done."),
+    ]);
+    let mut client = Client::new(Thread::start(f.config()).unwrap());
+    client.say("write");
+    let approval = client.approval().await;
+    let ask = |client: &Client, text: &str| {
+        client.thread.send(Command::AskAside { text: text.into() });
+    };
+    ask(&client, "Why this file?");
+    let aside = answered(&mut client).await;
+    assert_eq!(
+        (&*aside.question, &*aside.answer),
+        ("Why this file?", "Because of the tests.")
+    );
+    ask(&client, "How many?");
+    assert_eq!(answered(&mut client).await.answer, "Two files.");
+    client.decide(&approval.id, Decision::Allow);
+    let (_, events) = client.turn().await;
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ItemCompleted {
+            item: pony_protocol::Item {
+                kind: pony_protocol::ItemKind::ToolCall {
+                    status: ToolStatus::Succeeded,
+                    ..
+                },
+                ..
+            }
+        }
+    )));
+
+    let requests = f.requests();
+    // The open call has a result there, and the second question knows the first one.
+    assert_eq!(requests[1].len(), 3);
+    assert!(results(&requests[1][2])[0].1.contains("not finished"));
+    assert!(requests[1][2].text().ends_with("Why this file?"));
+    assert_eq!(requests[2].len(), 5);
+    assert_eq!(requests[2][3].text(), "Because of the tests.");
+    let main = serde_json::to_string(&requests[3]).unwrap();
+    assert!(!main.contains("Why this file") && !main.contains("Because"));
+    // Nor is it in the saved session, except for what it used.
+    let saved = f.config().store.read(client.thread.id()).unwrap();
+    assert!(!format!("{:?}", saved.events).contains("Why this file"));
+    assert_eq!(pony_store::info(&saved).usage.input, 4_000_000);
+}
+
+#[tokio::test]
+async fn the_side_chat_can_be_stopped_and_forgets() {
+    let f = Fixture::new(vec![Step::Hang("Well"), Step::Say("New.")]);
+    let mut client = Client::new(Thread::start(f.config()).unwrap());
+    let ask = |client: &Client, text: &str| {
+        client.thread.send(Command::AskAside { text: text.into() });
+    };
+    ask(&client, "one");
+    let delta = |event: &Event| matches!(event, Event::AsideDelta { text, .. } if text == "Well");
+    client.until(delta).await;
+    ask(&client, "two");
+    let busy =
+        |event: &Event| matches!(event, Event::Notice { message, .. } if message.contains("still"));
+    client.until(busy).await;
+    client.thread.send(Command::EndAside);
+    assert_eq!(answered(&mut client).await.state, AsideState::Stopped);
+    ask(&client, "three");
+    assert_eq!(answered(&mut client).await.answer, "New.");
+    assert_eq!(f.requests()[1].len(), 1);
+}

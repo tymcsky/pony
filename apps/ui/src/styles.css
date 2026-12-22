@@ -315,6 +315,7 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .control.toggle { display: flex; align-items: center; gap: 6px; }
 .control.toggle.on { background: var(--selected); color: var(--ink); }
 .control.mode-plan { color: var(--ribbon); font-weight: 600; }
+.control.mode-auto { color: var(--straw-ink); font-weight: 600; }
 .control.mode-accept_edits { color: var(--straw-ink); font-weight: 600; }
 .model-name { overflow: hidden; max-width: 200px; text-overflow: ellipsis; }
 .effort { color: var(--ink-3); }
@@ -397,6 +398,12 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .pane-header { display: flex; flex: none; align-items: center; gap: 5px; height: 42px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
 .pane-header > button:not(.icon) { padding: 2px 9px; font-size: 13px; }
 .pane-body { position: relative; flex: 1; overflow: auto; }
+.aside-chat { padding: 16px 18px; }
+.aside-chat article { margin-bottom: 22px; }
+.aside-chat .bubble { width: fit-content; margin: 0 0 12px auto; }
+.aside-state { display: flex; align-items: center; gap: 8px; color: var(--ink-3); }
+.aside-composer { display: flex; align-items: center; margin: 0 14px 14px; padding-right: 7px; }
+.aside-composer textarea { flex: 1; min-width: 0; min-height: 0; max-height: 40vh; padding: 11px 14px; field-sizing: content; }
 .pane-footer { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--line); }
 .path { min-width: 0; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .path bdi { direction: ltr; unicode-bidi: isolate; }

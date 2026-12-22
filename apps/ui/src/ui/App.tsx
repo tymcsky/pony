@@ -6,6 +6,7 @@ import {
   Keyboard,
   ListChecks,
   Maximize2,
+  MessageCircleQuestionMark,
   Minimize2,
   PanelLeft,
   PanelRight,
@@ -66,6 +67,7 @@ const KEYS: [string, string][] = [
   ["Ctrl+Enter", "Allow once, or send the review comments"],
   ["Ctrl+B", "Sessions"],
   ["Ctrl+Shift+A", "Tasks and agents"],
+  ["Ctrl+;", "Side chat: ask something while Pony works"],
   ["Ctrl+Shift+D", "Changes"],
   ["Ctrl+`", "Terminal"],
   ["Ctrl+Shift+B", "Browser"],
@@ -80,6 +82,7 @@ const KEYS: [string, string][] = [
 
 const PANES: [Pane, string, string, typeof Globe][] = [
   ["tasks", "Tasks and agents", "Ctrl+Shift+A", ListChecks],
+  ["aside", "Side chat", "Ctrl+;", MessageCircleQuestionMark],
   ["changes", "Changes", "Ctrl+Shift+D", FileDiff],
   ["terminal", "Terminal", "Ctrl+`", SquareTerminal],
   ["browser", "Browser", "Ctrl+Shift+B", Globe],
@@ -140,6 +143,7 @@ function useKeys(showKeys: () => void) {
       else if (code === "KeyB") done(toggleSidebar);
       else if (code === "Backquote") done(() => togglePane("terminal"));
       else if (code === "Backslash") done(() => useStore.setState({ pane: null }));
+      else if (code === "Semicolon") done(() => togglePane("aside"));
       else if (code === "Slash") done(showKeys);
       else if (code === "Comma") done(() => (useStore.getState().settingsPage ? closeSettings() : openSettings()));
       else if (code === "KeyO") {

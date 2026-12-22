@@ -334,6 +334,7 @@ impl Session {
             context_tokens: self.settings.context_tokens,
             models: self.settings.models.clone(),
             max_requests: self.options.max_turns,
+            auto: self.settings.auto.clone(),
             cost_limits: self.settings.cost_limits,
             agents: agents
                 .enabled

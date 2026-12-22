@@ -43,6 +43,9 @@ agents that work, and the commands that run in the background, such as a develop
 `/tasks stop 1` ends a command and `/tasks stop <name>` an agent. Commands end when you
 leave Pony.
 
+`/btw <question>` asks something on the side, also while Pony works. The answer knows the
+conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
+
 `/help` lists the commands, such as `/model`, `/effort`, `/image` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
 there without changing anything.
@@ -83,6 +86,7 @@ something could not be done, so check the result itself.
 |---|---|---|
 | `ask` | asks | asks, except for commands that only read |
 | `accept-edits` | allowed | allowed if the sandbox keeps them in the project, otherwise as in `ask` |
+| `auto` | allowed | the model checks them, and asks you only about unusual ones |
 | `plan` | blocked until you approve a plan | only commands that only read |
 
 Switch with Shift+Tab or `/mode`, or start with `--mode plan`.
@@ -93,6 +97,21 @@ scripts without asking. It still asks before a command that leaves the sandbox, 
 than looking, or names `.git`, `.pony` or a file that usually holds secrets. `/undo` takes back what
 commands change in the project, except for files that Git ignores. To be asked about every command,
 add the rule `ask = ["shell"]`.
+
+In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
+you wrote and that one call, not the files or pages that Pony read. Routine steps then run, such as
+building, testing, or installing the project's packages. You are asked if a call deletes something for good,
+pushes, publishes, changes something outside the project, could send data away, or is not what you
+asked for, and also if the check gives no clear answer. Your `ask` and `deny` rules, files that
+usually hold secrets, and `.git` and `.pony` are never left to it. It is a model and can be wrong, so
+keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
+request. `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
+
+```toml
+[auto]
+model = "small"
+notes = ["Pushing to branches of my own repositories is fine"]
+```
 
 ## Agents
 

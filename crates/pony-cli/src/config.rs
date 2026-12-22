@@ -96,6 +96,16 @@ const KEYS: &[(&str, Kind, &str)] = &[
     ("permissions.ask", List, "calls that always ask"),
     ("permissions.deny", List, "calls that never happen"),
     (
+        "auto.model",
+        Text,
+        "the model that checks calls in auto mode, if it is not the main one",
+    ),
+    (
+        "auto.notes",
+        List,
+        "what that check should know, in your words",
+    ),
+    (
         "sandbox.enabled",
         Switch,
         "whether commands run in a sandbox",

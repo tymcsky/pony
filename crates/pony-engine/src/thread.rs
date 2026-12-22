@@ -1,5 +1,8 @@
 //! A thread: one conversation, and the task that works on it.
 
+mod aside;
+mod asker;
+mod auto;
 mod bring;
 mod hub;
 mod steer;
@@ -31,9 +34,11 @@ use crate::{
     instructions::{self, Instructions},
     prompt,
     server::{OtherServers, Server, find_server},
-    settings::ModelSettings,
+    settings::{AutoSettings, ModelSettings},
     spending::Raised,
 };
+use aside::SideChat;
+use asker::Asker;
 use hub::Hub;
 use steer::Steer;
 use turn::Worker;
@@ -84,6 +89,8 @@ pub struct ThreadConfig {
     pub models: BTreeMap<String, ModelSettings>,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
+    /// How calls are checked in auto mode.
+    pub auto: AutoSettings,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
@@ -154,6 +161,8 @@ enum Job {
 /// What the client side and the working task share.
 pub(crate) struct Shared {
     hub: Hub,
+    /// The conversation as the model knows it, for the side chat.
+    seen: Mutex<Arc<Vec<Message>>>,
     inputs: Mutex<VecDeque<Input>>,
     jobs: Mutex<VecDeque<Job>>,
     gate: Arc<Gate>,
@@ -205,6 +214,7 @@ pub struct Thread {
     shared: Arc<Shared>,
     background: Arc<Background>,
     agents: Option<Arc<Agents>>,
+    aside: Arc<SideChat>,
     closing: CancellationToken,
     task: Option<JoinHandle<()>>,
 }
@@ -279,10 +289,15 @@ impl Thread {
         let mut agents: Vec<AgentInfo> = Vec::new();
         hub.for_each(|event| match event {
             Event::UsageUpdated {
-                usage, cost_usd, ..
+                usage,
+                cost_usd,
+                aside,
+                ..
             } => {
                 totals.add(*usage, *cost_usd);
-                used = usage.context() + usage.output;
+                if !aside {
+                    used = usage.context() + usage.output;
+                }
             }
             Event::ModeChanged { mode } => told = *mode,
             Event::AgentChanged { agent } => match agents.iter_mut().find(|a| a.id == agent.id) {
@@ -302,6 +317,7 @@ impl Thread {
         }
         let shared = Arc::new(Shared {
             hub,
+            seen: Mutex::new(Arc::new(messages.clone())),
             inputs: Mutex::default(),
             jobs: Mutex::default(),
             gate: config.gate.clone(),
@@ -335,6 +351,13 @@ impl Thread {
             shared.hub.emit(Event::ModeChanged { mode });
         }
         let closing = CancellationToken::new();
+        let asker = Arc::new(Asker::new(&config));
+        let aside = Arc::new(SideChat::new(
+            asker.clone(),
+            meta.id.clone(),
+            meta.system.clone(),
+            meta.tools.clone(),
+        ));
         let worker = Worker {
             session_id: meta.id.clone(),
             tools: offered_tools(&config.tools, &meta.tools),
@@ -351,6 +374,8 @@ impl Thread {
             sees: None,
             sized_for: String::new(),
             last_input: String::new(),
+            asker,
+            checked: Mutex::default(),
             shared: shared.clone(),
         };
         let task = tokio::spawn(work(worker, closing.clone()));
@@ -359,6 +384,7 @@ impl Thread {
             shared,
             background,
             agents: own_agents,
+            aside,
             closing,
             task: Some(task),
         }
@@ -437,6 +463,8 @@ impl Thread {
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
             Command::Redo => self.between_turns(Job::Redo),
             Command::Compact => self.between_turns(Job::Compact),
+            Command::AskAside { text } => self.aside.ask(shared, text),
+            Command::EndAside => self.aside.end(),
             Command::BringBack => self.between_turns(Job::BringBack),
             Command::StopBackground { id } => {
                 if let Err(message) = self.background.stop(id) {
@@ -539,6 +567,7 @@ impl Thread {
     /// Stops the running turn and waits until everything is saved.
     pub async fn close(mut self) {
         self.closing.cancel();
+        self.aside.end();
         self.background.stop_all();
         if let Some(agents) = &self.agents {
             agents.close().await;
@@ -552,6 +581,7 @@ impl Thread {
 impl Drop for Thread {
     fn drop(&mut self) {
         self.closing.cancel();
+        self.aside.end();
         self.background.stop_all();
         if let Some(agents) = &self.agents {
             agents.cancel();
@@ -678,6 +708,8 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod auto_tests;
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]

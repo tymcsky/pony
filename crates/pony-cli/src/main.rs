@@ -72,7 +72,7 @@ pub struct Options {
     #[arg(short, long)]
     effort: Option<Effort>,
 
-    /// What is allowed without asking: ask, accept-edits or plan
+    /// What is allowed without asking: ask, accept-edits, plan or auto
     #[arg(long)]
     mode: Option<Mode>,
 

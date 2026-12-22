@@ -378,12 +378,17 @@ pub fn follow(info: &mut SessionInfo, envelope: &EventEnvelope) {
         Event::ModeChanged { mode } => info.mode = *mode,
         Event::Compacted { .. } => info.context_tokens = 0,
         Event::UsageUpdated {
-            usage, cost_usd, ..
+            usage,
+            cost_usd,
+            aside,
+            ..
         } => {
             info.usage += *usage;
             info.cost_usd += cost_usd.unwrap_or(0.0);
             info.cost_incomplete |= cost_usd.is_none();
-            info.context_tokens = usage.context() + usage.output;
+            if !aside {
+                info.context_tokens = usage.context() + usage.output;
+            }
         }
         Event::AgentChanged { agent } => {
             match info.agents.iter_mut().find(|known| known.id == agent.id) {

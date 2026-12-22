@@ -178,7 +178,9 @@ impl Agents {
                     Verdict::Deny { reason } => {
                         return Err(reason.trim_end_matches('.').into());
                     }
-                    Verdict::Ask { reason, session } => {
+                    Verdict::Ask {
+                        reason, session, ..
+                    } => {
                         // Meanwhile, others can bring back theirs.
                         drop(_changing);
                         self.ask(agent, copy, &changes, reason, session, stop)

@@ -3,7 +3,8 @@
 //! Deny rules win over ask rules, which win over allow rules, which win over the defaults: reading
 //! inside the project is allowed, and everything else asks. The mode changes these defaults: with
 //! accepted edits, changes inside the project are allowed too, with commands that the sandbox keeps
-//! inside it, and in plan mode nothing may change.
+//! inside it, and in plan mode nothing may change. Auto mode is like accepted edits, but the model
+//! first looks at what would ask, except for what only the person may decide.
 
 use std::{
     borrow::Cow,
@@ -163,6 +164,8 @@ pub enum Verdict {
         reason: String,
         /// What an approval for the rest of the session would cover.
         session: Option<Grant>,
+        /// Whether only the person can answer, also in auto mode.
+        person: bool,
     },
     Deny {
         reason: String,
@@ -272,7 +275,9 @@ impl Gate {
             match self.check_write(path) {
                 Verdict::Allow => {}
                 deny @ Verdict::Deny { .. } => return deny,
-                Verdict::Ask { reason, session } => match &question {
+                Verdict::Ask {
+                    reason, session, ..
+                } => match &question {
                     // An answer for the rest of the session has to cover all files.
                     Some((_, Some(_))) if session.is_none() => question = Some((reason, None)),
                     Some(_) => {}
@@ -281,7 +286,7 @@ impl Gate {
             }
         }
         match question {
-            Some((reason, session)) => ask(reason, session),
+            Some((reason, session)) => ask_person(reason, session),
             None => Verdict::Allow,
         }
     }
@@ -330,9 +335,10 @@ impl Gate {
             Access::Question { .. } => Verdict::Ask {
                 reason: "Pony needs your answer to go on".into(),
                 session: None,
+                person: true,
             },
             Access::Plan(_) if self.mode() == Mode::Plan => {
-                ask("Pony asks to carry out this plan", Some(Grant::AcceptEdits))
+                ask_person("Pony asks to carry out this plan", Some(Grant::AcceptEdits))
             }
             Access::Plan(_) => deny("There is no need to ask, because plan mode is not on."),
         }
@@ -346,7 +352,10 @@ impl Gate {
             });
         }
         let rule = self.rules.ask.iter().find(|rule| matches(rule))?;
-        Some(ask(format!("The rule `{}` asks first", rule.text), None))
+        Some(ask_person(
+            format!("The rule `{}` asks first", rule.text),
+            None,
+        ))
     }
 
     /// An address can carry data away, so each new site asks.
@@ -386,7 +395,7 @@ impl Gate {
         }
         // Whether a tool changes something is not known, so the user decides about each call.
         if self.frozen().is_some() {
-            return ask(
+            return ask_person(
                 "Nothing may be changed now, but this tool could change something",
                 None,
             );
@@ -411,7 +420,7 @@ impl Gate {
             return Verdict::Allow;
         }
         if paths::is_sensitive(path) {
-            return ask("The file may hold secrets", Some(grant));
+            return ask_person("The file may hold secrets", Some(grant));
         }
         let mut folders = self.readable.iter().chain([&self.root]);
         if folders.any(|folder| path.starts_with(folder)) || self.rules.allow.iter().any(matches) {
@@ -437,7 +446,7 @@ impl Gate {
                 part == ".git" || part == ".pony"
             });
         if guarded {
-            return ask("Changes to Git's and Pony's own files always ask", None);
+            return ask_person("Changes to Git's and Pony's own files always ask", None);
         }
         let inside = path.starts_with(&self.root);
         if self.free && inside {
@@ -446,7 +455,7 @@ impl Gate {
         if let Some(verdict) = restricted {
             return verdict;
         }
-        let accepted = self.mode() == Mode::AcceptEdits || self.has_grant(&Grant::ProjectEdits);
+        let accepted = self.mode().accepts_edits() || self.has_grant(&Grant::ProjectEdits);
         if self.rules.allow.iter().any(matches) || (inside && accepted) {
             return Verdict::Allow;
         }
@@ -504,10 +513,8 @@ impl Gate {
         {
             return Verdict::Allow;
         }
-        ask(
-            "It would run outside the sandbox, with all your permissions",
-            Some(grant),
-        )
+        let reason = "It would run outside the sandbox, with all your permissions";
+        self.ask_about(script, reason.into(), grant)
     }
 
     fn check_shell(&self, script: &str) -> Verdict {
@@ -535,7 +542,7 @@ impl Gate {
         }
         if self.contained
             && !planning
-            && self.mode() == Mode::AcceptEdits
+            && self.mode().accepts_edits()
             && !self.needs_a_look(script, &programs)
         {
             return Verdict::Allow;
@@ -544,10 +551,8 @@ impl Gate {
             if let Some(reason) = frozen {
                 return deny(reason);
             }
-            return ask(
-                "The command uses shell syntax that rules cannot check",
-                Some(grant),
-            );
+            let reason = "The command uses shell syntax that rules cannot check";
+            return self.ask_about(script, reason.into(), grant);
         };
         // Commands start in the project folder, so going there changes nothing.
         let is_root = |path: &str| paths::resolve(&self.root, path).is_ok_and(|p| p == self.root);
@@ -586,7 +591,7 @@ impl Gate {
         match commands.iter().find(|words| !allowed(words)) {
             None => Verdict::Allow,
             Some(_) if planning => deny(frozen.unwrap_or(PLAN_MODE)),
-            Some(words) => ask(format!("No rule allows `{}`", words[0]), Some(grant)),
+            Some(words) => self.ask_about(script, format!("No rule allows `{}`", words[0]), grant),
         }
     }
 
@@ -599,18 +604,30 @@ impl Gate {
             matches!(&*name, "git" | "git.exe")
                 && command::read_only_args(&self.without_root(words)).is_none()
         });
+        uses_git || self.names_guarded_files(script)
+    }
+
+    /// Whether a command names a file that holds secrets, or one of Git's or Pony's own.
+    fn names_guarded_files(&self, script: &str) -> bool {
         let ends = |c: char| c.is_whitespace() || "'\"`,;:=|&<>(){}".contains(c);
-        uses_git
-            || script.split(ends).any(|word| {
-                let word = word.to_lowercase().replace('\\', "/");
-                let guarded = word
-                    .split('/')
-                    .any(|part| matches!(part, ".git" | ".pony" | ".git*" | ".pony*"));
-                guarded || {
-                    let path = self.root.join(&word);
-                    paths::is_sensitive(&path) && path.exists()
-                }
-            })
+        script.split(ends).any(|word| {
+            let word = word.to_lowercase().replace('\\', "/");
+            let guarded = word
+                .split('/')
+                .any(|part| matches!(part, ".git" | ".pony" | ".git*" | ".pony*"));
+            guarded || {
+                let path = self.root.join(&word);
+                paths::is_sensitive(&path) && path.exists()
+            }
+        })
+    }
+
+    /// Asks about a command. In auto mode, only the person decides about one that names such files.
+    fn ask_about(&self, script: &str, reason: String, grant: Grant) -> Verdict {
+        match self.names_guarded_files(script) {
+            true => ask_person(reason, Some(grant)),
+            false => ask(reason, Some(grant)),
+        }
     }
 
     fn allows_everything_in_shell(&self) -> bool {
@@ -742,6 +759,16 @@ fn ask(reason: impl Into<String>, session: Option<Grant>) -> Verdict {
     Verdict::Ask {
         reason: reason.into(),
         session,
+        person: false,
+    }
+}
+
+/// The same for what auto mode must not decide.
+fn ask_person(reason: impl Into<String>, session: Option<Grant>) -> Verdict {
+    Verdict::Ask {
+        reason: reason.into(),
+        session,
+        person: true,
     }
 }
 

@@ -35,12 +35,14 @@ import { Diff, LineCounts } from "./Diff";
 import { highlightLines, languageOf } from "./highlight";
 import { openUrl } from "./Markdown";
 import { Empty, IconButton, Menu, PaneHeader } from "./parts";
+import { SideChat } from "./SideChat";
 import { TerminalView } from "./TerminalView";
 
 const close = () => useStore.setState({ pane: null });
 
 export function SidePanel({ pane }: { pane: Pane }) {
   const cwd = useFolder();
+  const active = useStore((state) => state.active);
   if (pane === "tasks")
     return (
       <>
@@ -58,6 +60,17 @@ export function SidePanel({ pane }: { pane: Pane }) {
           <span className="space" />
         </PaneHeader>
         <Empty title="No project yet">Choose a folder below the message first.</Empty>
+      </>
+    );
+  if (pane === "aside")
+    return active ? (
+      <SideChat session={active} onClose={close} key={active} />
+    ) : (
+      <>
+        <PaneHeader onClose={close}>
+          <strong>Side chat</strong>
+        </PaneHeader>
+        <Empty title="No session yet">Once Pony works on something, you can ask about it here.</Empty>
       </>
     );
   switch (pane) {

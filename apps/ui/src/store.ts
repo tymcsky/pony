@@ -20,7 +20,7 @@ import type {
 import { type Comment, commentsMessage } from "./diff";
 import { applyEvents, emptyView, localAddresses, type SessionView } from "./session";
 
-export type Pane = "tasks" | "changes" | "terminal" | "browser" | "files";
+export type Pane = "tasks" | "aside" | "changes" | "terminal" | "browser" | "files";
 export type Detail = "normal" | "thinking" | "verbose";
 export type Theme = "system" | "light" | "dark";
 export type Grouping = "project" | "state" | "none";
@@ -510,6 +510,12 @@ export async function branch(id: string) {
   toast("This is a copy. The first session stays as it is.");
 }
 
+/** Stops the side chat, and forgets its questions. */
+export function endAside(id: string) {
+  void send(id, { type: "end_aside" });
+  set(({ views }) => ({ views: { ...views, [id]: { ...(views[id] ?? emptyView), asides: [] } } }));
+}
+
 /** Brings what a session did in its own copy into the project. */
 export function bringBack(id: string) {
   void send(id, { type: "bring_back" });
@@ -650,6 +656,15 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
   const own: SlashCommand[] = [];
   if (active) {
     own.push(
+      {
+        name: "btw",
+        description: "Ask something on the side, also while Pony works. It does not hear of it",
+        takesText: true,
+        run: (question) => {
+          set({ pane: "aside" });
+          if (question.trim()) void send(active, { type: "ask_aside", text: question.trim() });
+        },
+      },
       {
         name: "undo",
         description: "Take back the last turn, with its changes to files. /undo files keeps the chat",

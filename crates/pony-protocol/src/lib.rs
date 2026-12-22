@@ -71,6 +71,13 @@ pub enum Command {
     Redo,
     /// Replaces the conversation with a summary, to make room. It only works between turns.
     Compact,
+    /// Asks something in the side chat, which knows the conversation, also while a turn runs. The
+    /// conversation does not hear of it.
+    AskAside {
+        text: String,
+    },
+    /// Stops the side chat, and forgets its questions.
+    EndAside,
     /// Merges what a session did in its own copy of the project into the project. It only works
     /// between turns.
     BringBack,
@@ -100,17 +107,32 @@ pub enum Mode {
     AcceptEdits,
     /// Only look, and make a plan.
     Plan,
+    /// Allow edits inside the project, and let the model check everything else. It asks about what
+    /// is not a normal part of the work.
+    Auto,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Ask, Mode::AcceptEdits, Mode::Plan];
+    pub const ALL: [Mode; 4] = [Mode::Ask, Mode::AcceptEdits, Mode::Plan, Mode::Auto];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Ask => "ask",
             Mode::AcceptEdits => "accept-edits",
             Mode::Plan => "plan",
+            Mode::Auto => "auto",
         }
+    }
+
+    /// Whether files in the project may change without asking.
+    pub fn accepts_edits(self) -> bool {
+        matches!(self, Mode::AcceptEdits | Mode::Auto)
+    }
+
+    /// The one after this, for a key that goes through all of them.
+    pub fn next(self) -> Self {
+        let at = Mode::ALL.iter().position(|mode| *mode == self);
+        Mode::ALL[(at.unwrap_or(0) + 1) % Mode::ALL.len()]
     }
 }
 
@@ -127,7 +149,7 @@ impl std::str::FromStr for Mode {
         Mode::ALL
             .into_iter()
             .find(|mode| mode.as_str() == text)
-            .ok_or_else(|| format!("unknown mode `{text}`: use ask, accept-edits or plan"))
+            .ok_or_else(|| format!("unknown mode `{text}`: use ask, accept-edits, plan or auto"))
     }
 }
 
@@ -248,6 +270,18 @@ pub enum Event {
         usage: Usage,
         /// `None` if the price of the model is not known.
         cost_usd: Option<f64>,
+        /// Whether the request was not a step of the conversation, such as one of the side chat.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        aside: bool,
+    },
+    /// A question in the side chat, or its answer. It is not kept in the session log.
+    AsideChanged {
+        aside: Aside,
+    },
+    /// More text of an answer in the side chat.
+    AsideDelta {
+        id: String,
+        text: String,
     },
     Notice {
         level: NoticeLevel,
@@ -275,9 +309,32 @@ impl Event {
     pub fn is_durable(&self) -> bool {
         !matches!(
             self,
-            Event::ItemDelta { .. } | Event::Activity { .. } | Event::AgentActivity { .. }
+            Event::ItemDelta { .. }
+                | Event::Activity { .. }
+                | Event::AgentActivity { .. }
+                | Event::AsideChanged { .. }
+                | Event::AsideDelta { .. }
         )
     }
+}
+
+/// A question in the side chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Aside {
+    pub id: String,
+    pub question: String,
+    /// The whole answer, or what went wrong. Empty while it is being written.
+    pub answer: String,
+    pub state: AsideState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AsideState {
+    Working,
+    Done,
+    Failed,
+    Stopped,
 }
 
 /// A sub-agent. It is a thread of its own that reports to the thread which started it.
