@@ -5,7 +5,7 @@ mod steer;
 mod turn;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
 };
@@ -30,6 +30,7 @@ use crate::{
     hooks::Hooks,
     instructions::{self, Instructions},
     prompt,
+    settings::ModelSettings,
 };
 use hub::Hub;
 use steer::Steer;
@@ -77,6 +78,8 @@ pub struct ThreadConfig {
     pub approvals: Approvals,
     /// How long a conversation can be if the provider does not know the size of the model.
     pub context_tokens: Option<u64>,
+    /// The user's settings for single models.
+    pub models: BTreeMap<String, ModelSettings>,
     /// The most model requests in one turn.
     pub max_requests: Option<u32>,
     /// The most the whole session may cost, with its sub-agents.

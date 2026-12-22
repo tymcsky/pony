@@ -1,6 +1,13 @@
 //! The OpenAI Chat Completions API, which most other services and local servers speak too.
 
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use pony_protocol::{
@@ -28,6 +35,8 @@ pub struct OpenAi {
     client: reqwest::Client,
     /// The sizes that the server's list of models gave. That list can be long.
     sizes: Mutex<HashMap<String, Option<u64>>>,
+    /// Whether the server is a llama-server, which has fields of its own.
+    is_llama: AtomicBool,
 }
 
 impl OpenAi {
@@ -46,6 +55,7 @@ impl OpenAi {
             key,
             client,
             sizes: Mutex::default(),
+            is_llama: AtomicBool::new(false),
         })
     }
 
@@ -91,7 +101,12 @@ impl Provider for OpenAi {
         request: ModelRequest<'_>,
         parts: &UnboundedSender<StreamPart>,
     ) -> Result<ModelReply, ProviderError> {
-        let body = request_body(&request, self.base_url == BASE_URL);
+        let mut body = request_body(&request, self.base_url == BASE_URL);
+        if self.limits_thinking() {
+            for (name, value) in request.tuning.for_llama() {
+                body[name.as_str()] = value;
+            }
+        }
         let call = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
@@ -155,7 +170,9 @@ impl Provider for OpenAi {
         if self.base_url == BASE_URL {
             return None;
         }
-        match self.props().await.as_ref().and_then(server_context) {
+        let size = self.props().await.as_ref().and_then(server_context);
+        self.is_llama.store(size.is_some(), Ordering::Relaxed);
+        match size {
             Some(size) => Some(size),
             None => self.listed_size(model).await,
         }
@@ -166,6 +183,10 @@ impl Provider for OpenAi {
             return None;
         }
         server_slots(&self.base_url, self.props().await.as_ref())
+    }
+
+    fn limits_thinking(&self) -> bool {
+        self.is_llama.load(Ordering::Relaxed)
     }
 }
 
@@ -208,6 +229,7 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool) -> Value {
     if let Some(max) = request.max_output {
         body["max_tokens"] = max.into();
     }
+    request.tuning.add_to(&mut body);
     // Other servers can reject optional fields.
     if first_party && is_reasoning_model(request.model) {
         body["reasoning_effort"] = match request.effort {

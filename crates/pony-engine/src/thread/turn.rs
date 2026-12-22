@@ -13,7 +13,9 @@ use pony_protocol::{
     model::{Block, Message, Role, ToolSpec},
     new_id,
 };
-use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, cost_usd, model_info};
+use pony_providers::{
+    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, cost_usd, model_info,
+};
 use pony_tools::{Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
@@ -28,6 +30,7 @@ use crate::{
     instructions,
     permissions::Verdict,
     prompt,
+    settings::ModelSettings,
 };
 
 /// How often a reply that broke off is requested again.
@@ -210,7 +213,10 @@ impl Worker {
             tokio::join!(provider.context_size(&model), provider.parallel_requests());
         self.config.lane.set_limit(parallel);
         // The setting is only for models of unknown size, so it does not follow a change of model.
-        *self.shared.limit.lock().unwrap() = known.or(self.config.context_tokens);
+        let own = ModelSettings::find(&self.config.models, &model);
+        let own = own.and_then(|settings| settings.context_tokens);
+        let limit = own.or(known).or(self.config.context_tokens);
+        *self.shared.limit.lock().unwrap() = limit;
         self.sized_for = model;
     }
 
@@ -714,6 +720,7 @@ impl Worker {
                 tools,
                 messages,
                 max_output: self.max_output(&model, purpose),
+                tuning: self.tuning(&model),
             };
             let is_main = self.config.parent.is_none();
             let on_wait = || {
@@ -784,9 +791,28 @@ impl Worker {
 
     /// Keeps a small local model from thinking until its whole context is full.
     fn max_output(&self, model: &str, purpose: Purpose) -> Option<u64> {
+        let own = ModelSettings::find(&self.config.models, model);
+        if let Some(max) = own.and_then(|settings| settings.max_output_tokens) {
+            return Some(max);
+        }
         let limit = (*self.shared.limit.lock().unwrap())?;
         let is_small = model_info(model).is_none() && limit <= SMALL_CONTEXT;
         (is_small && purpose == Purpose::Turn).then_some((limit / 4).max(1_024))
+    }
+
+    /// The user's settings for the model. If the server can do it, a small model also has to stop
+    /// thinking at some point, and then it acts.
+    fn tuning(&self, model: &str) -> Tuning {
+        let own = ModelSettings::find(&self.config.models, model);
+        let mut tuning = own.map(ModelSettings::tuning).unwrap_or_default();
+        if let Some(limit) = *self.shared.limit.lock().unwrap()
+            && limit <= SMALL_CONTEXT
+            && self.config.provider.limits_thinking()
+        {
+            let max = (limit / 12).max(512);
+            tuning.max_thinking_tokens.get_or_insert(max);
+        }
+        tuning
     }
 
     fn record_usage(&self, reply: &ModelReply) {

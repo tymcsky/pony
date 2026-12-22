@@ -128,6 +128,26 @@ A model with little room gets long files and results in smaller parts, and at up
 reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,
 Pony tells it so, and ends the turn after eight repetitions in a row.
 
+## Settings for a model
+
+A table for each model sets how it works. The table has the model's name, or any other name with
+`model` in it:
+
+```toml
+[models.local]
+effort = "low"
+context_tokens = 49152
+max_output_tokens = 12288
+max_thinking_tokens = 4096   # with llama-server, which then ends the thoughts of the model
+temperature = 0.6
+top_p = 0.95
+top_k = 40
+min_p = 0.05                 # llama-server only
+```
+
+What is not set is left to the server. A model with up to 100K tokens on llama-server may think for a
+twelfth of its room, unless you set something else. Then it has to act.
+
 ## Permissions
 
 Without rules, Pony may read the project, except for files that usually hold secrets, and run a few
