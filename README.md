@@ -402,6 +402,7 @@ cargo clippy --all-targets
 | `pony-sandbox` | limits for commands, one method per system |
 | `pony-engine` | the agent loop, permissions and settings |
 | `pony-daemon` | how the background process and its clients talk to each other |
+| `pony-workspace` | changes, files, terminals and dev servers, for the desktop app |
 | `pony-cli` | the `pony` program |
 
 The tests do not use the network or an API key.
