@@ -41,7 +41,9 @@ Run `pony` in a project folder and write what you want.
 `/tasks` lists the commands that run in the background, such as a development server, and
 `/tasks stop 1` ends one. They end when you leave Pony.
 
-`/help` lists the commands, such as `/model`, `/effort`, `/image` and `/commit`.
+`/help` lists the commands, such as `/model`, `/effort`, `/image` and
+`/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
+there without changing anything.
 `pony --continue` goes on with the latest session of the folder, and `pony --resume` lets you
 choose one.
 
