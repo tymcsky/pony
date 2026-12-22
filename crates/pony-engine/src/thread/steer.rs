@@ -217,10 +217,12 @@ impl Steer {
         if self.alone.is_some() && self.open >= TASKS_FOR_AGENTS {
             self.alone = None;
             return Course::Note(format!(
-                "Your list has {} open tasks. If some of them can be done apart from each other, in \
-                 different files, settle how they fit together, and give each one to an agent of \
-                 the kind work, all in one reply. If they are small or build on each other, go on \
-                 yourself.",
+                "Your list has {} open tasks. If you are building something new, such as an app or a \
+                 game, split it into parts in different files, even if it would fit into one file. \
+                 Settle how the parts fit together, and give them to agents of the kind work, all \
+                 in one reply. Do the same with other tasks that can be done apart from each other. \
+                 Go on yourself only with small changes, or with steps that each need the one \
+                 before.",
                 self.open
             ));
         }
