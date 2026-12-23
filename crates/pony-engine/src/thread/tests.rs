@@ -621,9 +621,13 @@ async fn a_session_is_resumed_as_it_was() {
     });
     let id = client.thread.id().to_owned();
     let totals = client.thread.totals();
+    let (known, _) = client.thread.subscribe(0);
     client.thread.close().await;
 
     let thread = Thread::resume(f.config(), &id).unwrap();
+    // A client can have seen more events than there are in the file.
+    let seen = known.last().unwrap().seq + 1000;
+    assert!(!thread.subscribe(seen).0.is_empty());
     assert_eq!(thread.model().0, "claude-sonnet-5-6");
     assert_eq!(thread.totals(), totals);
     let (history, _) = thread.subscribe(0);

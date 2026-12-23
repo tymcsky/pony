@@ -4,6 +4,10 @@ use pony_protocol::{Event, EventEnvelope, NoticeLevel, model::Message, now_ms};
 use pony_store::{SessionWriter, StoreError};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+/// Some events are not saved, and nobody knows how many there were when a session is loaded again.
+/// A client that has seen them would take events with the same numbers for old ones.
+const UNSAVED: u64 = 1_000_000;
+
 /// Numbers events, saves them, and hands them to every subscriber.
 pub struct Hub {
     thread_id: String,
@@ -23,7 +27,7 @@ impl Hub {
         Hub {
             thread_id,
             state: Mutex::new(State {
-                last_seq: log.last().map_or(0, |event| event.seq),
+                last_seq: log.last().map_or(0, |event| event.seq + UNSAVED),
                 log,
                 subscribers: Vec::new(),
                 writer,
