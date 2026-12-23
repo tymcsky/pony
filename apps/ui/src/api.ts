@@ -7,6 +7,7 @@ import type {
   Command,
   Effort,
   EventEnvelope,
+  FileData,
   KeyInfo,
   LocalStatus,
   Missed,
@@ -14,6 +15,7 @@ import type {
   ModelFile,
   PhoneLink,
   PhoneStatus,
+  Project,
   ProjectInfo,
   PullStatus,
   ScheduledTask,
@@ -102,11 +104,14 @@ export interface AgentText {
   tools?: string[] | null;
 }
 
+/** What the user can change about a project. */
+export type ProjectText = Omit<Project, "id" | "created_ms" | "folder" | "files">;
+
 /** Each method with its parameters and its result. */
 export interface Methods {
   "sessions/list": [{ cwd?: string }, SessionInfo[]];
   "sessions/start": [
-    { cwd: string; model?: string | null; effort?: Effort | null; mode?: Mode; copy?: boolean },
+    { cwd: string; model?: string | null; effort?: Effort | null; mode?: Mode; copy?: boolean; project?: string | null },
     SessionInfo,
   ];
   "sessions/open": [{ session_id: string }, SessionInfo];
@@ -116,11 +121,19 @@ export interface Methods {
   "sessions/output": [{ session_id: string; id: number; seen?: number | null }, CommandOutput];
   "sessions/context": [{ session_id: string }, ContextUse];
   "sessions/branch": [{ session_id: string; name?: string }, SessionInfo];
+  /** Into a project, or out of the one that they are in. */
+  "sessions/move": [{ session_ids: string[]; project?: string | null }, unknown];
   "sessions/archive": [{ session_id: string; archived: boolean }, unknown];
   /** `null` if the project is not on GitHub. */
   "pulls/look": [{ session_id: string }, PullStatus | null];
   /** Turns fixes and the merge on or off. What is missing stays as it is. */
   "pulls/follow": [{ session_id: string; fix?: boolean; merge?: boolean }, PullStatus | null];
+  "projects/list": [Record<string, never>, Project[]];
+  "projects/save": [{ id?: string | null; project: ProjectText }, Project];
+  "projects/delete": [{ id: string }, unknown];
+  "projects/add_file": [{ id: string; file: FileData }, Project];
+  "projects/delete_file": [{ id: string; path: string }, Project];
+  /** What Pony knows about a folder. */
   "project/info": [{ cwd: string }, ProjectInfo];
   "project/trust": [{ cwd: string; trusted: boolean }, unknown];
   /** Tries to reach the background process at once. */
@@ -195,6 +208,8 @@ export interface Methods {
   "app/pick_file": [{ title: string; kind: string; extensions: string[] }, string | null];
   "app/open_url": [{ url: string }, unknown];
   "app/notify": [{ title: string; body: string }, unknown];
+  /** Opens a file with the program that the user has for it, if it only shows something. */
+  "app/open_file": [{ cwd: string; path: string }, unknown];
   "app/reveal": [{ cwd: string; path: string }, unknown];
   /** Whether Pony's background process starts when the user signs in to the computer. */
   "app/start_at_login": [{ enabled: boolean }, unknown];

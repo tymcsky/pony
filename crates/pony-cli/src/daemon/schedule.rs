@@ -12,7 +12,7 @@ use std::{
 };
 
 use jiff::tz::TimeZone;
-use pony_engine::{Settings, settings::ModelSettings};
+use pony_engine::{Projects, Settings, settings::ModelSettings};
 use pony_protocol::{
     Command,
     daemon::{LocalState, Request, ScheduledTask, SessionState, TaskRun, TaskText},
@@ -242,6 +242,30 @@ impl Schedule {
         Ok(())
     }
 
+    /// Pauses the tasks of a project that was deleted.
+    pub fn leave_project(&self, id: &str) -> Result<(), String> {
+        let is_own = |saved: &Saved| saved.task.project.as_deref() == Some(id);
+        let own = {
+            let state = self.state.lock().unwrap();
+            let own = state.tasks.iter().filter(|saved| is_own(saved));
+            own.map(|saved| saved.id.clone()).collect::<Vec<_>>()
+        };
+        if own.is_empty() {
+            return Ok(());
+        }
+        self.change(|tasks| {
+            for saved in tasks.iter_mut().filter(|saved| is_own(saved)) {
+                saved.enabled = false;
+                saved.task.project = None;
+            }
+            Ok(())
+        })?;
+        for id in own {
+            self.forget(&id);
+        }
+        Ok(())
+    }
+
     /// What is only known about the start that it waits for.
     fn forget(&self, id: &str) {
         let mut state = self.state.lock().unwrap();
@@ -395,7 +419,11 @@ impl Daemon {
         let root = setup::folder(&task.cwd).map_err(broken)?;
         let settings = Settings::load(&self.home, &root);
         let settings = settings.map_err(|error| broken(error.into()))?;
-        let model = task.model.as_ref().or(settings.model.as_ref());
+        let project = task.project.as_deref();
+        let project = project.and_then(|id| Projects::new(&self.home).find(id).ok());
+        let of_project = project.as_ref().and_then(|own| own.text.model.as_ref());
+        let model = task.model.as_ref().or(of_project);
+        let model = model.or(settings.model.as_ref());
         let own = model.and_then(|model| ModelSettings::named(&settings.models, model));
         let Some((name, _)) = own.filter(|(_, own)| own.server.is_some()) else {
             let own = own.map(|(_, own)| own).filter(|own| own.has_own_server());
@@ -454,6 +482,8 @@ impl Daemon {
             effort: task.effort,
             mode: Some(task.mode),
             copy: task.copy,
+            cwd: Some(task.cwd.clone()),
+            project: task.project,
             ..Options::default()
         };
         let id = self.load(task.cwd, options).await?.session_id;
@@ -528,6 +558,7 @@ mod tests {
             name: "Look".into(),
             prompt: "Look around".into(),
             cwd: cwd.into(),
+            project: None,
             when: When::Every { minutes },
             model: None,
             effort: None,

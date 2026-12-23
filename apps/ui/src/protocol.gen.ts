@@ -147,6 +147,10 @@ export type Event =
       archived: boolean;
     }
   | {
+      type: "thread_moved";
+      project?: string | null;
+    }
+  | {
       type: "thread_configured";
       model: string;
       effort: Effort;
@@ -388,6 +392,7 @@ export interface Protocol {
   PhoneLink: PhoneLink;
   PullStatus: PullStatus;
   ScheduledTask: ScheduledTask;
+  Project: Project;
 }
 export interface ImageData {
   media_type: string;
@@ -553,6 +558,10 @@ export interface SessionInfo {
    * itself.
    */
   copy?: string | null;
+  /**
+   * The [`Project`] that it belongs to. That can be deleted by now.
+   */
+  project?: string | null;
   name?: string | null;
   /**
    * The start of the first message.
@@ -946,6 +955,10 @@ export interface TaskText {
    */
   prompt: string;
   cwd: string;
+  /**
+   * The [`Project`] that the sessions belong to.
+   */
+  project?: string | null;
   when: When;
   /**
    * `None` for the one of the project.
@@ -973,4 +986,48 @@ export interface TaskRun {
    */
   session_id?: string | null;
   problem?: string | null;
+}
+/**
+ * A project of the user, which groups sessions and what they share.
+ */
+export interface Project {
+  id: string;
+  name: string;
+  /**
+   * The folder that its sessions work in.
+   */
+  cwd: string;
+  /**
+   * What each new session is told.
+   */
+  instructions?: string;
+  /**
+   * The rest is how new sessions start. `None` for what counts without a project.
+   */
+  model?: string | null;
+  effort?: Effort | null;
+  mode?: Mode | null;
+  /**
+   * Whether each session gets its own copy of the folder.
+   */
+  copy?: boolean;
+  created_ms: number;
+  /**
+   * Where its files are. This is not the folder that the sessions work in.
+   */
+  folder: string;
+  files: ProjectFile[];
+}
+export interface ProjectFile {
+  /**
+   * From the folder of the project, with `/`.
+   */
+  path: string;
+  name: string;
+  bytes: number;
+  changed_ms: number;
+  /**
+   * Whether the agent saved it as an artifact. Otherwise the user added it.
+   */
+  by_pony: boolean;
 }

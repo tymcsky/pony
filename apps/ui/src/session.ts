@@ -390,7 +390,8 @@ export type Row = Entry | { kind: "work"; id: string; steps: Entry[] };
 export function groupRows(entries: Entry[]): Row[] {
   const rows: Row[] = [];
   for (const entry of entries) {
-    if (entry.kind === "tool" && !["present_plan"].includes(entry.tool)) {
+    const isResult = entry.kind === "tool" && (entry.tool === "present_plan" || (entry.tool === "save_artifact" && entry.status === "succeeded"));
+    if (entry.kind === "tool" && !isResult) {
       if (entry.tool === "update_tasks") continue;
       const last = rows.at(-1);
       if (last?.kind === "work") last.steps.push(entry);

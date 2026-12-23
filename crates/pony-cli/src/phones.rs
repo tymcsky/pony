@@ -11,6 +11,7 @@ use std::{
 use async_trait::async_trait;
 use clap::Subcommand;
 use pony_daemon::{Client, Program, Service};
+use pony_engine::Projects;
 use pony_phone::{Host, KeyStore};
 use pony_protocol::{
     EventEnvelope,
@@ -219,6 +220,7 @@ impl ForPhones {
     fn check(&self, request: &Request) -> Result<(), String> {
         let folder = match request {
             Request::List { .. }
+            | Request::Projects {}
             | Request::Open { .. }
             | Request::Send { .. }
             | Request::Output { .. }
@@ -238,12 +240,16 @@ impl ForPhones {
             | Request::FindFiles { cwd, .. } => cwd,
             _ => return Err("This can only be done on your computer.".into()),
         };
+        let projects = Projects::new(self.0.home()).list();
         let sessions = self.0.list(None)?;
         let known = sessions.iter().flat_map(|session| {
             let copy = session.copy.as_deref();
             copy.into_iter().chain([session.cwd.as_path()])
         });
-        let known: HashSet<&Path> = known.collect();
+        let own = projects
+            .iter()
+            .flat_map(|project| [project.text.cwd.as_path(), project.folder.as_path()]);
+        let known: HashSet<&Path> = known.chain(own).collect();
         match known.contains(folder.as_path()) {
             true => Ok(()),
             false => Err("Start a session in this folder on your computer first.".into()),
@@ -304,6 +310,7 @@ mod tests {
             Request::ReadSettings {},
             Request::Keys {},
             Request::RunTask { id: "a".into() },
+            Request::DeleteProject { id: "a".into() },
             Request::Trust {
                 cwd: cwd.clone(),
                 trusted: true,

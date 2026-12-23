@@ -1,14 +1,19 @@
-import { ArrowUp, ChevronDown, Copy, FileText, Folder, Paperclip, Plus, Settings2, Slash, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Copy, FileText, Folder, FolderKanban, Paperclip, Plus, Settings2, Slash, Square, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Effort, Mode } from "../api";
 import { isPhone } from "../platform";
+import { matching } from "../projects";
 import type { SessionView } from "../session";
+import { openProjects } from "../projectStore";
 import {
   call,
   chooseFolder,
+  chooseProject,
   configure,
   emptyDraft,
+  mentionFile,
   NEW,
+  newDefaults,
   openSettings,
   pickFolder,
   trust,
@@ -16,9 +21,11 @@ import {
   sendMessage,
   setDraft,
   setMode,
+  setOwnCopy,
   slashCommands,
   toast,
   useFolder,
+  useOwnProject,
   useProject,
   useStore,
 } from "../store";
@@ -40,7 +47,7 @@ export const EFFORTS: Record<Effort, string> = {
 };
 const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGE = 10 * 1024 * 1024;
-const MAX_FILE = 20 * 1024 * 1024;
+export const MAX_FILE = 20 * 1024 * 1024;
 /** All files of a message have to fit into one request to the background process. */
 const MAX_ALL = 40 * 1024 * 1024;
 
@@ -57,6 +64,7 @@ export function Composer({ view }: { view?: SessionView }) {
   const folder = useFolder();
   const projectFolder = useProject();
   const project = useStore((state) => (projectFolder ? state.projects[projectFolder] : undefined));
+  const own = useOwnProject();
   const connected = useStore((state) => state.connection === "ready");
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -125,18 +133,19 @@ export function Composer({ view }: { view?: SessionView }) {
     const paths = await call("workspace/find", { cwd: folder, query }).catch(() => []);
     // The user may have gone on typing.
     if (field.current?.value !== value) return;
+    const put = (name: string) => () => {
+      const start = before.slice(0, before.length - query.length - 1);
+      setDraft(key, { text: `${start}${name} ${value.slice(cursor)}` });
+      setSuggestions([]);
+      field.current?.focus();
+    };
+    const shared = matching(own?.files ?? [], query).slice(0, 5);
     setChosen(0);
-    setSuggestions(
-      paths.slice(0, 8).map((path) => ({
-        label: path,
-        pick: () => {
-          const start = before.slice(0, before.length - query.length - 1);
-          setDraft(key, { text: `${start}${path} ${value.slice(cursor)}` });
-          setSuggestions([]);
-          field.current?.focus();
-        },
-      })),
-    );
+    setSuggestions([
+      // Pony finds these by the sign in front of their name.
+      ...shared.map(({ name, by_pony }) => ({ label: `@${name}`, description: by_pony ? "Made by Pony in this project" : "Your file in this project", pick: put(`@${name}`) })),
+      ...paths.slice(0, 8).map((path) => ({ label: path, pick: put(path) })),
+    ]);
   };
 
   const submit = async () => {
@@ -300,7 +309,7 @@ export function Composer({ view }: { view?: SessionView }) {
             if (event.key === "Tab" && event.shiftKey) {
               event.preventDefault();
               const modes = Object.keys(MODES) as Mode[];
-              const mode = view?.mode ?? useStore.getState().mode;
+              const mode = view?.mode ?? newDefaults(useStore.getState()).mode;
               setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!);
             }
             if (event.key === "Enter" && !isPhone && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
@@ -325,6 +334,13 @@ export function Composer({ view }: { view?: SessionView }) {
                   void update("/", 1);
                 },
               },
+              ...(own && own.files.length > 0
+                ? [
+                    { heading: `From ${own.name}` },
+                    ...own.files.slice(0, 6).map(({ name }) => ({ label: name, icon: <FileText size={15} />, onPick: () => mentionFile(key, name) })),
+                    ...(own.files.length > 6 ? [{ label: "All files of the project", icon: <FolderKanban size={15} />, onPick: () => openProjects(own.id) }] : []),
+                  ]
+                : []),
             ]}
           />
           <input
@@ -372,7 +388,7 @@ export function Composer({ view }: { view?: SessionView }) {
 }
 
 /** The content of a file in Base64. */
-function readData(file: File): Promise<string> {
+export function readData(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -385,20 +401,23 @@ function readData(file: File): Promise<string> {
 
 /** The model of the session, or the one that a new session gets. */
 function useModel(view: SessionView | undefined, folder: string | null): string {
+  const own = useOwnProject();
   return useStore(({ active, sessions, projects, newModel }) => {
     if (active) return view?.model || sessions[active]?.model || "";
-    return newModel ?? (folder ? projects[folder]?.model : undefined) ?? "";
+    return newModel ?? own?.model ?? (folder ? projects[folder]?.model : undefined) ?? "";
   });
 }
 
 function Controls({ view, folder }: { view?: SessionView; folder: string | null }) {
-  const { active, sessions, projects, newEffort, ownCopy } = useStore();
+  const state = useStore();
+  const { active, sessions, projects, projectList, newEffort } = state;
+  const own = useOwnProject();
+  const defaults = newDefaults(state);
   const project = folder ? projects[folder] : undefined;
   const session = active ? sessions[active] : undefined;
-  const chosenMode = useStore((state) => state.mode);
-  const mode = active ? (view?.lastSeq ? view.mode : (session?.mode ?? "ask")) : chosenMode;
+  const mode = active ? (view?.lastSeq ? view.mode : (session?.mode ?? "ask")) : defaults.mode;
   const model = useModel(view, folder);
-  const effort = active ? (view?.lastSeq ? view.effort : session?.effort) : (newEffort ?? project?.effort);
+  const effort = active ? (view?.lastSeq ? view.effort : session?.effort) : (newEffort ?? own?.effort ?? project?.effort);
   const known = project?.models ?? [];
   const models = known.some(({ id }) => id === model) || !model ? known : [{ id: model, name: model, efforts: [] }, ...known];
   const efforts = models.find(({ id }) => id === model)?.efforts;
@@ -406,19 +425,36 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
 
   const folders = [...new Set(Object.values(sessions).toSorted((a, b) => b.updated_ms - a.updated_ms).map(({ cwd }) => cwd))];
   if (folder && !folders.includes(folder)) folders.unshift(folder);
+  // Those of a project are in the list with its name.
+  const loose = folders.filter((cwd) => (!own && cwd === folder) || !Object.values(projectList).some((project) => project.cwd === cwd));
+  const latest = Object.values(projectList).sort((a, b) => a.name.localeCompare(b.name));
   const folderItems: MenuItem[] = [
-    ...folders.slice(0, 10).map((cwd) => ({
+    ...(latest.length > 0 ? [{ heading: "Projects" }] : []),
+    ...latest.map(({ id, name, cwd }) => ({
+      label: name,
+      hint: cwd,
+      icon: <FolderKanban size={15} />,
+      checked: id === own?.id,
+      onPick: () => chooseProject(id),
+    })),
+    ...(latest.length > 0 && loose.length > 0 ? [{ heading: "Folders" }] : []),
+    ...loose.slice(0, 10).map((cwd) => ({
       label: folderName(cwd),
       hint: cwd,
-      checked: cwd === folder,
+      checked: !own && cwd === folder,
       onPick: () => chooseFolder(cwd),
     })),
-    ...(folders.length > 0 && !isPhone ? ["line" as const] : []),
-    ...(isPhone ? [] : [{ label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() }]),
+    ...(latest.length + loose.length > 0 && !isPhone ? ["line" as const] : []),
+    ...(isPhone
+      ? []
+      : [
+          { label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() },
+          { label: "New project", icon: <FolderKanban size={15} />, onPick: () => openProjects("new") },
+        ]),
     ...(folder && project && !isPhone
       ? [
           {
-            label: "Trust this project's settings",
+            label: "Trust the settings in this folder",
             hint: "Its hooks and MCP servers can start, and it can allow tool calls",
             checked: project.trusted,
             onPick: () => void trust(folder, !project.trusted),
@@ -432,20 +468,20 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
     <div className="controls">
       {active ? (
         <span className="control still" title={session?.copy ?? folder ?? ""}>
-          <Folder size={14} />
+          {own ? <FolderKanban size={14} /> : <Folder size={14} />}
           <span className="cut">
-            {folder && folderName(folder)}
+            {own?.name ?? (folder && folderName(folder))}
             {session?.copy && ", a copy"}
           </span>
         </span>
       ) : (
         <Menu
           up
-          label="Project folder"
+          label="Project or folder"
           className="control"
           button={
             <>
-              <Folder size={14} /> <span className="cut">{folder ? folderName(folder) : "Choose a folder"}</span> <ChevronDown size={13} />
+              {own ? <FolderKanban size={14} /> : <Folder size={14} />} <span className="cut">{own?.name ?? (folder ? folderName(folder) : "Choose a folder")}</span> <ChevronDown size={13} />
             </>
           }
           items={folderItems}
@@ -454,10 +490,10 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
       {!active && folder && (
         <button
           type="button"
-          className={`control toggle ${ownCopy ? "on" : ""}`}
-          aria-pressed={ownCopy}
+          className={`control toggle ${defaults.copy ? "on" : ""}`}
+          aria-pressed={defaults.copy}
           title="The session works in its own copy of the project, on its own branch. The project changes when you bring the work in"
-          onClick={() => useStore.setState({ ownCopy: !ownCopy })}
+          onClick={() => setOwnCopy(!defaults.copy)}
         >
           <Copy size={14} /> Own copy
         </button>

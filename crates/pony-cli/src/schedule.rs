@@ -6,6 +6,7 @@ use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 use jiff::{ToSpan, ZonedDateTime};
 use pony_daemon::{Client, Program};
+use pony_engine::Projects;
 use pony_protocol::{
     Effort, Mode,
     daemon::{Day, Request, ScheduledTask, SessionInfo, SessionState, TaskText, When},
@@ -144,6 +145,21 @@ pub async fn take(folders: &Folders, task: &str) -> anyhow::Result<SessionInfo> 
     Ok(session)
 }
 
+/// Deletes a project. If there are scheduled tasks, the background process has to pause its own.
+pub async fn delete_project(
+    folders: &Folders,
+    projects: &Projects,
+    id: &str,
+) -> anyhow::Result<()> {
+    if !folders.home.join("schedule.json").exists() {
+        return projects.delete(id).map_err(anyhow::Error::msg);
+    }
+    let program = Program::new(env::current_exe()?);
+    let (client, ..) = Client::connect(&folders.home, &program, "projects").await?;
+    let request = Request::DeleteProject { id: id.into() };
+    client.call(&request).await.map_err(anyhow::Error::msg)
+}
+
 /// Returns what to show.
 pub async fn run(folders: &Folders, action: Action) -> anyhow::Result<String> {
     let program = Program::new(env::current_exe()?);
@@ -166,6 +182,9 @@ pub async fn run(folders: &Folders, action: Action) -> anyhow::Result<String> {
                 name: options.name.unwrap_or_else(|| text::shorten(first, 50)),
                 prompt: prompt.into(),
                 cwd: folders.root.clone(),
+                project: Projects::new(&folders.home)
+                    .only_in(&folders.root)
+                    .map(|project| project.id),
                 when,
                 model: options.model,
                 effort: options.effort,

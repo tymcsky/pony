@@ -956,6 +956,12 @@ impl Worker {
             self.last_input = asked;
             self.checked.lock().unwrap().clear();
         }
+        if let Some(project) = &self.config.project {
+            let meant = inputs
+                .iter()
+                .flat_map(|input| project.mentions(&input.text));
+            self.notes.extend(meant);
+        }
         if !blocks.is_empty() || !inputs.is_empty() {
             blocks.extend(self.take_notes());
         }

@@ -166,3 +166,65 @@ button.danger { border-color: var(--removed); color: var(--removed); }
 .phone .switch::after { top: 4px; left: 4px; width: 20px; height: 20px; }
 .phone .switch[aria-checked="true"]::after { transform: translateX(18px); }
 .phone .toasts { bottom: 90px; }
+
+/* Projects, in the place of the settings */
+.projects .settings-page > * { max-width: 1060px; }
+.projects .settings-page > header { gap: 8px; }
+.projects .settings-page > header h2 { flex: 1; }
+.projects .settings-page > header > .icon:first-child { margin-left: -8px; }
+.project-name { flex: 1; min-width: 0; }
+.project-name .cut { white-space: nowrap; }
+.project-name p { color: var(--ink-3); font-size: 13px; }
+.projects .settings-page > section { max-width: 740px; }
+.projects-empty { max-width: 560px !important; padding: 9vh 0; color: var(--ink-2); font-size: 15px; }
+.projects-empty p + p { margin-top: 12px; color: var(--ink-3); }
+.project-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; margin-top: 10px; }
+.project-cards button { flex-direction: column; align-items: stretch; gap: 6px; width: 100%; height: 100%; padding: 15px 17px; border-color: var(--line); border-radius: 11px; text-align: left; }
+.project-cards button:hover { border-color: var(--line-strong); }
+.project-cards strong { display: flex; align-items: center; gap: 8px; font-size: 15px; white-space: nowrap; }
+.project-cards svg { color: var(--ribbon); }
+.project-about { display: -webkit-box; flex: 1; overflow: hidden; color: var(--ink-2); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.project-cards small { color: var(--ink-3); font-size: 12.5px; }
+.project-columns { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 0 44px; padding-top: 6px; }
+.project-columns .setting { flex-direction: column; align-items: stretch; }
+.project-columns .setting:has(.switch) { flex-direction: row; align-items: center; }
+.project-columns .setting-control { flex-wrap: nowrap; max-width: none; justify-content: flex-start; }
+.project-columns .setting-control > :is(input, select) { flex: 1; width: auto; }
+.project-instructions { color: var(--ink-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+.project-files { margin: 0 -10px 8px; }
+.project-files button { width: 100%; gap: 9px; padding: 7px 10px; border: 0; background: none; text-align: left; }
+.project-files svg { color: var(--ink-3); }
+.project-files .cut { flex: 1; white-space: nowrap; }
+.project-files small { flex: none; color: var(--ink-3); font-size: 12.5px; }
+.drop { margin: 0 -14px; padding: 0 14px; border-radius: 12px; }
+.drop.over { background: var(--selected); outline: 2px dashed var(--ribbon); }
+.keys header .icon { flex: none; }
+.keys header .cut { white-space: nowrap; }
+.keys .setting { border: 0; }
+.file-dialog[open] { display: flex; flex-direction: column; width: min(820px, 94vw); max-height: 86vh; }
+.file-dialog-body { flex: 1; min-height: 120px; overflow: auto; padding: 4px 2px; }
+.file-dialog-body > pre { margin: 0; font-size: 12.5px; line-height: 1.6; }
+.file-dialog-body > img { display: block; max-width: 100%; margin: 0 auto; }
+.delete-dialog ul { display: grid; gap: 7px; margin: 4px 0 10px; padding-left: 20px; color: var(--ink-2); list-style: disc; }
+.delete-dialog strong { color: var(--ink); }
+.move-hint { color: var(--ink-2); font-size: 13px; }
+.move-list { display: grid; gap: 2px; max-height: 50vh; margin: 10px -8px 0; overflow-y: auto; }
+.move-list button { gap: 9px; width: 100%; padding: 8px; border: 0; background: none; text-align: left; }
+.move-list .cut { white-space: nowrap; }
+.move-list small { flex: 1; color: var(--ink-3); text-align: right; }
+.move-list [aria-pressed="true"] { background: var(--selected); color: var(--ribbon); font-weight: 600; }
+
+.group-heading h2 button { max-width: 100%; margin-left: -6px; padding: 3px 6px; border: 0; background: none; color: var(--ink-2); font-size: 12.5px; font-weight: 650; }
+.group-heading h2 button.active { color: var(--ribbon); }
+.group-empty { padding: 3px 10px; color: var(--ink-3); font-size: 13px; }
+.title-project { flex: 0 1 auto; min-width: 0; padding: 3px 7px; border: 0; background: none; color: var(--ink-3); white-space: nowrap; }
+
+/* Something that Pony saved, in the chat */
+.artifact { display: flex; align-items: center; gap: 12px; padding: 11px 12px 11px 16px; border: 1px solid var(--line-strong); border-radius: 10px; font-size: 14px; }
+.artifact > svg { color: var(--ribbon); }
+.artifact > div { display: grid; flex: 1; min-width: 0; }
+.artifact strong { font-weight: 600; white-space: nowrap; }
+.artifact small { color: var(--ink-3); font-size: 13px; }
+
+@media (max-width: 1050px) { .project-columns { grid-template-columns: minmax(0, 1fr); } }
+.phone .project-files button { min-height: 46px; }

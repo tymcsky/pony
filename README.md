@@ -206,6 +206,32 @@ With `provider = "anthropic"` and no `base_url`, the model is on Anthropic's own
 another one they are ignored, unless you have a table such as `[models.sonnet]`. You can also switch
 the session itself with `/model cloud`.
 
+## Projects
+
+A project is a folder with its own instructions, files and defaults. In the app, choose **Projects** above
+the sessions. In the terminal:
+
+```
+pony project new "Trail map" --instructions "Use meters. The app has to work offline."
+pony project add "Trail map" brief.md   # a file that all its sessions can read
+pony project                            # all projects
+pony project delete "Trail map"
+```
+
+- Each new session of a project starts with its instructions, and with a list of its files. The model,
+  the effort, the mode and whether the session gets its own copy are set there too. In the terminal, a new session
+  belongs to the project of the current folder, or to the one after `--project`.
+- When Pony makes something worth keeping, such as a plan or a report, it saves that as an artifact of
+  the project. Later sessions can read it, and you name one with `@release-plan.md` in a message.
+- The app groups sessions by project. Those without one stay under the name of their folder, and you can
+  move them into a project and out again. A session that you move gets the instructions with its next
+  message.
+- Deleting a project removes its instructions and all files in it for good. The folder that you work in is not
+  touched. The sessions stay, or go to the archive if you choose that, and its scheduled tasks pause.
+
+Everything is in `~/.pony/projects`. A phone can start sessions in a project and read its files, but not
+change it.
+
 ## Scheduled tasks
 
 A task starts a new session at set times, such as a look at the project each morning. In the app, choose

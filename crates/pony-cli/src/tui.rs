@@ -563,6 +563,7 @@ impl App {
             | Event::ThreadRenamed { .. }
             | Event::FindingMarked { .. }
             | Event::ThreadArchived { .. }
+            | Event::ThreadMoved { .. }
             | Event::ThreadConfigured { .. } => {}
         }
     }

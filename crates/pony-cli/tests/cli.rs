@@ -15,8 +15,8 @@ use pony_daemon::{Client, Incoming, Program};
 use pony_protocol::{
     Command as SessionCommand, Decision, Event, EventEnvelope,
     daemon::{
-        Notification, Request, ScheduledTask, SessionInfo, SessionState, SettingChange,
-        SettingsInfo,
+        Notification, Project as UserProject, ProjectText, Request, ScheduledTask, SessionInfo,
+        SessionState, SettingChange, SettingsInfo,
     },
 };
 use serde_json::{Value, json};
@@ -700,6 +700,7 @@ async fn the_background_process_holds_sessions_for_all_clients() {
         effort: None,
         mode: None,
         copy: true,
+        project: None,
     };
     let session: SessionInfo = other.call(&start).await.unwrap();
     let folder = session.copy.unwrap();
@@ -855,6 +856,147 @@ async fn an_open_session_gets_new_settings_when_it_is_opened_again() {
     assert_eq!(starts().await, 2);
     client.shutdown().await.unwrap();
     assert!(process.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn sessions_of_a_project_share_its_instructions_and_files() {
+    let plan = json!({"name": "plan.md", "content": "1. Fix the sum"});
+    let server = Server::start(vec![
+        call("save_artifact", plan),
+        say("Saved."),
+        say("Read."),
+    ]);
+    let project = Project::new();
+    fs::create_dir(project.home()).unwrap();
+    // Each request here is one that the test makes.
+    fs::write(project.home().join("config.toml"), "suggestions = false\n").unwrap();
+    let mut process = project
+        .command(&server, &["daemon", "run"])
+        .spawn()
+        .unwrap();
+    let home = project.home();
+    let (client, mut incoming) = loop {
+        if let Ok((client, _, incoming)) = Client::connect_running(&home, "test").await {
+            break (client, incoming);
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    let old = client.start(project.path(""), None, None, None).await;
+    let old = old.unwrap().session_id;
+
+    let text = ProjectText {
+        name: "Sums".into(),
+        cwd: project.path(""),
+        instructions: "Always count twice.".into(),
+        model: None,
+        effort: None,
+        mode: None,
+        copy: false,
+    };
+    let save = Request::SaveProject {
+        id: None,
+        project: text,
+    };
+    let made: UserProject = client.call(&save).await.unwrap();
+    let start = Request::Start {
+        cwd: project.path(""),
+        model: None,
+        effort: None,
+        mode: None,
+        copy: false,
+        project: Some(made.id.clone()),
+    };
+    let session: SessionInfo = client.call(&start).await.unwrap();
+    assert_eq!(session.project.as_ref(), Some(&made.id));
+    let mut ask = async |id: &str, text: &str| {
+        let message = SessionCommand::SendMessage {
+            text: text.into(),
+            images: Vec::new(),
+            files: Vec::new(),
+        };
+        client.subscribe(id, 0).await.unwrap();
+        client.send(id, message);
+        wait(&mut incoming, |notification| match notification {
+            Notification::Event(envelope) if envelope.thread_id == id => {
+                matches!(envelope.event, Event::TurnCompleted { .. }).then_some(())
+            }
+            _ => None,
+        })
+        .await;
+    };
+    ask(&session.session_id, "Plan it").await;
+    let projects: Vec<UserProject> = client.call(&Request::Projects {}).await.unwrap();
+    let file = &projects[0].files[0];
+    assert!(file.by_pony && file.path == "artifacts/plan.md");
+    let plan = made.folder.join(&file.path);
+    assert_eq!(fs::read_to_string(&plan).unwrap(), "1. Fix the sum");
+
+    // A session from before joins the project, and is told about it.
+    let move_to = |project| Request::Move {
+        session_ids: vec![old.clone()],
+        project,
+    };
+    let nowhere = client.call::<()>(&move_to(Some("nowhere".into()))).await;
+    assert!(nowhere.is_err());
+    client
+        .call::<()>(&move_to(Some(made.id.clone())))
+        .await
+        .unwrap();
+    client.open(&old).await.unwrap();
+    ask(&old, "Follow @plan.md").await;
+    let requests = server.requests();
+    for request in [&requests[0], &requests[2]] {
+        assert!(request.to_string().contains("Always count twice."));
+    }
+    let tools = requests[2]["tools"].to_string();
+    assert!(tools.contains("save_artifact"), "{tools}");
+    let last = requests[2]["messages"].to_string();
+    assert!(last.contains("With @plan.md the person means"), "{last}");
+
+    // Without the project, its sessions and the folder are still there.
+    let delete = Request::DeleteProject { id: made.id };
+    client.call::<()>(&delete).await.unwrap();
+    assert!(!plan.exists() && project.path("bug.txt").exists());
+    assert_eq!(client.list(None).await.unwrap().len(), 2);
+    let opened = client.open(&session.session_id).await.unwrap();
+    assert_eq!(opened.preview, "Plan it");
+    client.shutdown().await.unwrap();
+    assert!(process.wait().unwrap().success());
+}
+
+#[test]
+fn projects_can_be_managed_in_the_terminal() {
+    let project = Project::new();
+    let server = Server::start(vec![say("Hello."), say("Hello.")]);
+    let pony = |args: &[&str]| project.pony(&server, args, "");
+    let made = stdout(&pony(&[
+        "project",
+        "new",
+        "Sums",
+        "--instructions",
+        "Be brief.",
+    ]));
+    assert!(made.contains("Made the project Sums"), "{made}");
+    stdout(&pony(&["project", "add", "sums", "bug.txt"]));
+    let shown = stdout(&pony(&["project", "show", "sums"]));
+    assert!(
+        shown.contains("Be brief.") && shown.contains("files/bug.txt"),
+        "{shown}"
+    );
+    // The only project of a folder needs no option.
+    stdout(&pony(&["-p", "Hi"]));
+    stdout(&pony(&["-p", "Hi", "--project", "Sums"]));
+    for request in server.requests() {
+        assert!(request.to_string().contains("Be brief."));
+    }
+    assert!(!pony(&["-p", "Hi", "--project", "other"]).status.success());
+    assert!(stdout(&pony(&["project"])).contains("2 sessions, 1 files"));
+
+    // Nobody can answer the question here.
+    assert!(!pony(&["project", "delete", "sums"]).status.success());
+    stdout(&pony(&["project", "delete", "sums", "--yes"]));
+    assert!(stdout(&pony(&["project"])).contains("no projects"));
+    assert!(project.path("bug.txt").exists());
 }
 
 /// Stands in for the GitHub CLI, with one pull request whose only check has failed.

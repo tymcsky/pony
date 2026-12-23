@@ -234,6 +234,7 @@ impl Fixture {
             cost_limits: CostLimits::default(),
             agents: None,
             copy: None,
+            project: None,
             parent: None,
         }
     }
