@@ -14,6 +14,7 @@ mod pulls;
 mod schedule;
 mod secrets;
 mod setup;
+mod streams;
 mod text;
 mod tui;
 
@@ -220,6 +221,7 @@ fn main() -> ExitCode {
             }
         }
     }
+    streams::keep_to_this_process();
     main_loop()
 }
 
