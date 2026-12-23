@@ -319,7 +319,7 @@ fn read_address(text: &str, context: &ToolContext) -> Result<(Url, Option<PathBu
         }
         None => match text
             .find(['?', '#'])
-            .filter(|_| !context.root.join(text).exists())
+            .filter(|_| !paths::resolve(&context.root, text).is_ok_and(|path| path.exists()))
         {
             Some(at) => (text[..at].to_owned(), &text[at..]),
             None => (text.to_owned(), ""),
