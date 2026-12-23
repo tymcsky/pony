@@ -1,7 +1,7 @@
 import { MonitorSmartphone, QrCode, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { VERSION } from "../platform";
-import { attempt, call, closeSettings, type Detail, type Theme, toast, useStore } from "../store";
+import { attempt, call, closeSettings, type Theme, toast, useStore } from "../store";
 import { IconButton } from "./parts";
 import { Confirm, Row, Section, Select, Toggle } from "./settings/fields";
 
@@ -58,7 +58,7 @@ export function PairPage() {
 
 /** The settings of the app itself. Those of Pony are only on the computer. */
 export function PhoneSettings() {
-  const { theme, detail, computer, connection } = useStore();
+  const { theme, computer, connection } = useStore();
   const [background, setBackground] = useState<boolean>();
   const put = useStore.setState;
   const look = () => call("app/background", {}).then(setBackground, () => {});
@@ -117,16 +117,6 @@ export function PhoneSettings() {
           <Row label="Theme">
             {(id) => (
               <Select id={id} value={theme} onChange={(theme) => put({ theme: theme as Theme })} options={[["system", "Like the system"], ["light", "Light"], ["dark", "Dark"]]} />
-            )}
-          </Row>
-          <Row label="Show in the chat">
-            {(id) => (
-              <Select
-                id={id}
-                value={detail}
-                onChange={(detail) => put({ detail: detail as Detail })}
-                options={[["normal", "Tool calls in one line"], ["thinking", "Also the thinking"], ["verbose", "Every call with its output"]]}
-              />
             )}
           </Row>
           <Row label="Version">{(id) => <output id={id}>{VERSION}</output>}</Row>

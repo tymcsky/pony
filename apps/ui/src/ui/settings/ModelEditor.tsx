@@ -198,7 +198,8 @@ export function ModelEditor({ name: before, table, isNew, notes, onClose }: { na
         <Section title="Limits and prices">
           {number("max_output_tokens", "Longest reply", "In tokens, with the thinking.")}
           {number("context_tokens", "Context that Pony uses", "In tokens. Less than the server has keeps small models on track.", "All of it")}
-          {number("parallel_requests", "Requests at once", "If the server does not say it.", "From the server")}
+          {/* llama-server says it, and has its own field above. */}
+          {(!isLlama || table.parallel_requests != null) && number("parallel_requests", "Requests at once", "If the server does not say it.", "From the server")}
           {number("input_price", "Price for input", "In dollars for a million tokens, for the cost limits.", "None")}
           {number("output_price", "Price for output", undefined, "None")}
         </Section>

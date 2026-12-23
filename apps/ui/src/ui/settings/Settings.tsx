@@ -1,10 +1,9 @@
 import { Bot, Boxes, CalendarClock, FileCog, Plug, ShieldCheck, SlidersHorizontal, Smartphone, Webhook, X } from "lucide-react";
 import { type ComponentType, useEffect } from "react";
 import { loadSettings, useSetting, useSettings } from "../../settingsStore";
-import { closeSettings, type Detail, type Grouping, openSettings, type SettingsPage, type Theme, useStore } from "../../store";
+import { closeSettings, openSettings, type SettingsPage, type Theme, useStore } from "../../store";
 import { isPhone, VERSION } from "../../platform";
 import { EditorSelect } from "../Editor";
-import { MODES } from "../Composer";
 import { IconButton } from "../parts";
 import { AgentsPage } from "./Agents";
 import { NumberSetting, Row, Section, Select, SwitchSetting, TextSetting, Toggle } from "./fields";
@@ -23,10 +22,12 @@ const PAGES: [SettingsPage, string, typeof Bot, ComponentType][] = [
   ["mcp", "MCP servers", Plug, McpPage],
   ["safety", "Permissions", ShieldCheck, SafetyPage],
   ["hooks", "Hooks", Webhook, HooksPage],
-  ["schedule", "Scheduled tasks", CalendarClock, SchedulePage],
   ["phone", "Phone", Smartphone, PhonesPage],
   ["file", "Settings file", FileCog, FilePage],
 ];
+
+/** It is no setting, so it stands alone, and the list beside the chats leads to it. */
+const SCHEDULE: (typeof PAGES)[number] = ["schedule", "Scheduled tasks", CalendarClock, SchedulePage];
 
 export function Settings({ page }: { page: SettingsPage }) {
   const info = useSettings((state) => state.info);
@@ -34,21 +35,23 @@ export function Settings({ page }: { page: SettingsPage }) {
   useEffect(() => {
     if (connected) void loadSettings();
   }, [connected]);
-  const [, title, , Page] = PAGES.find(([id]) => id === page)!;
+  const [, title, , Page] = PAGES.find(([id]) => id === page) ?? SCHEDULE;
   return (
     <div className="settings">
-      <nav aria-label="Settings">
-        <h2>Settings</h2>
-        {PAGES.map(([id, name, Icon]) => (
-          <button type="button" key={id} aria-current={id === page ? "page" : undefined} onClick={() => openSettings(id)}>
-            <Icon size={16} /> {name}
-          </button>
-        ))}
-      </nav>
+      {page !== "schedule" && (
+        <nav aria-label="Settings">
+          <h2>Settings</h2>
+          {PAGES.map(([id, name, Icon]) => (
+            <button type="button" key={id} aria-current={id === page ? "page" : undefined} onClick={() => openSettings(id)}>
+              <Icon size={16} /> {name}
+            </button>
+          ))}
+        </nav>
+      )}
       <div className="settings-page">
         <header>
           <h2>{title}</h2>
-          <IconButton label="Close the settings" keys="Esc" onClick={closeSettings}>
+          <IconButton label={page === "schedule" ? "Close" : "Close the settings"} keys="Esc" onClick={closeSettings}>
             <X size={18} />
           </IconButton>
         </header>
@@ -76,7 +79,7 @@ function About() {
 }
 
 function GeneralPage() {
-  const { theme, detail, grouping, notify, mode } = useStore();
+  const { theme, notify } = useStore();
   const [service, putService] = useSetting("search", "service");
   const search = service ?? "tavily";
   const put = useStore.setState;
@@ -86,21 +89,6 @@ function GeneralPage() {
         <Row label="Theme">
           {(id) => (
             <Select id={id} value={theme} onChange={(theme) => put({ theme: theme as Theme })} options={[["system", "Like the system"], ["light", "Light"], ["dark", "Dark"]]} />
-          )}
-        </Row>
-        <Row label="Show in the chat" hint="Ctrl+O changes this too.">
-          {(id) => (
-            <Select
-              id={id}
-              value={detail}
-              onChange={(detail) => put({ detail: detail as Detail })}
-              options={[["normal", "Tool calls in one line"], ["thinking", "Also the thinking"], ["verbose", "Every call with its output"]]}
-            />
-          )}
-        </Row>
-        <Row label="Group sessions by">
-          {(id) => (
-            <Select id={id} value={grouping} onChange={(grouping) => put({ grouping: grouping as Grouping })} options={[["project", "Project"], ["state", "State"], ["none", "Nothing"]]} />
           )}
         </Row>
         <Row label="Notifications" hint="When a session is done or needs your answer while you look at something else.">
@@ -113,9 +101,6 @@ function GeneralPage() {
         )}
       </Section>
       <Section title="Sessions">
-        <Row label="Permission mode of new sessions" hint={MODES[mode][1]}>
-          {(id) => <Select id={id} value={mode} onChange={(mode) => put({ mode: mode as keyof typeof MODES })} options={Object.entries(MODES).map(([value, [name]]) => [value, name])} />}
-        </Row>
         <SwitchSetting path={["memory"]} normal label="Memory" hint="Pony can keep notes about a project for later sessions." />
         <SwitchSetting path={["suggestions"]} normal label="Suggestions" hint="When Pony is done, it suggests your next message and other work that it came across. That is one more short request to the model. A local model only gets it while nothing else needs it." />
         <SwitchSetting path={["checkpoints"]} normal label="Checkpoints" hint="Files are saved before each turn, so that /undo can bring them back." />

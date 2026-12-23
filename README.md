@@ -103,7 +103,8 @@ something could not be done, so check the result itself.
 | `auto` | allowed | the model checks them, and asks you only about unusual ones |
 | `plan` | blocked until you approve a plan | only commands that only read |
 
-Switch with Shift+Tab or `/mode`, or start with `--mode plan`.
+Switch with Shift+Tab or `/mode`, or start with `--mode plan`. In the app, a new session starts in
+the mode that you chose last for one, unless its project has its own.
 
 The sandbox keeps commands in the project on Windows after `pony sandbox --setup`, as long as the
 settings open no `hosts`, `network` or `write` folders. Then `accept-edits` runs builds, tests and
@@ -338,6 +339,7 @@ Everything is in `~/.pony/config.toml`. You can change it in three ways, which a
 
 - **In the desktop app**, with the gear or Ctrl+,. An idle session that is open uses the new settings
   as soon as you close them, and one that works uses them afterwards.
+  **Models** says which model the main agent, the sub-agents and the checks of `auto` mode use.
 - **In the terminal**, with `pony config`, or `/config` in a session:
 
   ```

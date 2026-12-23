@@ -456,8 +456,8 @@ try {
     await shot("11-models");
     await card("steady").getByRole("button", { name: "Stop" }).click();
     await card("steady").getByText("Not running").waitFor();
-    await card("steady").getByRole("button", { name: "Use steady for" }).click();
-    await page.getByRole("menuitemradio", { name: "Sub-agents" }).click();
+    await page.getByLabel("Sub-agents", { exact: true }).selectOption("steady");
+    await card("steady").getByText("Sub-agents").waitFor();
     await saved('model = "steady"');
     await page.keyboard.press("Control+Comma");
     // The session is still there, now with the new settings.

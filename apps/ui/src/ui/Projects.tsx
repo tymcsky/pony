@@ -3,7 +3,7 @@ import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } 
 import type { Effort, FileContent, FileData, Mode, Project, ProjectFile, SessionInfo } from "../api";
 import { isPhone } from "../platform";
 import { canOpen, fileSize, isMarkdown, looseSessions } from "../projects";
-import { loadSettings } from "../settingsStore";
+import { loadSettings, useValues } from "../settingsStore";
 import { addProjectFiles, changeProject, closeProjects, deleteProject, deleteProjectFile, makeProject, moveSessions, openProjects } from "../projectStore";
 import {
   attempt,
@@ -17,7 +17,7 @@ import {
   toast,
   useStore,
 } from "../store";
-import { MAX_FILE, MODES, readData } from "./Composer";
+import { EFFORTS, MAX_FILE, MODES, readData } from "./Composer";
 import { highlightLines, languageOf } from "./highlight";
 import { Markdown } from "./Markdown";
 import { age, folderName, IconButton, Menu } from "./parts";
@@ -251,10 +251,13 @@ function Instructions({ project: { id, instructions = "" } }: { project: Project
   );
 }
 
+const isEffort = (value: unknown): value is Effort => typeof value === "string" && value in EFFORTS;
+
 /** How new sessions of the project start. Each change counts at once. */
 function Defaults({ project }: { project: Project }) {
   const { id, name, cwd, model, effort, mode, copy } = project;
   const [title, setTitle] = useState(name);
+  const main = useValues();
   const put = (change: Parameters<typeof changeProject>[1]) => void changeProject(id, change);
   const rename = () => {
     if (title.trim() && title.trim() !== name) put({ name: title });
@@ -266,8 +269,8 @@ function Defaults({ project }: { project: Project }) {
         {(field) => <input id={field} maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} onBlur={rename} onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()} />}
       </Row>
       <Row label="Folder">{(field) => <FolderChoice id={field} value={cwd} onChange={(cwd) => put({ cwd })} />}</Row>
-      <Row label="Model">{(field) => <ModelSelect id={field} value={model ?? ""} normal="Default" onChange={(model) => put({ model: model || null })} />}</Row>
-      <Row label="Effort">{(field) => <Select id={field} value={effort ?? ""} options={effortOptions("Default")} onChange={(effort) => put({ effort: (effort || null) as Effort | null })} />}</Row>
+      <Row label="Model">{(field) => <ModelSelect id={field} value={model ?? ""} normal={main.model ? `Default, ${main.model}` : "Default"} onChange={(model) => put({ model: model || null })} />}</Row>
+      <Row label="Effort">{(field) => <Select id={field} value={effort ?? ""} options={effortOptions(isEffort(main.effort) ? `Default, ${EFFORTS[main.effort]}` : "Default")} onChange={(effort) => put({ effort: (effort || null) as Effort | null })} />}</Row>
       <Row label="Permission mode" hint={mode ? MODES[mode][1] : undefined}>
         {(field) => (
           <Select id={field} value={mode ?? ""} options={[["", "The last one you used"], ...Object.entries(MODES).map(([value, [name]]): [string, string] => [value, name])]} onChange={(mode) => put({ mode: (mode || null) as Mode | null })} />
