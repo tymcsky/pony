@@ -38,6 +38,8 @@ pub struct Background {
     jobs: Mutex<Vec<Arc<Job>>>,
     closing: CancellationToken,
     listener: Arc<OnceLock<Listener>>,
+    /// Whether the end of a command starts a turn of the model.
+    starts_turns: AtomicBool,
 }
 
 struct Job {
@@ -102,15 +104,17 @@ impl Job {
             Ok(End::TimedOut | End::Cancelled) => "stopped".into(),
             Err(error) => format!("could not run: {error}"),
         };
+        let message = format!(
+            "Background command {} ended ({end}): {}",
+            self.id, self.title
+        );
+        // This comes first, so that whoever listens can see the end.
+        self.end.send_replace(Some(end));
         if !self.cancel.is_cancelled()
             && let Some(listener) = listener.get()
         {
-            listener(format!(
-                "Background command {} ended ({end}): {}",
-                self.id, self.title
-            ));
+            listener(message);
         }
-        self.end.send_replace(Some(end));
     }
 }
 
@@ -118,6 +122,27 @@ impl Background {
     /// Calls `listener` with a message whenever a command ends by itself.
     pub fn on_end(&self, listener: impl Fn(String) + Send + Sync + 'static) {
         let _ = self.listener.set(Box::new(listener));
+    }
+
+    /// From now on, the model is told that the end of a command starts a turn.
+    pub fn starts_turns(&self) {
+        self.starts_turns.store(true, Ordering::Relaxed);
+    }
+
+    /// Tells the model how it learns of the end of a command.
+    pub(crate) fn how_to_wait(&self) -> &'static str {
+        match self.starts_turns.load(Ordering::Relaxed) {
+            true => {
+                "You are told when it ends. If you have nothing else to do until then, end your \
+                 turn: a new one starts by itself. To wait only a short time, use \
+                 background_output with wait_seconds."
+            }
+            false => {
+                "While you work, you are told when it ends. If you need its result, wait for its \
+                 end with background_output and wait_seconds before you end your turn, because \
+                 nothing goes on after that."
+            }
+        }
     }
 
     pub(crate) fn start(
@@ -248,6 +273,16 @@ impl Background {
 
     pub fn stop_all(&self) {
         self.closing.cancel();
+    }
+
+    /// Whether a command ended by itself and the model does not know it yet.
+    pub fn has_news(&self) -> bool {
+        let jobs = self.jobs.lock().unwrap();
+        jobs.iter().any(|job| {
+            job.end.borrow().is_some()
+                && !job.cancel.is_cancelled()
+                && !job.reported.load(Ordering::Relaxed)
+        })
     }
 
     /// Says which commands ended since the last call, for the model.

@@ -6,6 +6,7 @@ mod auto;
 mod bring;
 mod context;
 mod hub;
+mod own_turns;
 mod pictures;
 mod repeats;
 mod steer;
@@ -47,6 +48,7 @@ use crate::{
 use aside::SideChat;
 use asker::Asker;
 use hub::Hub;
+use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
 use turn::Worker;
@@ -457,8 +459,12 @@ impl Thread {
         background.on_end(move |message| {
             if let Some(shared) = weak.upgrade() {
                 shared.hub.notice(NoticeLevel::Info, message);
+                shared.wake.notify_one();
             }
         });
+        if own_turns::are_possible(&config) {
+            background.starts_turns();
+        }
         if let Some(own) = &config.agents {
             own.bind(&config, &meta.id, &shared, agents);
         }
@@ -516,6 +522,7 @@ impl Thread {
             last_input: String::new(),
             asker,
             checked: Mutex::default(),
+            own_turns: OwnTurns::default(),
             shared: shared.clone(),
         };
         let task = tokio::spawn(work(worker, closing.clone()));
@@ -859,7 +866,7 @@ async fn work(mut worker: Worker, closing: CancellationToken) {
     let shared = worker.shared.clone();
     let mut suggesting: Option<Suggesting> = None;
     loop {
-        while shared.inputs.lock().unwrap().is_empty() && !worker.has_news() {
+        while shared.inputs.lock().unwrap().is_empty() && !worker.has_news() && !worker.goes_on() {
             let job = shared.jobs.lock().unwrap().pop_front();
             if let Some(job) = job {
                 stop(&mut suggesting).await;
@@ -935,6 +942,9 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
         shared.approvals.lock().unwrap().clear();
         let used = worker.used_since(before);
         let completed = status == TurnStatus::Completed;
+        if !completed {
+            worker.own_turns.pause();
+        }
         shared.hub.emit(Event::TurnCompleted {
             turn_id,
             status,
@@ -951,6 +961,8 @@ mod agent_tests;
 mod auto_tests;
 #[cfg(test)]
 mod copy_tests;
+#[cfg(test)]
+mod own_turns_tests;
 #[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]

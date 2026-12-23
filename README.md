@@ -43,6 +43,8 @@ that work, and the commands that run in the background, such as a development se
 what a command printed, `/tasks stop 1` ends it, and `/tasks stop <name>` ends an agent. Commands end
 when you leave Pony. In the app, click on a command to see what it prints. A command that takes longer
 than the model wanted to wait, usually two minutes, is not stopped but goes on there.
+When a command ends by itself, Pony hears of it and goes on with the work, also if its turn was over. After
+you stopped Pony with Esc or undid something, it waits until you write.
 
 `/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB.
 In the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into

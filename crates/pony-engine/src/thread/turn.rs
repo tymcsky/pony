@@ -28,6 +28,7 @@ use super::{
     Approvals, History, Input, Job, Shared, ThreadConfig, Totals,
     asker::Asker,
     auto::Checked,
+    own_turns::OwnTurns,
     pictures,
     repeats::Repeats,
     steer::{Course, REPORT, Steer},
@@ -102,6 +103,7 @@ pub struct Worker {
     pub asker: Arc<Asker>,
     /// The calls that the check of auto mode has allowed since the user wrote something.
     pub checked: Mutex<HashSet<String>>,
+    pub own_turns: OwnTurns,
 }
 
 /// Why there is no reply.
@@ -218,6 +220,7 @@ impl Worker {
         if !files && !conversation {
             return Ok(());
         }
+        self.own_turns.pause();
         let point = &self.history.turns[turn];
         let turn_id = point.turn_id.clone();
         let restored = match (files, &point.files) {
@@ -595,6 +598,7 @@ impl Worker {
             let started = started.await;
             self.notes.extend(started.output);
         }
+        results.extend(self.begin_own_turn());
         loop {
             results.extend(self.take_news());
             if self.shared.model.lock().unwrap().0 != self.sized_for {
@@ -977,6 +981,7 @@ impl Worker {
             self.steer.asked(&asked);
             self.last_input = asked;
             self.checked.lock().unwrap().clear();
+            self.own_turns.allow();
         }
         if let Some(project) = &self.config.project {
             let meant = inputs
