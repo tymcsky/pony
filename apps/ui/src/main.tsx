@@ -12,6 +12,8 @@ import { isPhone } from "./platform";
 
 if (isPhone) {
   document.documentElement.classList.add("phone");
+  // An app keeps its size when two fingers touch it.
+  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no");
   Object.assign(window, { ponyBack: goBack });
 }
 
