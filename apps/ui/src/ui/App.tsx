@@ -173,7 +173,7 @@ function useKeys(showKeys: () => void) {
       else if (code === "Backslash") done(() => useStore.setState({ pane: null }));
       else if (code === "Semicolon") done(() => togglePane("aside"));
       else if (code === "Slash") done(showKeys);
-      else if (code === "Comma") done(() => (useStore.getState().settingsPage ? closeSettings() : openSettings()));
+      else if (code === "Comma") done(() => ([null, "schedule"].includes(useStore.getState().settingsPage) ? openSettings() : closeSettings()));
       else if (code === "KeyO") {
         const all = Object.keys(DETAILS) as Detail[];
         done(() => useStore.setState({ detail: all[(all.indexOf(detail) + 1) % all.length] }));

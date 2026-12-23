@@ -1,23 +1,18 @@
 import {
   Archive,
-  Bell,
-  BellOff,
   CalendarClock,
   FolderKanban,
   ListFilter,
-  Monitor,
-  Moon,
   Plus,
   Search,
   Settings,
-  Sun,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
 import { isPhone } from "../platform";
 import { groupByProject, projectOf } from "../projects";
 import { openProjects } from "../projectStore";
-import { closeSettings, openSession, openSettings, sessionTitle, type Theme, useStore } from "../store";
+import { closeSettings, openSession, openSettings, sessionTitle, useStore } from "../store";
 import { folderName, IconButton, Menu } from "./parts";
 import { SessionGroup, type ShownGroup } from "./SessionGroup";
 
@@ -30,10 +25,10 @@ function byState(sessions: SessionInfo[]): ShownGroup[] {
 }
 
 export function Sidebar() {
-  const { sessions, projectList, projectPage, active, grouping, showArchived, theme, notify, computer, connection } = useStore();
+  const { sessions, projectList, projectPage, active, grouping, showArchived, computer, connection } = useStore();
   const settingsPage = useStore((state) => state.settingsPage);
-  const settingsOpen = settingsPage !== null;
-  const covered = settingsOpen || projectPage !== null;
+  const settingsOpen = settingsPage !== null && settingsPage !== "schedule";
+  const covered = settingsPage !== null || projectPage !== null;
   const [query, setQuery] = useState("");
   // The ages of the sessions go on without events.
   const [, tick] = useState(0);
@@ -54,11 +49,6 @@ export function Sidebar() {
       : grouping === "state"
         ? byState(shown)
         : groupByProject(shown, projectList, !wanted && !showArchived).map((group) => ({ ...group, title: group.project?.name ?? folderName(group.folder ?? "") }));
-  const themes: [Theme, string, typeof Sun][] = [
-    ["system", "Like the system", Monitor],
-    ["light", "Light", Sun],
-    ["dark", "Dark", Moon],
-  ];
   return (
     <nav className="sidebar" aria-label="Sessions">
       <div className="sidebar-top">
@@ -109,28 +99,6 @@ export function Sidebar() {
         <IconButton label="Settings" keys="Ctrl+," active={settingsOpen} onClick={() => (settingsOpen ? closeSettings() : openSettings())}>
           <Settings size={16} />
         </IconButton>
-        {!isPhone && <Menu
-          up
-          end
-          label="Theme and notifications"
-          className="icon"
-          button={theme === "dark" ? <Moon size={16} /> : theme === "light" ? <Sun size={16} /> : <Monitor size={16} />}
-          items={[
-            { heading: "Theme" },
-            ...themes.map(([value, label, Icon]) => ({
-              label,
-              icon: <Icon size={15} />,
-              checked: theme === value,
-              onPick: () => useStore.setState({ theme: value }),
-            })),
-            "line",
-            {
-              label: notify ? "Turn notifications off" : "Turn notifications on",
-              icon: notify ? <BellOff size={15} /> : <Bell size={15} />,
-              onPick: () => useStore.setState({ notify: !notify }),
-            },
-          ]}
-        />}
       </div>
     </nav>
   );
