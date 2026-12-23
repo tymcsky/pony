@@ -203,6 +203,7 @@ mod tests {
                 system: String::new(),
                 tools: Vec::new(),
                 parent: None,
+                project: None,
             },
             name: None,
             messages: Vec::new(),

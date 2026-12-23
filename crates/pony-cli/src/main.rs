@@ -9,6 +9,7 @@ mod headless;
 mod hint;
 mod models;
 mod phones;
+mod projects;
 mod pulls;
 mod schedule;
 mod secrets;
@@ -24,7 +25,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
-use pony_engine::Rule;
+use pony_engine::{Projects, Rule};
 use pony_protocol::{Effort, Mode};
 use pony_tools::Attached;
 
@@ -71,6 +72,11 @@ pub struct Options {
     /// Work in a new copy of the project, so that nothing changes there until you use /merge
     #[arg(long, conflicts_with_all = ["continue_latest", "resume"])]
     copy: bool,
+
+    /// Work in this project, given by its name or identifier. Without it, a new session belongs to
+    /// the project of the current folder, if there is exactly one
+    #[arg(long, value_name = "PROJECT", conflicts_with_all = ["continue_latest", "resume"])]
+    project: Option<String>,
 
     /// The model to use
     #[arg(short, long)]
@@ -179,6 +185,11 @@ enum Command {
         #[command(subcommand)]
         action: Option<phones::Action>,
     },
+    /// Show, make or delete projects, which give sessions common instructions and files
+    Project {
+        #[command(subcommand)]
+        action: Option<projects::Action>,
+    },
     /// Show, add or change tasks that start a session at set times. The desktop app can do this too
     Schedule {
         #[command(subcommand)]
@@ -257,6 +268,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Phone { action }) => {
             phones::run(&folders.home, &action.unwrap_or(phones::Action::Status)).await?;
         }
+        Some(Command::Project { action }) => {
+            let action = action.unwrap_or(projects::Action::List);
+            println!(
+                "{}",
+                text::printable(&projects::run(&folders, action).await?)
+            );
+        }
         Some(Command::Schedule { action }) => {
             let action = action.unwrap_or(schedule::Action::List);
             if let schedule::Action::Open { task } = &action {
@@ -281,7 +299,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn start(folders: Folders, options: Options) -> anyhow::Result<ExitCode> {
+async fn start(folders: Folders, mut options: Options) -> anyhow::Result<ExitCode> {
     let interactive = options.print.is_none();
     if interactive && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         bail!("an interactive session needs a terminal. Use `pony -p \"...\"` in scripts");
@@ -298,6 +316,10 @@ async fn start(folders: Folders, options: Options) -> anyhow::Result<ExitCode> {
     }
     if interactive {
         schedule::wake(&folders.home);
+    }
+    if options.project.is_none() && !options.continue_latest && options.resume.is_none() {
+        let only = Projects::new(&folders.home).only_in(&folders.root);
+        options.project = only.map(|project| project.id);
     }
     let session = Session::prepare(folders, options, &Lanes::default()).await?;
     match interactive {

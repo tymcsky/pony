@@ -12,13 +12,18 @@ use std::{
 
 use anyhow::{Context, bail};
 use pony_engine::{
-    Agents, Approvals, Checkpoints, Gate, Lane, Memory, OtherServers, ProjectCopy, Remember, Roles,
-    Server, Settings, Skills, Thread, ThreadConfig, UseSkill,
+    Agents, Approvals, Checkpoints, Gate, Lane, Memory, OtherServers, ProjectCopy, Projects,
+    Remember, Roles, SaveArtifact, Server, SessionProject, Settings, Skills, Thread, ThreadConfig,
+    UseSkill,
     hooks::Hooks,
     settings::{self, Api, ModelSettings, SandboxSettings, SearchSettings},
 };
 use pony_mcp::{Secrets, ServerConfig, Servers};
-use pony_protocol::{Command, Effort, daemon::SessionInfo, new_id, now_ms};
+use pony_protocol::{
+    Command, Effort,
+    daemon::{Project, SessionInfo},
+    new_id, now_ms,
+};
 use pony_providers::MODELS;
 use pony_sandbox::{Options as SandboxOptions, Sandbox};
 use pony_store::{KnownInfos, SessionSummary, Store};
@@ -134,6 +139,8 @@ pub struct Session {
     server: Server,
     other_servers: OtherServers,
     resume: Option<String>,
+    /// The project of the user that they belong to.
+    pub project: Option<Project>,
     /// The copy of the project that the threads work in, if they do not work in the project itself.
     pub copy: Option<Arc<ProjectCopy>>,
     /// `None` if commands run without limits.
@@ -148,7 +155,7 @@ pub struct Session {
 impl Session {
     pub async fn prepare(
         mut folders: Folders,
-        options: Options,
+        mut options: Options,
         lanes: &Lanes,
     ) -> anyhow::Result<Self> {
         let store = folders.store();
@@ -162,10 +169,26 @@ impl Session {
                 Some(query) => Some(store.resolve(query)?),
             }
         };
+        let projects = Projects::new(&folders.home);
+        let mut project = None;
+        if let Some(name) = &options.project {
+            let own = projects.named(name).map_err(anyhow::Error::msg)?;
+            // The user can name another folder.
+            if options.cwd.is_none() && folders.root != own.text.cwd {
+                folders.root = folder(&own.text.cwd).context("the project has lost its folder")?;
+            }
+            options.model = options.model.or_else(|| own.text.model.clone());
+            options.effort = options.effort.or(own.text.effort);
+            options.mode = options.mode.or(own.text.mode);
+            options.copy |= own.text.copy;
+            project = Some(own);
+        }
         let mut copy = options.copy.then(new_id);
         if let Some(id) = &resume {
             // The conversation is about the files in its own folder.
             let meta = store.read(id)?.meta;
+            // The user may have deleted it since then.
+            project = meta.project.and_then(|id| projects.find(&id).ok());
             copy = meta.copy.map(|copy| copy.id);
             let own = folder(&meta.cwd).context("the folder of the session is gone")?;
             if options.cwd.is_some() && own != folders.root {
@@ -178,6 +201,9 @@ impl Session {
             resume = Some(store.branch(&id, None)?);
         }
         let mut settings = Settings::load(&folders.home, &folders.root)?;
+        // Commands can use its files too.
+        let shared = project.iter().map(|project| project.folder.clone());
+        settings.sandbox.read.extend(shared);
         settings.rules.allow.extend(options.allow.iter().cloned());
         settings.rules.deny.extend(options.deny.iter().cloned());
         let limits = &mut settings.cost_limits;
@@ -257,6 +283,7 @@ impl Session {
             settings,
             options,
             resume,
+            project,
             copy,
         })
     }
@@ -290,7 +317,9 @@ impl Session {
         let gate = Gate::new(self.folders.root.clone(), home.clone(), shell.kind, rules);
         let gate = gate.with_contained(contained);
         let skills = self.skills.all.iter();
-        let gate = gate.with_readable(skills.map(|skill| skill.folder.clone()).collect());
+        let shared = self.project.iter().map(|project| project.folder.clone());
+        let readable = skills.map(|skill| skill.folder.clone()).chain(shared);
+        let gate = gate.with_readable(readable.collect());
         let gate = match &self.copy {
             Some(copy) => gate.in_copy(copy.files.root.clone(), false),
             None => gate,
@@ -309,6 +338,11 @@ impl Session {
         let memory = self.memory().map(Arc::new);
         if let Some(memory) = &memory {
             tools.push(Arc::new(Remember(memory.clone())));
+        }
+        let project = self.project.as_ref();
+        let project = project.map(|project| SessionProject::new(home, project.id.clone()));
+        if let Some(project) = &project {
+            tools.push(Arc::new(SaveArtifact(project.clone())));
         }
         tools.extend(self.mcp.tools());
         gate.set_mode(self.options.mode.unwrap_or_default());
@@ -345,6 +379,7 @@ impl Session {
                 .enabled
                 .then(|| Arc::new(Agents::new(agents, self.roles.clone()))),
             copy: self.copy.clone(),
+            project,
             parent: None,
         }
     }

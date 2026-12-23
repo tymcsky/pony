@@ -19,7 +19,7 @@ use std::{
 
 use pony_protocol::{
     AgentInfo, Approval, Command, Decision, Effort, Event, EventEnvelope, FileData, ImageData,
-    Mode, NoticeLevel, TurnStatus, Usage,
+    ItemKind, Mode, NoticeLevel, TurnStatus, Usage,
     daemon::ContextUse,
     model::{Message, ToolSpec},
     new_id, now_ms,
@@ -33,9 +33,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Agents, Checkpoints, CostLimits, Gate, Memory, ProjectCopy, Skills,
+    Agents, Checkpoints, CostLimits, Gate, Memory, ProjectCopy, SessionProject, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
+    projects::SAVE_ARTIFACT,
     prompt,
     server::{OtherServers, Server, find_server},
     settings::{AutoSettings, ModelSettings},
@@ -104,6 +105,8 @@ pub struct ThreadConfig {
     pub agents: Option<Arc<Agents>>,
     /// The copy of the project that this session works in. The folder of `context` is then in it.
     pub copy: Option<Arc<ProjectCopy>>,
+    /// `None` if the session does not belong to a project of the user.
+    pub project: Option<SessionProject>,
     /// Set for a sub-agent.
     pub parent: Option<Parent>,
 }
@@ -126,7 +129,23 @@ impl ThreadConfig {
         let notes = self.memory.as_ref().map(|memory| memory.notes());
         let notes = notes.unwrap_or_default();
         let project = self.copy.as_ref().map(|copy| &*copy.project);
-        prompt::opening(root, project, shell, instructions, &self.skills, &notes)
+        let about = self.about_project(&self.tools);
+        prompt::opening(
+            root,
+            project,
+            shell,
+            instructions,
+            &about,
+            &self.skills,
+            &notes,
+        )
+    }
+
+    /// What the model is told about the user's project, if it has these tools.
+    fn about_project(&self, tools: &[Arc<dyn Tool>]) -> String {
+        let can_save = tools.iter().any(|tool| tool.spec().name == SAVE_ARTIFACT);
+        let project = self.project.as_ref();
+        project.map_or(String::new(), |project| project.describe(can_save))
     }
 }
 
@@ -292,6 +311,15 @@ impl ThreadLink {
     }
 }
 
+/// Whether the model hears of the session's project with what this event is about.
+fn tells_project(event: &Event) -> bool {
+    match event {
+        Event::Compacted { .. } => true,
+        Event::ItemCompleted { item } => matches!(item.kind, ItemKind::UserMessage { .. }),
+        _ => false,
+    }
+}
+
 impl Thread {
     /// Starts a new session. It must be called inside a Tokio runtime.
     pub fn start(config: ThreadConfig) -> Result<Self, EngineError> {
@@ -316,6 +344,7 @@ impl Thread {
             tools: config.tools.iter().map(|tool| tool.spec()).collect(),
             pony_version: env!("CARGO_PKG_VERSION").into(),
             parent: config.parent.as_ref().map(|parent| parent.id.clone()),
+            project: config.project.as_ref().map(|project| project.id.clone()),
         };
         let writer = config.store.create(meta.clone())?;
         let instructions = instructions::load(&config.home, &config.context.root);
@@ -358,6 +387,8 @@ impl Thread {
         let mut totals = Totals::default();
         let mut history = History::default();
         let mut told = Mode::default();
+        // Whether the model does not know yet that the session is in another project.
+        let mut moved = false;
         let mut used = 0;
         let mut agents: Vec<AgentInfo> = Vec::new();
         hub.for_each(|event| match event {
@@ -373,11 +404,14 @@ impl Thread {
                 }
             }
             Event::ModeChanged { mode } => told = *mode,
+            Event::ThreadMoved { .. } => moved = true,
             Event::AgentChanged { agent } => match agents.iter_mut().find(|a| a.id == agent.id) {
                 Some(known) => known.clone_from(agent),
                 None => agents.push(agent.clone()),
             },
             event => {
+                // The first message and a summary come with what is known about the project.
+                moved &= !tells_project(event);
                 let forgets = matches!(
                     event,
                     Event::Compacted { .. }
@@ -439,9 +473,25 @@ impl Thread {
             meta.system.clone(),
             meta.tools.clone(),
         ));
+        let tools = offered_tools(&config.tools, &meta.tools);
+        let mut notes = Vec::new();
+        if moved && opening.is_none() {
+            // It still has the tools from its start.
+            let offered: Vec<_> = tools.values().cloned().collect();
+            let about = config.about_project(&offered);
+            notes.push(match about.is_empty() {
+                true => "This session no longer belongs to a project of the person. The \
+                         instructions of the one before do not count any more."
+                    .into(),
+                false => format!(
+                    "The person moved this session into a project. What was said about an \
+                     earlier one no longer counts.\n{about}"
+                ),
+            });
+        }
         let worker = Worker {
             session_id: meta.id.clone(),
-            tools: offered_tools(&config.tools, &meta.tools),
+            tools,
             specs: meta.tools,
             system: meta.system,
             config,
@@ -450,7 +500,7 @@ impl Thread {
             opening,
             history,
             told: Mutex::new(Some(told)),
-            notes: Vec::new(),
+            notes,
             used,
             sees: None,
             sized_for: String::new(),
@@ -606,6 +656,12 @@ impl Thread {
     /// Marks the session as one that lists can leave out, or takes the mark away.
     pub fn archive(&self, archived: bool) {
         self.shared.hub.emit(Event::ThreadArchived { archived });
+    }
+
+    /// Puts the session into a project of the user, or takes it out. The model hears of that once
+    /// the session is opened again.
+    pub fn move_to(&self, project: Option<String>) {
+        self.shared.hub.emit(Event::ThreadMoved { project });
     }
 
     /// Whether there are messages that the model has not received.

@@ -14,6 +14,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+base64.workspace = true
 anthropic.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

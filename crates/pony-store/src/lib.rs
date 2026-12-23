@@ -66,6 +66,9 @@ pub struct SessionMeta {
     /// The session that this one works for, if it belongs to a sub-agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The project of the user that it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,12 +344,21 @@ impl Store {
 
     /// Marks a session that is not open as one that lists can leave out, or takes the mark away.
     pub fn archive(&self, id: &str, archived: bool) -> Result<(), StoreError> {
+        self.note(id, Event::ThreadArchived { archived })
+    }
+
+    /// Puts a session that is not open into a project of the user, or takes it out.
+    pub fn move_to(&self, id: &str, project: Option<String>) -> Result<(), StoreError> {
+        self.note(id, Event::ThreadMoved { project })
+    }
+
+    fn note(&self, id: &str, event: Event) -> Result<(), StoreError> {
         let (session, mut writer) = self.open(id)?;
         writer.event(&EventEnvelope {
             thread_id: session.meta.id,
             seq: session.events.last().map_or(0, |event| event.seq) + 1,
             at_ms: now_ms(),
-            event: Event::ThreadArchived { archived },
+            event,
         })
     }
 
@@ -388,6 +400,7 @@ pub fn info(session: &Session) -> SessionInfo {
         session_id: session.meta.id.clone(),
         cwd: session.meta.cwd.clone(),
         copy: session.meta.copy.as_ref().map(|copy| copy.folder.clone()),
+        project: session.meta.project.clone(),
         name: session.name.clone(),
         preview: String::new(),
         created_ms: session.meta.created_ms,
@@ -432,6 +445,10 @@ pub fn follow(info: &mut SessionInfo, envelope: &EventEnvelope) {
         Event::ThreadArchived { archived } => {
             info.archived = *archived;
             // That is not a use of the session.
+            return;
+        }
+        Event::ThreadMoved { project } => {
+            info.project.clone_from(project);
             return;
         }
         // The session was only opened.
@@ -553,6 +570,7 @@ fn read_log(path: &Path) -> Result<(Session, Conversation, u64), StoreError> {
                 conversation.follow(&envelope.event);
                 match &envelope.event {
                     Event::ThreadRenamed { name } => session.name = Some(name.clone()),
+                    Event::ThreadMoved { project } => session.meta.project.clone_from(project),
                     Event::ThreadConfigured { model, effort } => {
                         session.meta.model.clone_from(model);
                         session.meta.effort = *effort;
@@ -667,6 +685,7 @@ mod tests {
             tools: vec![],
             pony_version: "0".into(),
             parent: None,
+            project: None,
         }
     }
 
@@ -876,6 +895,32 @@ mod tests {
             &session.messages[1].content[0],
             Block::ToolResult { tool_use_id, is_error: true, .. } if tool_use_id == "call"
         ));
+    }
+
+    #[test]
+    fn a_session_moves_between_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let meta = SessionMeta {
+            project: Some("a".into()),
+            ..meta()
+        };
+        let writer = store.create(meta.clone()).unwrap();
+        // Whoever has it open does this instead.
+        assert!(store.move_to(&meta.id, None).is_err());
+        drop(writer);
+        let project = || info(&store.read(&meta.id).unwrap()).project;
+        assert_eq!(project().as_deref(), Some("a"));
+        store.move_to(&meta.id, Some("b".into())).unwrap();
+        assert_eq!(project().as_deref(), Some("b"));
+        assert_eq!(
+            store.infos(&mut KnownInfos::default()).unwrap()[0].project,
+            project()
+        );
+        store.move_to(&meta.id, None).unwrap();
+        assert_eq!(project(), None);
+        // The next one to read it knows this too.
+        assert_eq!(store.read(&meta.id).unwrap().meta.project, None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The background process: it holds sessions for all clients, so that they outlive a terminal.
 
+mod projects;
 mod schedule;
 mod times;
 
@@ -15,7 +16,7 @@ use async_trait::async_trait;
 use clap::Subcommand;
 use pony_daemon::{Client, Listener, Service, build_of, serve};
 use pony_engine::{
-    Approvals, ProjectCopy, Roles, Settings, SettingsFile, Skills, Thread,
+    Approvals, ProjectCopy, Projects, Roles, Settings, SettingsFile, Skills, Thread,
     settings::{self, ModelSettings},
 };
 use pony_local::LocalServers;
@@ -199,6 +200,10 @@ impl Daemon {
         })
     }
 
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     fn find(&self, id: &str) -> Result<Arc<Loaded>, String> {
         let loaded = self.loaded.lock().unwrap().get(id).cloned();
         loaded.ok_or_else(|| NOT_OPEN.into())
@@ -271,7 +276,8 @@ impl Daemon {
         let _loading = self.loading.lock().await;
         let mut follow = None;
         if let Ok(loaded) = self.find(id) {
-            let is_old = setup::settings_mark(&loaded.session.folders) != loaded.settings_mark;
+            let is_old = setup::settings_mark(&loaded.session.folders) != loaded.settings_mark
+                || self.has_moved(&loaded);
             if !is_old || loaded.is_busy() {
                 return Ok(loaded.info());
             }
@@ -297,6 +303,13 @@ impl Daemon {
             });
         }
         Ok(info)
+    }
+
+    /// Whether a session is in another project now than when it was loaded.
+    fn has_moved(&self, loaded: &Loaded) -> bool {
+        let now = loaded.info().project;
+        let now = now.filter(|id| Projects::new(&self.home).find(id).is_ok());
+        now.as_ref() != loaded.session.project.as_ref().map(|project| &project.id)
     }
 
     /// Looks at the pull request of a session, and changes what Pony does about it.
@@ -652,8 +665,12 @@ impl Service for Daemon {
                 effort,
                 mode,
                 copy,
+                project,
             } => {
                 let options = Options {
+                    // The client chose the folder.
+                    cwd: Some(cwd.clone()),
+                    project,
                     model,
                     effort,
                     mode,
@@ -734,6 +751,12 @@ impl Service for Daemon {
             | Request::EnablePhones { .. }
             | Request::PairPhone {}
             | Request::RemovePhone { .. } => self.phones_call(request).await?,
+            Request::Projects {}
+            | Request::SaveProject { .. }
+            | Request::DeleteProject { .. }
+            | Request::AddProjectFile { .. }
+            | Request::DeleteProjectFile { .. }
+            | Request::Move { .. } => self.projects_call(request).await?,
             Request::Schedule {}
             | Request::SaveTask { .. }
             | Request::EnableTask { .. }

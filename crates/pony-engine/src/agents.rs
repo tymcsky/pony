@@ -31,9 +31,11 @@ use tokio::sync::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Approvals, CostLimits, Gate, OtherServers, Role, Roles, Server, Skills, Thread, ThreadConfig,
+    Approvals, CostLimits, Gate, OtherServers, Role, Roles, Server, SessionProject, Skills, Thread,
+    ThreadConfig,
     hooks::Hooks,
     lane::Place,
+    projects::SAVE_ARTIFACT,
     prompt,
     server::find_server,
     settings::{AgentSettings, AutoSettings, ModelSettings},
@@ -50,7 +52,13 @@ const MAX_AGENTS: usize = 100;
 /// How much of an answer the parent gets.
 const MAX_ANSWER_BYTES: usize = 20_000;
 /// Tools that only make sense for the thread that talks with the user.
-const NOT_FOR_AGENTS: [&str; 4] = ["present_plan", "remember", "ask_user", "report_findings"];
+const NOT_FOR_AGENTS: [&str; 5] = [
+    "present_plan",
+    "remember",
+    "ask_user",
+    "report_findings",
+    SAVE_ARTIFACT,
+];
 /// Tools that an agent does not need if it may not change anything.
 const FOR_CHANGES: [&str; 2] = ["edit_file", "write_file"];
 
@@ -91,6 +99,7 @@ struct Base {
     max_requests: Option<u32>,
     auto: AutoSettings,
     cost_limits: CostLimits,
+    project: Option<SessionProject>,
     parent_id: String,
     parent: Weak<Shared>,
 }
@@ -225,6 +234,7 @@ impl Agents {
             max_requests: config.max_requests,
             auto: config.auto.clone(),
             cost_limits: config.cost_limits,
+            project: config.project.clone(),
             parent_id: id.into(),
             parent: Arc::downgrade(parent),
         };
@@ -695,6 +705,7 @@ impl Agents {
             cost_limits: base.cost_limits,
             agents: None,
             copy: None,
+            project: base.project.clone(),
             parent: Some(crate::thread::Parent {
                 id: base.parent_id.clone(),
                 shared: base.parent.clone(),

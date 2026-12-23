@@ -231,6 +231,10 @@ pub enum Event {
     ThreadArchived {
         archived: bool,
     },
+    /// The user put the session into one of their projects, or took it out.
+    ThreadMoved {
+        project: Option<String>,
+    },
     ThreadConfigured {
         model: String,
         effort: Effort,
@@ -542,6 +546,7 @@ pub fn schema() -> Value {
         "session_info": schemars::schema_for!(daemon::SessionInfo),
         "command_output": schemars::schema_for!(daemon::CommandOutput),
         "context_use": schemars::schema_for!(daemon::ContextUse),
+        "project": schemars::schema_for!(daemon::Project),
         "project_info": schemars::schema_for!(daemon::ProjectInfo),
         "settings_info": schemars::schema_for!(daemon::SettingsInfo),
         "key_info": schemars::schema_for!(daemon::KeyInfo),

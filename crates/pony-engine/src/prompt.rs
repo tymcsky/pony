@@ -364,6 +364,7 @@ pub fn opening(
     project: Option<&Path>,
     shell: &Shell,
     instructions: &Instructions,
+    about_project: &str,
     skills: &Skills,
     notes: &str,
 ) -> String {
@@ -399,6 +400,7 @@ pub fn opening(
         )
         .unwrap();
     }
+    text.push_str(about_project);
     if !notes.is_empty() {
         write!(
             text,

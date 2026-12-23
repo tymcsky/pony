@@ -39,6 +39,7 @@ impl Parts {
         let mut rest = opening.len();
         for (name, start, end) in [
             (PROJECT, "\n<instructions path=", "\n</instructions>"),
+            (PROJECT, "\n<project name=", "\n</project>"),
             (NOTES, "\n<memory>\n", "\n</memory>"),
             (SKILLS, "\n<skills>\n", "</skills>"),
         ] {

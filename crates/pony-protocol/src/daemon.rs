@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AgentInfo, Command, Effort, EventEnvelope, Mode, Usage};
+use crate::{AgentInfo, Command, Effort, EventEnvelope, FileData, Mode, Usage};
 
 /// Changes when older clients can no longer talk to the process.
 pub const PROTOCOL: u32 = 1;
@@ -45,6 +45,9 @@ pub enum Request {
         /// Whether the session gets its own copy of the project.
         #[serde(default)]
         copy: bool,
+        /// The [`Project`] that it belongs to.
+        #[serde(default)]
+        project: Option<String>,
     },
     /// Loads a saved session, if it is not loaded yet. The answer is its [`SessionInfo`].
     #[serde(rename = "sessions/open")]
@@ -90,9 +93,43 @@ pub enum Request {
     /// Marks a session as one that lists can leave out, or takes the mark away.
     #[serde(rename = "sessions/archive")]
     Archive { session_id: String, archived: bool },
+    /// Puts sessions into a [`Project`], or takes them out of the one that they are in. They keep
+    /// their folder.
+    #[serde(rename = "sessions/move")]
+    Move {
+        session_ids: Vec<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
     /// Stops the work of a session and unloads it. It stays saved.
     #[serde(rename = "sessions/close")]
     Close { session_id: String },
+    /// The projects that the user has set up. The answer is a list of [`Project`].
+    #[serde(rename = "projects/list")]
+    Projects {},
+    /// Adds a project, or changes one. The answer is the [`Project`].
+    #[serde(rename = "projects/save")]
+    SaveProject {
+        /// The project to change. A new one if it is missing.
+        #[serde(default)]
+        id: Option<String>,
+        project: ProjectText,
+    },
+    /// Deletes a project with its files, and pauses its scheduled tasks. The folder that it works
+    /// in stays as it is, and its sessions stay too, without a project.
+    #[serde(rename = "projects/delete")]
+    DeleteProject { id: String },
+    /// Adds a file that all sessions of a project can read, in place of one with the same name.
+    /// The answer is the [`Project`].
+    #[serde(rename = "projects/add_file")]
+    AddProjectFile { id: String, file: FileData },
+    /// Deletes a file or an artifact. The answer is the [`Project`].
+    #[serde(rename = "projects/delete_file")]
+    DeleteProjectFile {
+        id: String,
+        /// The one of a [`ProjectFile`].
+        path: String,
+    },
     /// What a new session in this folder would have. The answer is a [`ProjectInfo`].
     #[serde(rename = "project/info")]
     Project { cwd: PathBuf },
@@ -311,6 +348,9 @@ pub struct SessionInfo {
     /// itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<PathBuf>,
+    /// The [`Project`] that it belongs to. That can be deleted by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub name: Option<String>,
     /// The start of the first message.
     pub preview: String,
@@ -442,6 +482,50 @@ pub struct ContextUse {
 pub struct ContextPart {
     pub name: String,
     pub tokens: u64,
+}
+
+/// What the user sets for a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectText {
+    pub name: String,
+    /// The folder that its sessions work in.
+    pub cwd: PathBuf,
+    /// What each new session is told.
+    #[serde(default)]
+    pub instructions: String,
+    /// The rest is how new sessions start. `None` for what counts without a project.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub mode: Option<Mode>,
+    /// Whether each session gets its own copy of the folder.
+    #[serde(default)]
+    pub copy: bool,
+}
+
+/// A project of the user, which groups sessions and what they share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Project {
+    pub id: String,
+    #[serde(flatten)]
+    pub text: ProjectText,
+    pub created_ms: u64,
+    /// Where its files are. This is not the folder that the sessions work in.
+    pub folder: PathBuf,
+    pub files: Vec<ProjectFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFile {
+    /// From the folder of the project, with `/`.
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    pub changed_ms: u64,
+    /// Whether the agent saved it as an artifact. Otherwise the user added it.
+    pub by_pony: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -652,6 +736,9 @@ pub struct TaskText {
     /// The message that each session starts with.
     pub prompt: String,
     pub cwd: PathBuf,
+    /// The [`Project`] that the sessions belong to.
+    #[serde(default)]
+    pub project: Option<String>,
     pub when: When,
     /// `None` for the one of the project.
     #[serde(default)]
