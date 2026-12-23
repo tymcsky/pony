@@ -27,7 +27,7 @@ use pony_tools::{JobSummary, load_image};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
 use crate::{
-    config, export, models,
+    config, export, models, schedule,
     setup::{self, Session},
     text,
 };
@@ -55,6 +55,8 @@ const HELP: &str = "\
 /mcp             the MCP servers and their tools
 /config [name] [value]  your settings, one of them, or a new value for it. /config keys lists all
 /models          the models on this computer. /models start <name> and /models stop <name>
+/schedule        the tasks that start a session at set times. /schedule daily 09:00 <prompt>
+                 adds one. /schedule help says what else there is
 /sandbox         whether commands are sandboxed
 /cost            what this session has used
 /image <file>    attach an image to the next message
@@ -123,6 +125,8 @@ enum Next {
     Branch(Option<String>),
     /// Shows, starts or stops models on this computer.
     Models(String),
+    /// Shows, adds or changes scheduled tasks.
+    Schedule(String),
     Quit,
 }
 
@@ -246,6 +250,7 @@ impl App {
                         Next::Go => {}
                         Next::Quit => break,
                         Next::Models(argument) => self.models(&argument).await,
+                        Next::Schedule(argument) => self.schedule(&argument, &thread).await,
                         Next::Branch(name) => {
                             let store = self.session.folders.store();
                             match store.branch(thread.id(), name.as_deref()) {
@@ -968,6 +973,9 @@ impl App {
             if first == "/models" {
                 return Ok(Next::Models(argument));
             }
+            if first == "/schedule" {
+                return Ok(Next::Schedule(argument));
+            }
             return Ok(self.command(&first[1..], &argument, thread));
         }
         self.say(text, thread);
@@ -993,6 +1001,14 @@ impl App {
             )),
         };
         match result {
+            Ok(shown) => self.info(&shown),
+            Err(error) => self.notice(NoticeLevel::Error, &format!("{error:#}")),
+        }
+    }
+
+    async fn schedule(&mut self, argument: &str, thread: &Thread) {
+        let folders = &self.session.folders;
+        match schedule::in_session(folders, argument, thread.mode()).await {
             Ok(shown) => self.info(&shown),
             Err(error) => self.notice(NoticeLevel::Error, &format!("{error:#}")),
         }

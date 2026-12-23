@@ -500,6 +500,7 @@ pub fn schema() -> Value {
         "model_file": schemars::schema_for!(daemon::ModelFile),
         "phone_status": schemars::schema_for!(daemon::PhoneStatus),
         "phone_link": schemars::schema_for!(daemon::PhoneLink),
+        "scheduled_task": schemars::schema_for!(daemon::ScheduledTask),
         "server_command": schemars::schema_for!(daemon::ServerCommand),
     })
 }
