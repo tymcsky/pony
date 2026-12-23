@@ -585,13 +585,14 @@ kbd { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 5px
   .sidebar-place { display: block !important; position: fixed; z-index: 40; inset: 0 auto 0 0; width: min(310px, 85vw) !important; transform: translateX(-102%); visibility: hidden; transition: transform .18s, visibility .18s; }
   .drawer .sidebar-place { transform: none; visibility: visible; box-shadow: var(--shadow); }
   .drawer .shade { display: block; position: fixed; z-index: 39; inset: 0; border: 0; border-radius: 0; background: rgb(15 20 30 / 40%); }
-  .app > .divider, .title-folder, .title-bar .counts { display: none; }
+  .app > .divider, .title-folder, .title-project .cut, .title-bar .counts { display: none; }
+  .title-project { flex: none; }
   .chat-content { padding: 14px 10px 20px; }
   .bottom { padding: 0 10px 8px; }
   .new-session { padding: 16px 12px; }
   .controls { flex-wrap: wrap; }
   .controls .menu-place { max-width: 100%; }
-  .composer-area .menu { position: fixed; inset: auto 8px 8px; max-width: none; max-height: 70vh; }
+  .composer-area .menu { position: fixed; inset: auto 8px 8px; width: auto; max-width: none; max-height: 70vh; }
   .on-hover { opacity: 1; }
   .session-age { margin-right: 24px; visibility: visible !important; }
   .buttons button { flex: 1 1 100%; justify-content: center; }
