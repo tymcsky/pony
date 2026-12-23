@@ -24,7 +24,7 @@ use pony_sandbox::{Options as SandboxOptions, Sandbox};
 use pony_store::{KnownInfos, SessionSummary, Store};
 use pony_tools::{Shell, ToolContext, WebSearch, builtin, paths};
 
-use crate::{Options, auth, export, secrets::CredentialStore, text};
+use crate::{Options, auth, export, hint::with_hint, secrets::CredentialStore, text};
 
 pub struct Folders {
     /// Pony's own folder.
@@ -118,7 +118,7 @@ fn other_servers(settings: &Settings, lanes: &Lanes) -> OtherServers {
         let provider = auth::provider_of(name, own);
         let api = own.provider.unwrap_or_default();
         let server = provider.map(|provider| Server {
-            provider,
+            provider: with_hint(provider, own.base_url.as_deref(), settings),
             lane: lanes.get(api, own.base_url.as_deref(), own.parallel_requests),
         });
         (name.clone(), server.map_err(|error| format!("{error:#}")))
@@ -184,7 +184,7 @@ impl Session {
         limits.session = options.max_cost.or(limits.session);
         let url = settings.base_url.as_deref();
         let server = Server {
-            provider: auth::provider(&settings)?,
+            provider: with_hint(auth::provider(&settings)?, url, &settings),
             lane: lanes.get(settings.provider, url, settings.parallel_requests),
         };
         let other_servers = other_servers(&settings, lanes);

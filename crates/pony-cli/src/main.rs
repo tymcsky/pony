@@ -6,6 +6,7 @@ mod daemon;
 mod doctor;
 mod export;
 mod headless;
+mod hint;
 mod models;
 mod secrets;
 mod setup;
