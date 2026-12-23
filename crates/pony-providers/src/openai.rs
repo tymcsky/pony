@@ -268,7 +268,12 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Va
         body["tools"] = tools.collect();
     }
     if let Some(max) = request.max_output {
-        body["max_tokens"] = max.into();
+        // OpenAI's newer models reject the old name, and other servers may only know that one.
+        let name = match first_party {
+            true => "max_completion_tokens",
+            false => "max_tokens",
+        };
+        body[name] = max.into();
     }
     request.tuning.add_to(&mut body);
     // Other servers can reject optional fields.

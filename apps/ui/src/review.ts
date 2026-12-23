@@ -21,9 +21,21 @@ export const isOpen = ({ mark }: Finding) => mark === "open";
 
 const ORDER = ["high", "medium", "low"];
 
+/** A list in the input of a call. Pony also takes one that a model wrote as a text. */
+export function listIn(input: any, name: string): any[] {
+  const value = input?.[name];
+  if (typeof value !== "string") return Array.isArray(value) ? value : [];
+  try {
+    const list = JSON.parse(value);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Reads the input of a call that succeeded, so Pony has checked it already. */
 export function findingsOf(item: string, input: any): Finding[] {
-  return input.findings.map(({ title, detail, severity, path, line, code }: Finding, index: number) => ({
+  return listIn(input, "findings").map(({ title, detail, severity, path, line, code }: Finding, index: number) => ({
     item,
     index,
     title: title.trim(),

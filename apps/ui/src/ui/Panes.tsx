@@ -495,16 +495,32 @@ function FolderView({ cwd, path, depth, onOpen }: { cwd: string; path: string; d
   ));
 }
 
+/** What the user has written and not saved. It stays while they look at something else. */
+const unsaved = new Map<string, { file: FileContent; text: string }>();
+
 function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: () => void }) {
-  const [file, setFile] = useState<FileContent | null>(null);
+  const key = `${cwd}\n${path}`;
+  const [file, setFile] = useState<FileContent | null>(unsaved.get(key)?.file ?? null);
   const [error, setError] = useState("");
-  const [edited, setEdited] = useState<string | null>(null);
+  const [edited, setEdited] = useState<string | null>(unsaved.get(key)?.text ?? null);
+  const isEdited = edited !== null;
+  useEffect(() => {
+    if (file && edited !== null) unsaved.set(key, { file, text: edited });
+    else if (edited === null) unsaved.delete(key);
+  }, [key, file, edited]);
   const changes = useStore((state) => state.changes[cwd]);
   useEffect(() => {
     // Never replace what the user is writing.
-    if (edited !== null) return;
-    call("workspace/read", { cwd, path }).then(setFile, (reason) => setError(describeError(reason)));
-  }, [cwd, path, changes]);
+    if (isEdited) return;
+    let current = true;
+    call("workspace/read", { cwd, path }).then(
+      (read) => current && setFile(read),
+      (reason) => current && setError(describeError(reason)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [cwd, path, changes, isEdited]);
   const lines = useMemo(() => (file?.text ? highlightLines(file.text.replace(/\r\n/g, "\n"), languageOf(path)) : []), [file, path]);
   const line = useStore((state) => state.openLine);
   const source = useRef<HTMLDivElement>(null);
