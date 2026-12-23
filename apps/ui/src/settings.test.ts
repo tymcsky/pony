@@ -30,6 +30,21 @@ test("more conversations at once get their own context", () => {
   expect(changed.server.args).not.toContain("--host");
 });
 
+test("any model can get a file for pictures", () => {
+  const before = { base_url: "http://127.0.0.1:8080", server: { args: ["-m", "a.gguf", "--jinja", "--port", "8080"] } };
+  const form = { ...modelForm("a", before), vision: "C:\\My Models\\mmproj-a.gguf", visionOnProcessor: true };
+  const table = modelTable(form, before);
+  expect(table.server.args).toEqual([...before.server.args, "--mmproj", "C:\\My Models\\mmproj-a.gguf", "--no-mmproj-offload"]);
+  const again = modelForm("a", table);
+  expect(again).toMatchObject({ vision: form.vision, visionOnProcessor: true, more: "--jinja" });
+  expect(modelTable(again, table)).toEqual(table);
+  expect(modelTable({ ...again, visionOnProcessor: false }, table).server.args).not.toContain("--no-mmproj-offload");
+  expect(modelTable({ ...again, vision: "" }, table)).toEqual(before);
+  const online = { ...before, server: { args: [...before.server.args, "--mmproj-url", "https://x/y", "--no-mmproj-offload"] } };
+  expect(modelForm("a", online).more).toBe("--jinja --mmproj-url https://x/y --no-mmproj-offload");
+  expect(modelTable(modelForm("a", online), online)).toEqual(online);
+});
+
 test("mistakes in a model are explained", () => {
   const form = modelForm("x", {});
   const numbers = { ...form.numbers, top_k: "1.5" };
