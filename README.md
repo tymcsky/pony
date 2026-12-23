@@ -482,7 +482,7 @@ screen, the errors, and what changed after each click and key.
 ## Sandbox
 
 Rules decide whether a command runs. The sandbox limits what it can do then: it can change only
-the project and a temporary folder. Inside the project, `.pony` and the files that make Git run
+the project and a temporary folder of the session. Inside the project, `.pony` and the files that make Git run
 programs (`.git/hooks` and `.git/config`) stay read-only.
 
 | System | Method | Network |
@@ -502,6 +502,14 @@ command in it. If there is no sandbox, Pony says so when it starts.
   that, such as in `C:\ProgramData`.
 - A command that needs more, such as `npm install` or `git push`, can ask to run outside the
   sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
+- Commands outside the sandbox get the same temporary folder, so that a tool that one of them
+  downloads can be used inside. Pony deletes the folder when the session is closed. Commands in the
+  sandbox can change what is in it, as they can in the project. Think of that before you allow a
+  command that runs something from there.
+- On Windows, programs in the sandbox find an empty folder of the session in place of `AppData`, so
+  they can save settings, but do not see your own. Installed tools such as those of npm are linked
+  in it. A few programs ask Windows for the folder instead of reading `APPDATA`. They still cannot
+  save there.
 - On Windows, Pony adds entries to the permissions of the project and of tool folders such as
   `.cargo`. They belong to identities that only Pony's sandbox uses. The first command in a project
   waits for this.

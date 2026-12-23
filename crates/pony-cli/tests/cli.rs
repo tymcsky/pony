@@ -245,6 +245,59 @@ fn a_bug_is_fixed_when_the_rules_allow_it() {
 }
 
 #[test]
+fn a_tool_from_outside_the_sandbox_works_inside() {
+    let by_shell = |posix, powershell| if cfg!(windows) { powershell } else { posix };
+    let outside = by_shell(
+        "cp /bin/sh \"$TMPDIR/tool\"; echo \"<$TMPDIR>\"",
+        "Copy-Item $env:ComSpec \"$env:TEMP/tool.exe\"; echo \"<$env:TEMP>\"",
+    );
+    let inside = by_shell(
+        "\"$TMPDIR/tool\" -c 'echo it-works'; echo \"<$TMPDIR>\"",
+        "& \"$env:TEMP/tool.exe\" /c echo it-works; echo \"<$env:TEMP>\"",
+    );
+    let closed = by_shell("false", "Get-Item \"$env:USERPROFILE/pony-none/tool.exe\"");
+    let server = Server::start(vec![
+        call(
+            "shell",
+            json!({"command": outside, "outside_sandbox": true}),
+        ),
+        call("shell", json!({"command": inside})),
+        call("shell", json!({"command": closed})),
+        say("Done."),
+    ]);
+    let project = Project::new();
+    let status = project.command(&server, &["sandbox"]).output().unwrap();
+    if !status.status.success() {
+        assert!(std::env::var_os("PONY_REQUIRE_SANDBOX").is_none());
+        return;
+    }
+    let args = [
+        "-p",
+        "Go",
+        "--allow",
+        "shell",
+        "--allow",
+        "unsandboxed",
+        "--output",
+        "json",
+    ];
+    stdout(&project.pony(&server, &args, ""));
+    let requests = server.requests();
+    let result = |request: usize| {
+        let message = requests[request]["messages"].as_array().unwrap();
+        message.last().unwrap()["content"].to_string()
+    };
+    let folder = |text: String| {
+        let (_, rest) = text.split_once('<').unwrap();
+        rest.split_once('>').unwrap().0.to_owned()
+    };
+    assert!(result(2).contains("it-works"), "{}", result(2));
+    assert_eq!(folder(result(1)), folder(result(2)));
+    let hint = result(3).contains("commands in it cannot use");
+    assert_eq!(hint, cfg!(windows), "{}", result(3));
+}
+
+#[test]
 fn a_session_in_a_copy_leaves_the_project_alone() {
     let server = Server::start(vec![
         say("Nothing to do."),
