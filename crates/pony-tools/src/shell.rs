@@ -848,12 +848,7 @@ mod tests {
                 "exit code",
                 false,
             ),
-            (
-                "cmd /c 'exit 7'; Get-Item nope",
-                "[exit code 1, from",
-                "",
-                true,
-            ),
+            ("cmd /c 'exit 7'; Get-Item nope", "[exit code 1]", "", true),
             (
                 "cmd /c 'exit 7' | Select-String x",
                 "[exit code 7]",
@@ -882,7 +877,7 @@ mod tests {
             ),
             (
                 "Set-Content f.ps1 'exit 5'; ./f.ps1",
-                "[exit code 5, from",
+                "[exit code 5]",
                 "",
                 true,
             ),
