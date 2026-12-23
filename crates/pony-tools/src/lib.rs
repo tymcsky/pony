@@ -8,6 +8,7 @@ mod app;
 mod ask;
 mod background;
 mod edit;
+mod foreground;
 mod input;
 mod kept;
 mod outcome;

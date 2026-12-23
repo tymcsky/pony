@@ -41,7 +41,8 @@ Run `pony` in a project folder and write what you want.
 `/tasks` shows what goes on: the steps of the current work and which agent does each of them, the agents
 that work, and the commands that run in the background, such as a development server. `/tasks 1` shows
 what a command printed, `/tasks stop 1` ends it, and `/tasks stop <name>` ends an agent. Commands end
-when you leave Pony. In the app, click on a command to see what it prints.
+when you leave Pony. In the app, click on a command to see what it prints. A command that takes longer
+than the model wanted to wait, usually two minutes, is not stopped but goes on there.
 
 `/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB.
 In the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
