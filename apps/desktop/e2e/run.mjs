@@ -56,11 +56,11 @@ const model = await startModel([
   // The session with its own copy of the project.
   call("write_file", { path: "more.txt", content: "4 + 4 = 8\n" }),
   say("There is one more now."),
-  // The side chat, and then auto mode.
+  // The side chat, and then auto mode, which only checks a command that the sandbox does not contain.
   say("Because you wanted **more**."),
-  call("shell", { command: "sort sums.txt > sorted.txt" }),
+  call("shell", { command: "sort sums.txt > sorted.txt", outside_sandbox: true }),
   say("ALLOW"),
-  call("shell", { command: "echo sums > ../elsewhere.txt" }),
+  call("shell", { command: "echo sums > ../elsewhere.txt", outside_sandbox: true }),
   say("ASK: writes a file outside the project"),
   say("The sums are sorted."),
 ]);
@@ -156,9 +156,11 @@ try {
     // The command only reads in some shells, and does not need an answer there.
     const question = page.getByText("Run this command?");
     const answer = page.getByText("The first sum was wrong.");
-    await question.or(answer).first().waitFor();
+    // On Windows, the first command in a new home also sets up the sandbox, which can take a while.
+    const timeout = 120_000;
+    await question.or(answer).first().waitFor({ timeout });
     if (await question.isVisible()) await page.getByRole("button", { name: "Allow once" }).click();
-    await answer.waitFor();
+    await answer.waitFor({ timeout });
     assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /1 \+ 1 = 2/);
   });
   await step("the changes can be reviewed", async () => {
