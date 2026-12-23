@@ -76,8 +76,9 @@ impl Hub {
         self.state().writer.message(message)
     }
 
-    pub fn rewind(&self, messages: usize) -> Result<(), StoreError> {
-        self.state().writer.rewind(messages)
+    /// Returns the messages from before the turn.
+    pub fn go_back(&self, turn_id: &str) -> Result<Vec<Message>, StoreError> {
+        self.state().writer.go_back(turn_id)
     }
 
     pub fn compact(&self, message: &Message) -> Result<(), StoreError> {

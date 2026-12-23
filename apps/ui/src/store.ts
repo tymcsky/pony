@@ -20,7 +20,7 @@ import type {
 } from "./api";
 import { type Comment, commentsMessage } from "./diff";
 import { isPhone } from "./platform";
-import { applyEvents, emptyView, localAddresses, type SessionView } from "./session";
+import { applyEvents, emptyView, firstMessage, localAddresses, type SessionView, type Turn } from "./session";
 
 export type Pane = "tasks" | "aside" | "changes" | "terminal" | "browser" | "files";
 export type Detail = "normal" | "thinking" | "verbose";
@@ -88,6 +88,8 @@ interface State extends Preferences {
   openFile: string | null;
   /** The line of the open file to show. */
   openLine: number | null;
+  /** Whether the list of messages to go back to is open. */
+  rewinding: boolean;
   /** Whether the title of the active session is being changed. */
   naming: boolean;
   openChange: string | null;
@@ -148,6 +150,7 @@ export const useStore = create<State>(() => ({
   paneWide: false,
   openFile: null,
   openLine: null,
+  rewinding: false,
   naming: false,
   openChange: null,
   browserUrl: {},
@@ -339,6 +342,7 @@ function flush() {
         foundUrls(cwd, event.item.output);
         if (event.item.diff || event.item.tool === "shell") refreshChangesSoon(cwd);
       }
+      if (event.type === "files_restored") wentBack(id, event.conversation);
       if (["turn_completed", "files_restored", "copy_merged"].includes(event.type)) refreshChangesSoon(cwd);
     }
   }
@@ -375,7 +379,7 @@ export function openSession(id: string | null) {
   closeSettings();
   const unread = { ...get().unread };
   if (id) delete unread[id];
-  set({ active: id, agent: null, unread, drawer: false, naming: false, openFile: null, openChange: null });
+  set({ active: id, agent: null, unread, drawer: false, rewinding: false, naming: false, openFile: null, openChange: null });
   if (!id) return;
   const session = get().sessions[id];
   if (session) {
@@ -460,6 +464,25 @@ function refreshChangesSoon(cwd: string) {
 
 export function send(id: string, command: Command) {
   return attempt(() => call("sessions/send", { session_id: id, command }));
+}
+
+/** The message that each session goes back to. It goes into the prompt box, to be changed. */
+const again = new Map<string, string>();
+
+/** Goes back to before a turn, with the project's files, the chat, or both. */
+export function rewind(id: string, turn: Turn, files: boolean, conversation: boolean) {
+  const view = get().views[id];
+  const text = view && firstMessage(view, turn)?.text;
+  if (conversation && text) again.set(id, text);
+  else again.delete(id);
+  void send(id, { type: "go_back", turn_id: turn.id, files, conversation });
+}
+
+function wentBack(id: string, conversation: boolean) {
+  const text = again.get(id);
+  again.delete(id);
+  // What the user is writing stays.
+  if (conversation && text && !get().drafts[id]?.text) setDraft(id, { text });
 }
 
 /** The others go on, and so does the session. */
@@ -732,6 +755,11 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
         description: "Take back the last turn, with its changes to files. /undo files keeps the chat",
         takesText: true,
         run: (text) => void send(active, { type: "undo", conversation: text.trim() !== "files" }),
+      },
+      {
+        name: "rewind",
+        description: "Go back to any of your messages, with the files, the chat, or both",
+        run: () => set({ rewinding: true }),
       },
       {
         name: "redo",

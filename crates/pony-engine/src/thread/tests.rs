@@ -699,6 +699,7 @@ async fn a_full_conversation_is_summarized() {
         Step::Say("They read a file."),
         Step::Say("Two."),
         Step::Say("Three."),
+        Step::Say("Four."),
     ]);
     let mut config = f.config();
     config.context_tokens = Some(1_100_000);
@@ -719,13 +720,6 @@ async fn a_full_conversation_is_summarized() {
     assert!(text.contains("They read a file.") && text.contains("read it"));
     assert!(text.contains("<environment>"));
 
-    // The conversation cannot go back to before the summary, but the files can.
-    std::fs::write(f.root.join("a.txt"), "changed").unwrap();
-    client.thread.send(Command::Undo { conversation: true });
-    let done = |e: &Event| matches!(e, Event::FilesRestored { .. });
-    let undone = restored(client.until(done).await);
-    assert_eq!(undone, (vec!["a.txt".to_owned()], false));
-
     let id = client.thread.id().to_owned();
     client.thread.close().await;
     let mut client = Client::new(Thread::resume(f.config(), &id).unwrap());
@@ -734,6 +728,97 @@ async fn a_full_conversation_is_summarized() {
     let last = f.requests().pop().unwrap();
     assert_eq!(last.len(), 3);
     assert_eq!(last[0], requests[3][0]);
+
+    // The conversation can also go back to before the summary.
+    std::fs::write(f.root.join("a.txt"), "changed").unwrap();
+    let done = |e: &Event| matches!(e, Event::FilesRestored { .. });
+    client.thread.send(Command::Undo { conversation: true });
+    let undone = restored(client.until(done).await);
+    assert_eq!(undone, (vec!["a.txt".to_owned()], true));
+    client.thread.send(Command::Undo { conversation: true });
+    client.until(done).await;
+    client.say("again");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert_eq!(last.len(), 3);
+    assert_eq!(last[..2], requests[1][..2]);
+}
+
+#[tokio::test]
+async fn a_session_goes_back_to_any_message() {
+    let files = ["one.txt", "two.txt", "three.txt"];
+    let mut steps = Vec::new();
+    for file in files {
+        steps.extend([Step::Call(vec![write(file)]), Step::Say("Written.")]);
+    }
+    steps.extend([Step::Say("Yes."), Step::Say("Yes."), Step::Say("Yes.")]);
+    let f = Fixture::new(steps);
+    let there = || files.map(|file| f.root.join(file).exists());
+    let config = f.config();
+    config.gate.set_mode(Mode::AcceptEdits);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    let mut turns = Vec::new();
+    for file in files {
+        client.say(file);
+        let (_, events) = client.turn().await;
+        turns.extend(events.into_iter().find_map(|event| match event {
+            Event::TurnStarted { turn_id } => Some(turn_id),
+            _ => None,
+        }));
+    }
+    let done = |e: &Event| matches!(e, Event::FilesRestored { .. });
+    let go = |turn: usize, files, conversation| Command::GoBack {
+        turn_id: turns[turn].clone(),
+        files,
+        conversation,
+    };
+
+    // Only the files, back and forth. The model hears of it.
+    client.thread.send(go(0, true, false));
+    client.until(done).await;
+    assert_eq!(there(), [false, false, false]);
+    client.thread.send(go(2, true, false));
+    client.until(done).await;
+    assert_eq!(there(), [true, true, false]);
+    client.thread.send(Command::Redo);
+    client.until(done).await;
+    assert_eq!(there(), [false, false, false]);
+    client.thread.send(go(1, true, false));
+    client.until(done).await;
+    assert_eq!(there(), [true, false, false]);
+    client.say("files");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert_eq!(last.len(), 13);
+    let told = last.last().unwrap().text();
+    assert!(told.contains("before the last 2 turns"), "{told}");
+
+    // Only the conversation, also after a restart.
+    let id = client.thread.id().to_owned();
+    client.thread.close().await;
+    let mut client = Client::new(Thread::resume(f.config(), &id).unwrap());
+    client.thread.send(go(1, false, true));
+    let back = restored(client.until(done).await);
+    assert_eq!(back, (vec![], true));
+    assert_eq!(there(), [true, false, false]);
+    client.say("chat");
+    client.turn().await;
+    let last = f.requests().pop().unwrap();
+    assert_eq!(last.len(), 5);
+    assert!(!format!("{last:?}").contains("two.txt"));
+    assert!(last[4].text().contains("files stayed as they are"));
+
+    // Both. A message that is gone cannot be gone back to.
+    client.thread.send(go(2, true, true));
+    let refused =
+        |e: &Event| matches!(e, Event::Notice { message, .. } if message.contains("no longer"));
+    client.until(refused).await;
+    client.thread.send(go(0, true, true));
+    let back = restored(client.until(done).await);
+    assert_eq!(back, (vec!["one.txt".to_owned()], true));
+    client.say("fresh");
+    client.turn().await;
+    assert_eq!(f.requests().pop().unwrap().len(), 1);
 }
 
 #[tokio::test]
