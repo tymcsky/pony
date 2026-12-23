@@ -54,6 +54,35 @@ fn main_requests(f: &Fixture) -> Vec<Vec<Message>> {
 }
 
 #[tokio::test]
+async fn a_later_request_can_use_agents_again() {
+    let look = |answer| vec![Step::Say(answer)];
+    let f = fixture(
+        vec![
+            Step::Call(vec![agent("one", "TASK-1", "explore")]),
+            Step::Say("Done."),
+            Step::Call(vec![agent("two", "TASK-2", "explore")]),
+            Step::Say("Done again."),
+        ],
+        vec![("TASK-1", look("first")), ("TASK-2", look("second"))],
+        Some(2),
+    );
+    let mut client = start(&f);
+    client.say("go");
+    client.turn().await;
+    client.say("more");
+    client.turn().await;
+    let requests = main_requests(&f);
+    assert_eq!(requests.len(), 4);
+    let has_note = |index: usize| {
+        let messages: &[Message] = &requests[index];
+        messages
+            .iter()
+            .any(|m| m.text().contains(crate::prompt::AGENTS_ARE_FREE))
+    };
+    assert!(!has_note(1) && has_note(2));
+}
+
+#[tokio::test]
 async fn agents_work_at_the_same_time_and_only_their_answers_come_back() {
     let barrier = Arc::new(Barrier::new(3));
     let look = |answer| {

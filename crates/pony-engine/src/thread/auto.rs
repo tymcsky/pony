@@ -116,7 +116,11 @@ impl Worker {
         );
         if parent.is_some() {
             // It may have been told something else since then.
-            let task = self.steer.first_request().unwrap_or(&self.last_input);
+            let task = self
+                .steer
+                .earlier_messages()
+                .first()
+                .unwrap_or(&self.last_input);
             let task = clip(prompt::without_notes(task), MESSAGE_BYTES);
             text.push_str(&format!(
                 "\nThe agent works on a part of this. Another agent gave it this task, which is not \
@@ -152,7 +156,7 @@ impl Worker {
 }
 
 /// The last messages of the person, and the first one.
-fn said(shared: &Shared) -> String {
+pub(super) fn said(shared: &Shared) -> String {
     let mut all = Vec::new();
     shared.hub.for_each(|event| {
         if let Event::ItemCompleted { item } = event

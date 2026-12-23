@@ -63,6 +63,7 @@ struct File {
     checkpoints: Option<bool>,
     memory: Option<bool>,
     suggestions: Option<bool>,
+    finish_check: Option<bool>,
     parallel_requests: Option<usize>,
     #[serde(default)]
     agents: FileAgents,
@@ -346,6 +347,8 @@ pub struct Settings {
     pub memory: bool,
     /// Whether the model suggests what to do next after a turn.
     pub suggestions: bool,
+    /// Whether the model compares the result with the request before a turn ends.
+    pub finish_check: bool,
     /// How many requests the model's server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
     pub agents: AgentSettings,
@@ -376,6 +379,7 @@ impl Default for Settings {
             checkpoints: true,
             memory: true,
             suggestions: true,
+            finish_check: true,
             parallel_requests: None,
             agents: AgentSettings::default(),
             auto: AutoSettings::default(),
@@ -523,6 +527,7 @@ impl Settings {
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
             self.memory = file.memory.unwrap_or(self.memory);
             self.suggestions = file.suggestions.unwrap_or(self.suggestions);
+            self.finish_check = file.finish_check.unwrap_or(self.finish_check);
             self.parallel_requests = file.parallel_requests.or(self.parallel_requests);
             let agents = &mut self.agents;
             agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
@@ -568,6 +573,9 @@ impl Settings {
         }
         if file.suggestions.is_some() {
             ignored.push("suggestions setting");
+        }
+        if file.finish_check.is_some() {
+            ignored.push("finish check setting");
         }
         if file.agents.enabled.is_some()
             || file.agents.max_running.is_some()

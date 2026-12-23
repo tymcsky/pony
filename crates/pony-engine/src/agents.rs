@@ -332,6 +332,11 @@ impl Agents {
         list.iter().any(counts)
     }
 
+    /// Whether there were agents, and none of them works any more.
+    pub(crate) fn all_done(&self) -> bool {
+        !self.list.lock().unwrap().is_empty() && !self.any_active()
+    }
+
     /// How many agents work at the same time, as far as that is known.
     pub(crate) async fn at_once(&self) -> usize {
         let base = self.base();
@@ -708,6 +713,7 @@ impl Agents {
             max_requests: base.max_requests,
             auto: base.auto.clone(),
             suggestions: false,
+            finish_check: false,
             cost_limits: base.cost_limits,
             agents: None,
             copy: None,

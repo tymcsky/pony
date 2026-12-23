@@ -231,6 +231,7 @@ impl Fixture {
             max_requests: None,
             auto: AutoSettings::default(),
             suggestions: false,
+            finish_check: false,
             cost_limits: CostLimits::default(),
             agents: None,
             copy: None,
@@ -1128,7 +1129,7 @@ async fn notes_reach_the_next_session() {
 }
 
 /// The text blocks and results of a message.
-fn texts(message: &Message) -> Vec<&str> {
+pub fn texts(message: &Message) -> Vec<&str> {
     let texts = message.content.iter().filter_map(|block| match block {
         Block::Text { text } | Block::ToolResult { text, .. } => Some(text.as_str()),
         _ => None,

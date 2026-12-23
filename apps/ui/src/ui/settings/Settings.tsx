@@ -104,6 +104,7 @@ function GeneralPage() {
       <Section title="Sessions">
         <SwitchSetting path={["memory"]} normal label="Memory" hint="Pony can keep notes about a project for later sessions." />
         <SwitchSetting path={["suggestions"]} normal label="Suggestions" hint="When Pony is done, it suggests your next message and other work that it came across. That is one more short request to the model. A local model only gets it while nothing else needs it." />
+        <SwitchSetting path={["finish_check"]} normal label="Finish check" hint="Before Pony ends work that changed files, it compares the result with your request, and goes on if something is missing or was not tried. That is one or two more requests to the model." />
         <SwitchSetting path={["checkpoints"]} normal label="Checkpoints" hint="Files are saved before each turn, so that /undo can bring them back." />
         <TextSetting path={["shell"]} label="Shell" hint="The program that runs commands." placeholder="Found by Pony" />
       </Section>
