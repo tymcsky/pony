@@ -1,8 +1,14 @@
-use std::{fmt::Write, fs, path::Path, path::PathBuf};
+use std::{
+    fmt::Write,
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+};
 
 use async_trait::async_trait;
 use base64::{Engine, prelude::BASE64_STANDARD};
-use pony_protocol::model::{ImageData, ToolSpec};
+use pdf_extract::{Document, PlainTextOutput, output_doc_page};
+use pony_protocol::model::{FileData, ImageData, ToolSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,7 +42,8 @@ impl Tool for ReadFile {
         ToolSpec {
             name: "read_file".into(),
             description: format!(
-                "Reads a text file or an image (PNG, JPEG, GIF, WebP). Text comes back with line \
+                "Reads a text file, an image (PNG, JPEG, GIF, WebP) or the text of a PDF. Text \
+                 comes back with line \
                  numbers, which are not part of the file. A long file comes in parts of at most \
                  {MAX_LINES} lines: use offset for the next part, or grep to find the lines you \
                  need. Do not read a part again that you already have."
@@ -111,6 +118,12 @@ impl Read {
                 is_error: false,
             });
         }
+        if bytes.starts_with(b"%PDF-") {
+            let text = pdf_text(&bytes).map_err(|why| format!("Cannot read {name}: {why}"))?;
+            let max = context.result_limit(MAX_OUTPUT_BYTES);
+            let text = number_lines(&text, self.offset, self.limit, max, &name);
+            return Ok(ToolOutput::ok(text));
+        }
         let text = match utf16(&bytes) {
             Some(text) => text.into(),
             None if bytes.iter().take(8000).any(|byte| *byte == 0) => {
@@ -124,6 +137,52 @@ impl Read {
         };
         context.mark_seen(&self.path, bytes);
         Ok(ToolOutput::ok(output))
+    }
+}
+
+/// The text of a PDF, page by page.
+fn pdf_text(bytes: &[u8]) -> Result<String, String> {
+    // The library gives up on some unusual files with a panic.
+    let read = |work: &mut dyn FnMut() -> Result<String, String>| {
+        catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err("the PDF is damaged or unusual".into()))
+    };
+    let mut document = None;
+    read(&mut || {
+        let mut opened = Document::load_mem(bytes).map_err(|error| error.to_string())?;
+        if opened.is_encrypted() {
+            let locked = "the PDF is protected with a password";
+            opened.decrypt("").map_err(|_| locked.to_owned())?;
+        }
+        document = Some(opened);
+        Ok(String::new())
+    })?;
+    let document = document.ok_or("the PDF is empty")?;
+    let (mut text, mut found) = (String::new(), false);
+    for page in document.get_pages().into_keys() {
+        let content = read(&mut || {
+            let mut content = String::new();
+            let mut output = PlainTextOutput::new(&mut content);
+            output_doc_page(&document, &mut output, page).map_err(|error| error.to_string())?;
+            Ok(content)
+        });
+        writeln!(text, "[Page {page}]").unwrap();
+        match content {
+            Ok(content) => {
+                found |= !content.trim().is_empty();
+                // There is an empty line after each line of many files.
+                for line in content.lines().filter(|line| !line.trim().is_empty()) {
+                    writeln!(text, "{}", line.trim_end()).unwrap();
+                }
+            }
+            Err(why) => {
+                found = true;
+                writeln!(text, "[This page cannot be read: {why}]").unwrap();
+            }
+        }
+    }
+    match found {
+        true => Ok(text),
+        false => Err("the PDF has no text, only pictures of its pages".into()),
     }
 }
 
@@ -209,12 +268,45 @@ fn encode_image(media_type: &str, bytes: &[u8]) -> Result<ImageData, String> {
     })
 }
 
-/// Loads an image that the user attached.
-pub fn load_image(path: &Path) -> Result<ImageData, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-    let media_type = image_type(&bytes)
-        .ok_or_else(|| format!("{} is not a PNG, JPEG, GIF or WebP image", path.display()))?;
-    encode_image(media_type, &bytes)
+/// What the user attaches to a message: pictures, which the model sees, and other files.
+#[derive(Clone, Debug, Default)]
+pub struct Attached {
+    pub images: Vec<ImageData>,
+    pub files: Vec<FileData>,
+}
+
+impl Attached {
+    /// Adds a file. The error is a message for the user.
+    pub fn add(&mut self, path: &Path) -> Result<(), String> {
+        let shown = path.display();
+        let meta = fs::metadata(path).map_err(|e| format!("Cannot read {shown}: {e}"))?;
+        // Reading a pipe or a device could block forever.
+        if !meta.is_file() {
+            return Err(format!("{shown} is not a file."));
+        }
+        if meta.len() > MAX_FILE_BYTES {
+            return Err(format!("{shown} is larger than 20 MB."));
+        }
+        let bytes = fs::read(path).map_err(|e| format!("Cannot read {shown}: {e}"))?;
+        if let Some(media_type) = image_type(&bytes) {
+            self.images.push(encode_image(media_type, &bytes)?);
+            return Ok(());
+        }
+        let name = path.file_name().unwrap_or_default();
+        self.files.push(FileData {
+            name: name.to_string_lossy().into_owned(),
+            data: BASE64_STANDARD.encode(bytes),
+        });
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.images.len() + self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[cfg(test)]
@@ -248,10 +340,76 @@ mod tests {
         assert_eq!(output.text, "1\té\n2\tb\n");
     }
 
+    /// A PDF with a page for each text.
+    fn pdf(pages: &[&str]) -> Vec<u8> {
+        let count = pages.len();
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Count {count}/Kids[{}]>>",
+                (0..count).fold(String::new(), |all, at| format!("{all}{} 0 R ", 4 + 2 * at))
+            ),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".to_owned(),
+        ];
+        for (at, text) in pages.iter().enumerate() {
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Contents {} 0 R\
+                 /Resources<</Font<</F1 3 0 R>>>>>>",
+                5 + 2 * at
+            ));
+            let stream = format!("BT /F1 12 Tf 20 200 Td ({text}) Tj ET");
+            let length = stream.len();
+            objects.push(format!("<</Length {length}>>stream\n{stream}\nendstream"));
+        }
+        let mut file = "%PDF-1.4\n".to_owned();
+        let mut table = String::new();
+        for (at, object) in objects.iter().enumerate() {
+            writeln!(table, "{:010} 00000 n ", file.len()).unwrap();
+            write!(file, "{} 0 obj\n{object}\nendobj\n", at + 1).unwrap();
+        }
+        let (start, size) = (file.len(), objects.len() + 1);
+        write!(
+            file,
+            "xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n<</Size {size}/Root 1 0 R>>\n\
+             startxref\n{start}\n%%EOF\n"
+        )
+        .unwrap();
+        file.into_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_pdf_is_read_as_text() {
+        let project = Project::new(&[("broken.pdf", "%PDF-1.4\nnothing")]);
+        let file = project.dir.path().join("two.pdf");
+        std::fs::write(file, pdf(&["The first page", "And another"])).unwrap();
+        let output = project.call(&ReadFile, json!({"path": "two.pdf"})).await;
+        assert_eq!(
+            output.text,
+            "1\t[Page 1]\n2\tThe first page\n3\t[Page 2]\n4\tAnd another\n"
+        );
+        let file = project.dir.path().join("empty.pdf");
+        std::fs::write(file, pdf(&[""])).unwrap();
+        for (path, why) in [("empty.pdf", "has no text"), ("broken.pdf", "Cannot read")] {
+            let output = project.call(&ReadFile, json!({"path": path})).await;
+            assert!(
+                output.is_error && output.text.contains(why),
+                "{}",
+                output.text
+            );
+        }
+    }
+
     #[tokio::test]
     async fn images_and_binaries_are_told_apart() {
         let project = Project::new(&[("binary.bin", "a\0b")]);
         std::fs::write(project.dir.path().join("p.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+        let mut attached = Attached::default();
+        for name in ["p.png", "binary.bin"] {
+            attached.add(&project.dir.path().join(name)).unwrap();
+        }
+        assert!(attached.add(project.dir.path()).is_err());
+        assert_eq!((attached.images.len(), attached.len()), (1, 2));
+        assert_eq!(attached.files[0].name, "binary.bin");
         let image = project.call(&ReadFile, json!({"path": "p.png"})).await;
         assert_eq!(image.image.unwrap().media_type, "image/png");
         assert!(

@@ -247,6 +247,7 @@ impl Client {
         self.thread.send(Command::SendMessage {
             text: text.into(),
             images: vec![],
+            files: vec![],
         });
     }
 
@@ -1294,6 +1295,68 @@ async fn old_results_go_before_the_conversation_does() {
     assert!(texts(&last[26])[0].contains("this is 0.txt"));
 }
 
+#[tokio::test]
+async fn attached_files_can_be_read_without_asking() {
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    let f = Fixture::new(vec![Step::Say("Seen."), Step::Say("Again.")]);
+    let mut client = f.start();
+    let long = "a line\n".repeat(5_000);
+    let file = |name: &str, text: &str| FileData {
+        name: name.into(),
+        data: BASE64_STANDARD.encode(text),
+    };
+    client.thread.send(Command::SendMessage {
+        text: "Look at these".into(),
+        images: vec![],
+        files: vec![file("short.txt", "hello\n"), file("long.log", &long)],
+    });
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let names = events.iter().find_map(|event| match event {
+        Event::ItemCompleted { item } => match &item.kind {
+            ItemKind::UserMessage { files, .. } => Some(files.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(names.unwrap(), ["short.txt", "long.log"]);
+    let first = f.requests()[0][0].text();
+    assert!(
+        first.contains("/short.txt\">\nhello\n</attached>"),
+        "{first}"
+    );
+    assert!(first.contains("35000 bytes") && !first.contains("a line"));
+    assert!(first.ends_with("Look at these"));
+
+    let start = first.find(".pony/attachments").unwrap();
+    let path = &first[start..start + first[start..].find('"').unwrap()];
+    assert_eq!(
+        f.config()
+            .gate
+            .check(&pony_tools::Access::Read(f.root.join(path))),
+        crate::permissions::Verdict::Allow
+    );
+
+    // What the server counted is shared out.
+    let found = client.thread.context_use(10_000);
+    assert_eq!(found.used, 10_000);
+    assert!(found.parts.iter().any(|part| part.name == "Attached files"));
+
+    client.thread.send(Command::SendMessage {
+        text: "And this".into(),
+        images: vec![],
+        files: vec![FileData {
+            name: "broken".into(),
+            data: "?".into(),
+        }],
+    });
+    let (_, events) = client.turn().await;
+    let told = |event: &Event| matches!(event, Event::Notice { message, .. } if message.contains("broken could not be attached"));
+    assert!(events.iter().any(told));
+    let last = f.requests()[1].last().unwrap().text();
+    assert!(last.contains("could not be attached") && last.ends_with("And this"));
+}
+
 /// Whether each message with a picture still has it, with the text next to it.
 fn with_pictures(messages: &[Message]) -> usize {
     messages.iter().map(|m| pictures::count(&m.content)).sum()
@@ -1314,10 +1377,12 @@ async fn a_model_that_cannot_see_gets_no_pictures() {
     add_picture(&f, "p.png");
     let sees = |sees| *f.script.sees.lock().unwrap() = Some(sees);
     let mut client = f.start();
-    let image = pony_tools::load_image(&f.root.join("p.png")).unwrap();
+    let mut attached = pony_tools::Attached::default();
+    attached.add(&f.root.join("p.png")).unwrap();
     let show = |text: &str| Command::SendMessage {
         text: text.into(),
-        images: vec![image.clone()],
+        images: attached.images.clone(),
+        files: vec![],
     };
     sees(true);
     client.say("look at p.png");

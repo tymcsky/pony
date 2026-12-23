@@ -4,6 +4,7 @@ mod aside;
 mod asker;
 mod auto;
 mod bring;
+mod context;
 mod hub;
 mod pictures;
 mod steer;
@@ -16,8 +17,9 @@ use std::{
 };
 
 use pony_protocol::{
-    AgentInfo, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode,
-    NoticeLevel, TurnStatus, Usage,
+    AgentInfo, Approval, Command, Decision, Effort, Event, EventEnvelope, FileData, ImageData,
+    Mode, NoticeLevel, TurnStatus, Usage,
+    daemon::ContextUse,
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
@@ -149,6 +151,7 @@ impl Totals {
 struct Input {
     text: String,
     images: Vec<ImageData>,
+    files: Vec<FileData>,
 }
 
 /// Something to do between turns.
@@ -433,8 +436,16 @@ impl Thread {
     pub fn send(&self, command: Command) {
         let shared = &self.shared;
         match command {
-            Command::SendMessage { text, images } => {
-                let input = Input { text, images };
+            Command::SendMessage {
+                text,
+                images,
+                files,
+            } => {
+                let input = Input {
+                    text,
+                    images,
+                    files,
+                };
                 shared.inputs.lock().unwrap().push_back(input);
                 if let Some(agents) = &self.agents {
                     agents.user_waits(true);
@@ -582,6 +593,13 @@ impl Thread {
     /// How many tokens the model can take. `None` until that is known.
     pub fn context_limit(&self) -> Option<u64> {
         *self.shared.limit.lock().unwrap()
+    }
+
+    /// What fills the context, if the last request and its reply had `used` tokens.
+    pub fn context_use(&self, used: u64) -> ContextUse {
+        let messages = self.shared.seen.lock().unwrap().clone();
+        let (system, tools) = self.aside.fixed();
+        context::measure(system, tools, &messages, used, self.context_limit())
     }
 
     /// The commands that run in the background.

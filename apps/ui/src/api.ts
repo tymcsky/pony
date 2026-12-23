@@ -2,6 +2,8 @@
 // process. The app itself answers the ones about a project's files and terminals.
 import type {
   AgentFiles,
+  CommandOutput,
+  ContextUse,
   Command,
   Effort,
   EventEnvelope,
@@ -104,6 +106,8 @@ export interface Methods {
   "sessions/subscribe": [{ session_id: string; after: number }, Missed];
   "sessions/unsubscribe": [{ session_id: string }, unknown];
   "sessions/send": [{ session_id: string; command: Command }, unknown];
+  "sessions/output": [{ session_id: string; id: number; seen?: number | null }, CommandOutput];
+  "sessions/context": [{ session_id: string }, ContextUse];
   "sessions/branch": [{ session_id: string; name?: string }, SessionInfo];
   "sessions/archive": [{ session_id: string; archived: boolean }, unknown];
   "project/info": [{ cwd: string }, ProjectInfo];

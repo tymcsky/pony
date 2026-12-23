@@ -17,6 +17,7 @@ grep-regex.workspace = true
 grep-searcher.workspace = true
 htmd.workspace = true
 ignore.workspace = true
+pdf-extract.workspace = true
 pony-apps.workspace = true
 pony-protocol.workspace = true
 pony-sandbox.workspace = true

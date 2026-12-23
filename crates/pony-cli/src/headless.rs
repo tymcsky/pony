@@ -8,7 +8,8 @@ use std::{
 use anyhow::bail;
 use clap::ValueEnum;
 use pony_engine::Approvals;
-use pony_protocol::{Command, Event, EventEnvelope, ImageData, ItemKind, NoticeLevel, TurnStatus};
+use pony_protocol::{Command, Event, EventEnvelope, ItemKind, NoticeLevel, TurnStatus};
+use pony_tools::Attached;
 use serde_json::json;
 
 use crate::{setup::Session, text};
@@ -41,7 +42,7 @@ pub fn read_prompt(prompt: &str) -> anyhow::Result<String> {
 pub async fn run(
     session: Session,
     prompt: String,
-    images: Vec<ImageData>,
+    attached: Attached,
     output: OutputFormat,
 ) -> anyhow::Result<ExitCode> {
     let thread = session.start(Approvals::Decline)?;
@@ -54,7 +55,8 @@ pub async fn run(
     missed.drain(..missed.iter().rposition(start).unwrap_or(0));
     thread.send(Command::SendMessage {
         text: prompt,
-        images,
+        images: attached.images,
+        files: attached.files,
     });
 
     let mut missed = missed.into_iter();

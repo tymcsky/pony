@@ -16,7 +16,8 @@ android {
         targetSdk = 36
         // Grows by itself, so that each build is an update of the ones before.
         versionCode = (System.currentTimeMillis() / 60_000 - 29_000_000).toInt()
-        versionName = "0.1.0"
+        // The number of commits, from build.mjs.
+        versionName = System.getenv("PONY_VERSION") ?: "0.1.0"
     }
     signingConfigs {
         if (keystore != null) {

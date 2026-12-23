@@ -37,10 +37,10 @@ use tokio_util::sync::CancellationToken;
 
 use app::Apps;
 pub use app::NAMES as APP_TOOLS;
-pub use background::{Background, JobSummary};
+pub use background::{Background, JobOutput, JobSummary};
 pub use pony_apps::find_browser;
 pub use pony_sandbox::{Sandbox, check_host};
-pub use read::load_image;
+pub use read::Attached;
 pub use script::{Finished, run_script};
 pub use shell::{RunCommand, Shell, ShellKind};
 pub use web_search::{SearchService, WebSearch};

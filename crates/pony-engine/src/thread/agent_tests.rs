@@ -522,6 +522,7 @@ async fn the_user_can_open_the_conversation_of_an_agent() {
     let message = |text: &str| Command::SendMessage {
         text: text.into(),
         images: vec![],
+        files: vec![],
     };
     let (missed, mut later) = client.thread.subscribe_agent(&id, 0).unwrap();
     assert!(said(&missed, "first"));

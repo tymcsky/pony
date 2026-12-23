@@ -158,6 +158,21 @@ impl fmt::Debug for ImageData {
     }
 }
 
+/// A file of any kind that the user attached.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileData {
+    /// Without a folder.
+    pub name: String,
+    /// Base64, without line breaks.
+    pub data: String,
+}
+
+impl fmt::Debug for FileData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileData({}, {} bytes)", self.name, self.data.len())
+    }
+}
+
 /// A tool as it is described to the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {

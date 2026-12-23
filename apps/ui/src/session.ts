@@ -14,7 +14,7 @@ import type {
 } from "./api";
 
 export type Entry = { id: string } & (
-  | { kind: "user"; text: string; images: number }
+  | { kind: "user"; text: string; images: number; files: string[] }
   | { kind: "text"; text: string; streaming: boolean }
   | { kind: "reasoning"; text: string; streaming: boolean }
   | {
@@ -198,7 +198,7 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       let entry: Entry;
       switch (item.kind) {
         case "user_message": {
-          entry = { id: item.id, kind: "user", text: withoutNote(item.text), images: item.images };
+          entry = { id: item.id, kind: "user", text: withoutNote(item.text), images: item.images, files: item.files ?? [] };
           const queued = view.queued.indexOf(item.text);
           if (done && queued >= 0) view.queued = view.queued.filter((_, index) => index !== queued);
           break;

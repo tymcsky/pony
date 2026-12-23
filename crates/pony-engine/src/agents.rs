@@ -547,10 +547,14 @@ impl Agents {
             return Ok(false);
         };
         match command {
-            Command::SendMessage { text, images } if images.is_empty() => {
+            Command::SendMessage {
+                text,
+                images,
+                files,
+            } if images.is_empty() && files.is_empty() => {
                 self.tell(&agent, &text, true)?;
             }
-            Command::SendMessage { .. } => return Err("Agents cannot get images.".into()),
+            Command::SendMessage { .. } => return Err("Agents cannot get attachments.".into()),
             Command::Interrupt => agent.stop_for_person(),
             _ => return Err("That is only possible in the main conversation.".into()),
         }
@@ -602,6 +606,7 @@ impl Agents {
             thread.send(Command::SendMessage {
                 text,
                 images: Vec::new(),
+                files: Vec::new(),
             });
         }
     }
@@ -762,6 +767,7 @@ impl Agents {
             thread.send(Command::SendMessage {
                 text,
                 images: Vec::new(),
+                files: Vec::new(),
             });
             events
         };
@@ -803,6 +809,7 @@ impl Agents {
                             thread.send(Command::SendMessage {
                                 text: conflicts,
                                 images: Vec::new(),
+                                files: Vec::new(),
                             });
                         }
                         continue;

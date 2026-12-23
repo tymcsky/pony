@@ -10,7 +10,7 @@ use std::{
 
 use futures_util::future::join_all;
 use pony_protocol::{
-    Approval, Checkpoint, Decision, Event, Item, ItemKind, Mode, NoticeLevel, ToolStatus,
+    Approval, Checkpoint, Decision, Event, FileData, Item, ItemKind, Mode, NoticeLevel, ToolStatus,
     TurnStatus,
     model::{Block, Message, Role, ToolSpec},
     new_id,
@@ -32,6 +32,7 @@ use super::{
 };
 use crate::{
     agents::TOOL_NAMES,
+    attachments::{self, Attachment},
     checkpoints::Restored,
     hooks::{HookEvent, Outcome},
     instructions,
@@ -900,6 +901,7 @@ impl Worker {
                     kind: ItemKind::UserMessage {
                         text: input.text.clone(),
                         images: input.images.len(),
+                        files: input.files.iter().map(|file| file.name.clone()).collect(),
                     },
                 },
             });
@@ -919,16 +921,39 @@ impl Worker {
         (kept, held_back)
     }
 
+    /// Puts what the user attached into the project, and says so if that fails.
+    fn save_attachments(&mut self, files: &[FileData]) -> Vec<Attachment> {
+        let mut saved = Vec::new();
+        for file in files {
+            let context = &self.config.context;
+            match attachments::save(&context.root, file, context.result_limit(usize::MAX)) {
+                Ok(attachment) => saved.push(attachment),
+                Err(why) => {
+                    let message = format!("{} could not be attached: {why}.", file.name);
+                    self.notes.push(message.clone());
+                    self.shared.hub.notice(NoticeLevel::Error, message);
+                }
+            }
+        }
+        saved
+    }
+
     /// Sends tool results together with everything the user wrote meanwhile.
     fn add_user_message(
         &mut self,
         mut blocks: Vec<Block>,
         inputs: Vec<Input>,
     ) -> Result<(), String> {
-        if let Some(input) = inputs.last() {
-            self.last_input.clone_from(&input.text);
+        let mut attached = Vec::new();
+        for input in &inputs {
+            attached.push(self.save_attachments(&input.files));
+        }
+        if let (Some(input), Some(files)) = (inputs.last(), attached.last()) {
+            // A summary keeps this, so the model still finds the files afterwards.
+            let asked = attachments::mention(&input.text, files);
+            self.steer.asked(&asked);
+            self.last_input = asked;
             self.checked.lock().unwrap().clear();
-            self.steer.asked(&input.text);
         }
         if !blocks.is_empty() || !inputs.is_empty() {
             blocks.extend(self.take_notes());
@@ -937,10 +962,13 @@ impl Worker {
             let message = "This model cannot see pictures, so it only hears that there was one.";
             self.shared.hub.notice(NoticeLevel::Warning, message);
         }
-        for input in inputs {
+        for (input, files) in inputs.into_iter().zip(attached) {
             if let Some(text) = self.opening.take() {
                 blocks.push(Block::Text { text });
             }
+            blocks.extend(files.iter().map(|file| Block::Text {
+                text: file.for_model(),
+            }));
             let images = input.images.into_iter();
             blocks.extend(images.map(|image| Block::Image { image }));
             if !input.text.is_empty() {

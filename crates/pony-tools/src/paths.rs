@@ -6,6 +6,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Longer ones do not work everywhere.
+const MAX_NAME_BYTES: usize = 120;
+
 /// Like [`std::fs::canonicalize`], but without the `\\?\` prefix that Windows adds.
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = std::fs::canonicalize(path)?;
@@ -75,6 +78,27 @@ fn is_device_path(path: &Path) -> bool {
         || path
             .components()
             .any(|part| matches!(part, Component::Normal(name) if special(&name.to_string_lossy())))
+}
+
+/// A name for a new file that is like `name`, but works on every system and has no folder in it.
+pub fn plain_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let special = |c: char| c.is_control() || "<>:\"|?*".contains(c);
+    let name: String = name
+        .chars()
+        .map(|c| if special(c) { '_' } else { c })
+        .collect();
+    // Windows leaves these out at the end, and a dot at the start hides a file.
+    let name = name.trim().trim_matches('.').trim_end();
+    let mut start = name.len().saturating_sub(MAX_NAME_BYTES);
+    while !name.is_char_boundary(start) {
+        start += 1;
+    }
+    match &name[start..] {
+        "" => "file".into(),
+        name if is_device_path(Path::new(name)) => format!("_{name}"),
+        name => name.into(),
+    }
 }
 
 /// The path as the user would write it: relative to the project if it is inside.
@@ -158,6 +182,24 @@ mod tests {
         for path in ["a/b.txt", "console.log", "com.rs", "compat"] {
             assert!(!is_device_path(Path::new(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn names_of_new_files_are_harmless() {
+        for (name, plain) in [
+            ("Notes (1).txt", "Notes (1).txt"),
+            ("../../etc/passwd", "passwd"),
+            (r"C:\Users\sam\log.txt", "log.txt"),
+            ("a:b?.txt", "a_b_.txt"),
+            (".env", "env"),
+            ("..", "file"),
+            ("con.txt", "_con.txt"),
+            ("größe.md. ", "größe.md"),
+        ] {
+            assert_eq!(plain_name(name), plain, "{name}");
+        }
+        let long = plain_name(&format!("{}.pdf", "ü".repeat(200)));
+        assert!(long.len() <= MAX_NAME_BYTES && long.ends_with(".pdf"));
     }
 
     #[test]

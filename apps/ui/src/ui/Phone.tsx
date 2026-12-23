@@ -1,5 +1,6 @@
 import { MonitorSmartphone, QrCode, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { VERSION } from "../platform";
 import { attempt, call, closeSettings, type Detail, type Theme, toast, useStore } from "../store";
 import { IconButton } from "./parts";
 import { Confirm, Row, Section, Select, Toggle } from "./settings/fields";
@@ -128,6 +129,7 @@ export function PhoneSettings() {
               />
             )}
           </Row>
+          <Row label="Version">{(id) => <output id={id}>{VERSION}</output>}</Row>
         </Section>
       </div>
     </div>

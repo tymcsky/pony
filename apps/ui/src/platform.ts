@@ -12,3 +12,7 @@ export const phoneChannel = (globalThis as { ponyPhone?: PhoneChannel }).ponyPho
  */
 export const isPhone =
   !!phoneChannel || (typeof location !== "undefined" && new URLSearchParams(location.hash.slice(1)).has("phone"));
+
+declare const __VERSION__: string;
+/** Differs for each commit that the app is built from. */
+export const VERSION = __VERSION__;
