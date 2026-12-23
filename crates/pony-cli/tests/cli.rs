@@ -242,7 +242,8 @@ fn a_session_in_a_copy_leaves_the_project_alone() {
     assert_eq!(stdout(&output), "Written.\n");
     assert!(!project.path("new.txt").exists());
     let told = String::from_utf8_lossy(&output.stderr).into_owned();
-    let folder = told.strip_prefix("The changes are in ").unwrap();
+    // Other notes can come before it, such as one about a missing sandbox.
+    let (_, folder) = told.split_once("The changes are in ").expect(&told);
     let folder = Path::new(folder.split(". To bring").next().unwrap());
     assert!(folder.join("new.txt").exists() && folder.join("bug.txt").exists());
     // The first copy is gone, and the sessions belong to the project.
@@ -473,6 +474,25 @@ fn mistakes_are_explained() {
     assert!(run(&["-p", "x", "--allow", "nonsense"]).contains("invalid rule"));
     assert!(run(&["-p", "x", "--resume", "missing"]).contains("missing"));
     assert!(run(&[]).contains("needs a terminal"));
+}
+
+#[test]
+fn a_model_that_does_not_run_can_be_started() {
+    let server = Server::start(vec![]);
+    let project = Project::new();
+    // Nothing listens there once the listener is gone.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", free.local_addr().unwrap());
+    drop(free);
+    for name in ["swift", "steady"] {
+        let command = ["models", "add", name, "--", "llama-server", "-m", "a.gguf"];
+        stdout(&project.pony(&server, &command, ""));
+        let key = format!("models.{name}.base_url");
+        stdout(&project.pony(&server, &["config", "set", &key, &url], ""));
+    }
+    let output = project.pony(&server, &["-p", "x", "--model", "swift"], "");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("`pony models start swift`"), "{error}");
 }
 
 /// Waits until a notification has what `find` looks for.
