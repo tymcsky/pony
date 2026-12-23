@@ -2,6 +2,7 @@ import { ArrowUp, ChevronDown, Copy, FileText, Folder, FolderKanban, Paperclip, 
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Effort, Mode } from "../api";
 import { isPhone } from "../platform";
+import { Lookup } from "../lookup";
 import { latestProjects, matching } from "../projects";
 import type { SessionView } from "../session";
 import { openProjects } from "../projectStore";
@@ -69,6 +70,12 @@ export function Composer({ view }: { view?: SessionView }) {
   const picker = useRef<HTMLInputElement>(null);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [chosen, setChosen] = useState(0);
+  const [lookup] = useState(() => new Lookup());
+  /** Also keeps a list away that is still on its way. Enter would take something from it. */
+  const closeSuggestions = () => {
+    setSuggestions([]);
+    return lookup.stop();
+  };
   const [sending, setSending] = useState(false);
   const { text, images, files } = draft;
   const attached = images.length + files.length;
@@ -105,6 +112,7 @@ export function Composer({ view }: { view?: SessionView }) {
   const update = async (value: string, cursor: number) => {
     setDraft(key, { text: value });
     const before = value.slice(0, cursor);
+    lookup.stop();
     const slash = /^\/([\w-]*)$/.exec(before);
     if (slash) {
       const found = slashCommands(active, project).filter(({ name }) => name.startsWith(slash[1]!));
@@ -129,9 +137,9 @@ export function Composer({ view }: { view?: SessionView }) {
     const mention = /(^|\s)@([^\s@]*)$/.exec(before);
     if (!mention || !folder) return setSuggestions([]);
     const query = mention[2]!;
-    const paths = await call("workspace/find", { cwd: folder, query }).catch(() => []);
+    const paths = await lookup.ask(() => call("workspace/find", { cwd: folder, query }).catch(() => []));
     // The user may have gone on typing.
-    if (field.current?.value !== value) return;
+    if (!paths || field.current?.value !== value) return;
     const put = (name: string) => () => {
       const start = before.slice(0, before.length - query.length - 1);
       setDraft(key, { text: `${start}${name} ${value.slice(cursor)}` });
@@ -150,7 +158,7 @@ export function Composer({ view }: { view?: SessionView }) {
   const submit = async () => {
     const message = text.trim();
     if ((!message && attached === 0) || sending || !connected) return;
-    setSuggestions([]);
+    closeSuggestions();
     const command = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(message);
     if (command) {
       const known = slashCommands(active, project).find(({ name }) => name === command[1]);
@@ -274,7 +282,7 @@ export function Composer({ view }: { view?: SessionView }) {
           }
           value={text}
           onChange={({ target }) => void update(target.value, target.selectionStart)}
-          onBlur={() => setSuggestions([])}
+          onBlur={closeSuggestions}
           onPaste={paste}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
@@ -290,12 +298,8 @@ export function Composer({ view }: { view?: SessionView }) {
                 suggestions[chosen]?.pick();
                 return;
               }
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                setSuggestions([]);
-                return;
-              }
             }
+            if (event.key === "Escape" && (closeSuggestions() || suggestions.length > 0)) return event.stopPropagation();
             const by = { ArrowUp: 1, ArrowDown: -1 }[event.key];
             const { selectionStart, selectionEnd, value } = event.currentTarget;
             // The arrows still move in a text of several lines.
