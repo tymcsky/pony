@@ -47,6 +47,13 @@ test("any model can get a file for pictures", () => {
   expect(modelTable(modelForm("a", online), online)).toEqual(online);
 });
 
+test("a model can work without sub-agents", () => {
+  const off = modelTable({ ...modelForm("glimmer", GLIMMER), subAgents: false }, GLIMMER);
+  expect(off).toEqual({ ...GLIMMER, sub_agents: false });
+  expect(modelTable(modelForm("glimmer", off), off)).toEqual(off);
+  expect(modelTable({ ...modelForm("glimmer", off), subAgents: true }, off)).toEqual(GLIMMER);
+});
+
 test("mistakes in a model are explained", () => {
   const form = modelForm("x", {});
   const numbers = { ...form.numbers, top_k: "1.5" };

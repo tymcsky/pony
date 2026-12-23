@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use pony_protocol::{
     Aside, AsideState, Event, NoticeLevel,
-    model::{Block, Message, Role, ToolSpec},
+    model::{Block, Message, Role},
     new_id,
 };
 use pony_providers::StreamPart;
@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Shared,
     asker::{Asker, Question},
+    offer::{Offer, Offers},
 };
 use crate::prompt;
 
@@ -23,8 +24,7 @@ pub struct SideChat {
     asker: Arc<Asker>,
     session_id: String,
     /// The same as in the conversation, so that the server need not read it again.
-    system: String,
-    tools: Vec<ToolSpec>,
+    offers: Arc<Offers>,
     state: Mutex<State>,
 }
 
@@ -37,24 +37,18 @@ struct State {
 }
 
 impl SideChat {
-    pub fn new(
-        asker: Arc<Asker>,
-        session_id: String,
-        system: String,
-        tools: Vec<ToolSpec>,
-    ) -> Self {
+    pub fn new(asker: Arc<Asker>, session_id: String, offers: Arc<Offers>) -> Self {
         SideChat {
             asker,
             session_id,
-            system,
-            tools,
+            offers,
             state: Mutex::default(),
         }
     }
 
     /// What each request starts with.
-    pub fn fixed(&self) -> (&str, &[ToolSpec]) {
-        (&self.system, &self.tools)
+    pub fn offer(&self) -> Arc<Offer> {
+        self.offers.now()
     }
 
     /// Answers a question. Only one at a time.
@@ -125,12 +119,13 @@ impl SideChat {
         let known = shared.seen.lock().unwrap().clone();
         let messages = messages(&known, rounds, &aside.question);
         let (model, effort) = shared.model();
+        let offer = self.offers.now();
         let question = Question {
             name: &format!("{}-aside", self.session_id),
             model: &model,
             effort,
-            system: &self.system,
-            tools: &self.tools,
+            system: &offer.system,
+            tools: &offer.tools,
             messages: &messages,
             max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_ASIDE,

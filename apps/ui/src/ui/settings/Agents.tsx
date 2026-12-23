@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 import type { AgentFile, LocalStatus, ServerInfo } from "../../api";
 import { modelForm, type Table } from "../../settings";
 import { loadAgents, useLocal, useSettings, useValues } from "../../settingsStore";
+import { worksAlone } from "../../subagents";
 import { attempt, call, markSettingsChanged, openSettings, useFolder } from "../../store";
 import { IconButton } from "../parts";
+import { WorksAlone } from "./WorksAlone";
 import { Confirm, type Found, ModelSelect, NumberSetting, Result, Row, Section, Select, SwitchSetting } from "./fields";
 
 export function AgentsPage() {
@@ -30,11 +32,12 @@ export function AgentsPage() {
           </>
         }
       >
-        <SwitchSetting path={["agents", "enabled"]} normal label="Let Pony start sub-agents" />
+        <SwitchSetting path={["agents", "enabled"]} normal label="Let Pony start sub-agents" hint="For all models. A single one can work without them, with the switch in its own settings." />
         {enabled && (
           <>
             <NumberSetting path={["agents", "max_running"]} whole label="How many work at the same time" hint="Pony can start more, and the others wait for their turn." placeholder="4" />
-            <Slots name={values.agents?.model || values.model || ""} values={values} local={local} />
+            <WorksAlone values={values} local={local} />
+            {!worksAlone(values, local?.models) && <Slots name={values.agents?.model || values.model || ""} values={values} local={local} />}
             <SwitchSetting path={["agents", "copies"]} normal label="Work in copies of the project" hint="Several can then change files at once, and Pony merges the changes. Otherwise they take turns." />
           </>
         )}

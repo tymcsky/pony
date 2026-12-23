@@ -4,6 +4,7 @@
 //! which only gets the final answer. It follows the parent's permission mode, asks the same user,
 //! and what it uses counts towards the parent's limits. It cannot start agents itself.
 
+mod allowed;
 mod changes;
 mod tools;
 
@@ -767,6 +768,11 @@ impl Agents {
             () = stop.cancelled() => return stopped(),
             places = places => places,
         };
+        // One that has begun keeps its model.
+        let is_new = !*agent.opened.borrow();
+        if is_new && let Some(why) = self.refusal(agent.role.as_ref()).await {
+            return Report::failed(&why);
+        }
         let text = match copy {
             Some(copy) => match copy.update().await {
                 Ok(()) => copy.task(&self.base().root, &text),

@@ -70,6 +70,12 @@ impl ServerProgram {
         self.args.get(at + 1).map(String::as_str)
     }
 
+    /// Whether it loads the model in this file. Only the names are compared, because a server can see
+    /// the file in another folder, such as one in a container.
+    pub fn has(&self, file: &str) -> bool {
+        self.model_file().map(file_name) == Some(file_name(file))
+    }
+
     fn program(&self) -> &str {
         self.program.as_deref().unwrap_or(DEFAULT_PROGRAM)
     }

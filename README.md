@@ -178,6 +178,23 @@ max_running = 4          # how many work at the same time, if the server takes t
 copies = true            # false lets those that change files take turns in the project itself
 ```
 
+Some models should have their server to themselves, for example a local one with a single
+conversation and all of the context. Turn sub-agents off for such a model, with "Work with sub-agents"
+in its settings in the app, or here:
+
+```toml
+[models.big]
+sub_agents = false
+```
+
+- Pony then starts no agents with that model, and none next to it on the same server.
+- If `[agents]` names a model on another server, that one still works for it.
+- Other models keep their agents. If you change the model in the middle of a session, the new one counts
+  from then on. Agents that already work finish first.
+- A name without a table, such as `local`, stands for the model that the main server has loaded.
+  `llama-server` says which one that is.
+- `enabled = false` in `[agents]` turns agents off for all models, whatever their own setting says.
+
 You can describe agents of your own in `.pony/agents/<name>.md`, in the project or in your user
 folder. Files in `.claude/agents` work too. The model then finds them as further kinds of agents:
 

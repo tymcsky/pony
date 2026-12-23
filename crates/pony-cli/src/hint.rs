@@ -87,6 +87,10 @@ impl Provider for Hinting {
         self.inner.sees_images(model).await
     }
 
+    async fn model_file(&self) -> Option<String> {
+        self.inner.model_file().await
+    }
+
     async fn parallel_requests(&self) -> Option<usize> {
         self.inner.parallel_requests().await
     }

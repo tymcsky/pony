@@ -110,6 +110,9 @@ pub struct ModelSettings {
     pub api_key_env: Option<String>,
     /// How many requests its server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
+    /// Whether agents can work with it, and next to it on its server. `None` for yes. The switch in
+    /// [`AgentSettings`] turns them off for all models.
+    pub sub_agents: Option<bool>,
     /// Dollars per million tokens, for the cost limits.
     pub input_price: Option<f64>,
     pub output_price: Option<f64>,

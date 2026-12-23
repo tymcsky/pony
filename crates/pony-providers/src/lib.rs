@@ -221,6 +221,11 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// The file of the model that the server has loaded, if it says so.
+    async fn model_file(&self) -> Option<String> {
+        None
+    }
+
     /// How many requests the server works on at the same time. `None` if there is no limit that
     /// matters here.
     async fn parallel_requests(&self) -> Option<usize> {
@@ -242,6 +247,11 @@ fn server_context(props: &Value) -> Option<u64> {
     props["default_generation_settings"]["n_ctx"]
         .as_u64()
         .filter(|size| *size > 0)
+}
+
+/// The file of the model that llama-server has loaded.
+fn server_file(props: &Value) -> Option<String> {
+    props["model_path"].as_str().map(Into::into)
 }
 
 /// How many requests a server at `url` takes at once. llama-server says it in `props`. Any other
@@ -267,6 +277,9 @@ mod tests {
         let props = json!({ "total_slots": 4 });
         let local = "http://127.0.0.1:8080";
         assert_eq!(server_slots(local, Some(&props)), Some(4));
+        assert_eq!(server_file(&props), None);
+        let props = json!({ "model_path": "/models/a.gguf" });
+        assert_eq!(server_file(&props).as_deref(), Some("/models/a.gguf"));
         assert_eq!(server_slots(local, None), Some(1));
         assert_eq!(server_slots("http://localhost:1234/v1", None), Some(1));
         assert_eq!(server_slots("https://openrouter.ai/api/v1", None), None);

@@ -11,7 +11,7 @@ use futures_util::future::join_all;
 use pony_protocol::{
     Approval, Checkpoint, Decision, Event, FileData, Item, ItemKind, Mode, NoticeLevel, ToolStatus,
     TurnStatus,
-    model::{Block, Message, Role, ToolSpec},
+    model::{Block, Message, Role},
     new_id,
 };
 use pony_providers::{
@@ -28,6 +28,7 @@ use super::{
     asker::Asker,
     auto::Checked,
     finish::{Finish, Looks},
+    offer::Offers,
     own_turns::OwnTurns,
     pictures,
     repeats::Repeats,
@@ -82,8 +83,7 @@ pub struct Worker {
     pub config: ThreadConfig,
     pub shared: Arc<Shared>,
     pub tools: HashMap<String, Arc<dyn Tool>>,
-    pub specs: Vec<ToolSpec>,
-    pub system: String,
+    pub offers: Arc<Offers>,
     pub messages: Vec<Message>,
     /// Goes in front of the first message.
     pub opening: Option<String>,
@@ -319,6 +319,7 @@ impl Worker {
         let limit = own.or(known).or(self.config.context_tokens);
         *self.shared.limit.lock().unwrap() = limit;
         self.sized_for = model;
+        self.check_agents().await;
     }
 
     /// How many tokens the next request could have, with these new results.
@@ -453,7 +454,7 @@ impl Worker {
         let context = &self.config.context;
         let instructions = instructions::load(&self.config.home, &context.root);
         let mut opening = self.config.opening(&instructions);
-        if let Some(agents) = &self.config.agents {
+        if let Some(agents) = self.agents() {
             opening.push_str(&prompt::at_once(agents.at_once().await));
         }
         let mut text = format!(
@@ -597,7 +598,7 @@ impl Worker {
         let mut rescued = false;
         let mut hook_rounds = 0;
         let mut results = Vec::new();
-        self.steer.start_turn(self.config.agents.is_some());
+        self.steer.start_turn(self.agents().is_some());
         self.steer.can_report = self.tools.contains_key(REPORT);
         self.steer.can_list =
             self.tools.contains_key("update_tasks") && self.config.parent.is_none();
@@ -635,9 +636,8 @@ impl Worker {
             if held_back && inputs.is_empty() && results.is_empty() {
                 return Ok(TurnStatus::Completed);
             }
-            if let Some(opening) = &mut self.opening
-                && let Some(agents) = &self.config.agents
-            {
+            let agents = self.agents().cloned();
+            if let (Some(opening), Some(agents)) = (&mut self.opening, agents) {
                 opening.push_str(&prompt::at_once(agents.at_once().await));
             }
             self.add_user_message(std::mem::take(&mut results), inputs)?;
@@ -1009,8 +1009,7 @@ impl Worker {
             let asked = attachments::mention(&input.text, files);
             if self.steer.asked(&asked) {
                 self.looks = Looks::starting_at(self.messages.len());
-                let agents = self.config.agents.as_ref();
-                if agents.is_some_and(|agents| agents.all_done()) {
+                if self.agents().is_some_and(|agents| agents.all_done()) {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());
                 }
             }
@@ -1071,9 +1070,10 @@ impl Worker {
         }
         let messages = &*seen;
         // Without the conversation, tools would only mislead the model.
+        let offer = self.offers.now();
         let (system, tools) = match purpose {
             Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
-            _ => (self.system.as_str(), &self.specs[..]),
+            _ => (offer.system.as_str(), &offer.tools[..]),
         };
         let mut retries = 0;
         loop {

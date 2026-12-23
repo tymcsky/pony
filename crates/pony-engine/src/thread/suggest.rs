@@ -75,8 +75,7 @@ impl Worker {
 
         let cancel = closing.child_token();
         let (shared, asker) = (self.shared.clone(), self.asker.clone());
-        let (name, system) = (self.session_id.clone(), self.system.clone());
-        let tools = self.specs.clone();
+        let (name, offer) = (self.session_id.clone(), self.offers.now());
         let stop = cancel.clone();
         let task = tokio::spawn(async move {
             let known = known(&shared);
@@ -88,8 +87,8 @@ impl Worker {
                     name: &name,
                     model: &model,
                     effort,
-                    system: &system,
-                    tools: &tools,
+                    system: &offer.system,
+                    tools: &offer.tools,
                     messages: &messages,
                     max_thinking: MAX_THINKING,
                     last_thought: prompt::WRITE_SUGGESTIONS,
