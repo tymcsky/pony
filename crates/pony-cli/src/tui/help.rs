@@ -31,7 +31,8 @@ pub const ALL: &str = "\
                  the files and the chat. /rewind <number> files or chat takes only one of both
 /redo            bring back the files that the last undo changed
 /merge           bring the changes into the project, if you started with pony --copy
-/follow-up       other work that Pony suggested. /follow-up <number> starts it in a new session
+/follow-up       other work that Pony suggested. /follow-up <number> does it here, and
+                 /follow-up <number> new in a new session
 /compact         replace the conversation with a summary, to make room
 /tasks           what goes on: the steps, the agents that work and the commands in the
                  background. /tasks <number> shows what a command printed, and
