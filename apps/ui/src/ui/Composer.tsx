@@ -4,6 +4,7 @@ import type { Effort, Mode } from "../api";
 import { isPhone } from "../platform";
 import { matching } from "../projects";
 import type { SessionView } from "../session";
+import { openProjects } from "../projectStore";
 import {
   call,
   chooseFolder,
@@ -13,7 +14,6 @@ import {
   mentionFile,
   NEW,
   newDefaults,
-  openProjects,
   openSettings,
   pickFolder,
   trust,

@@ -19,7 +19,6 @@ import type {
   Notification,
   Project,
   ProjectInfo,
-  ProjectText,
   Scope,
   SessionInfo,
   TerminalInfo,
@@ -27,7 +26,8 @@ import type {
 import { type Comment, commentsMessage } from "./diff";
 import { chosenEditor } from "./editors";
 import { isPhone } from "./platform";
-import { projectOf, textOf } from "./projects";
+import { projectOf } from "./projects";
+import { closeProjects, loadProjects, openProjects } from "./projectStore";
 import { type Finding, fixMessage, isOpen, keyOf, placeText } from "./review";
 import { applyEvents, emptyView, firstMessage, latestReview, localAddresses, type SessionView, type Turn } from "./session";
 
@@ -291,19 +291,6 @@ async function refresh() {
   wanted = null;
 }
 
-/** Also after each change, because the terminal and the agent change them too. */
-export async function loadProjects() {
-  // A computer with an older Pony does not know them.
-  const projects = await call("projects/list", {}).catch((): Project[] => []);
-  const projectList = Object.fromEntries(projects.map((project) => [project.id, project]));
-  const { project, projectPage } = get();
-  set({
-    projectList,
-    project: project && projectList[project] ? project : null,
-    projectPage: projectPage && !["all", "new"].includes(projectPage) && !projectList[projectPage] ? "all" : projectPage,
-  });
-}
-
 /**
  * Lets the background process start with the computer if phones or scheduled tasks need it. Only
  * after a change by the user does it also stop that.
@@ -484,19 +471,6 @@ export function followPull(id: string, change: { fix?: boolean; merge?: boolean 
 
 export function openSettings(settingsPage: SettingsPage = "general") {
   set({ projectPage: null, settingsPage, drawer: false });
-}
-
-/** Shows all projects, the form for a new one, or one of them, with one of its files. */
-export function openProjects(projectPage = "all", projectFile: string | null = null, newProjectFolder: string | null = null) {
-  closeSettings();
-  set({ projectPage, projectFile, newProjectFolder, drawer: false });
-  // The user may have put files into its folder.
-  void loadProjects();
-}
-
-export function closeProjects() {
-  // On a phone, they were opened from the list.
-  set({ projectPage: null, projectFile: null, drawer: isPhone });
 }
 
 export function closeSettings() {
@@ -757,74 +731,13 @@ export function useOwnProject(): Project | undefined {
   return useStore(({ active, sessions, project, projectList }) => (active ? projectOf(sessions[active], projectList) : project ? projectList[project] : undefined));
 }
 
-/** Changes a project. Returns whether it worked. */
-export async function changeProject(id: string, change: Partial<ProjectText>): Promise<boolean> {
-  const project = get().projectList[id];
-  if (!project) return false;
-  const saved = await attempt(() => call("projects/save", { id, project: { ...textOf(project), ...change } }));
-  if (saved) showProject(saved);
-  // Its folder can be another one now.
-  if (saved && get().project === id) chooseProject(id);
-  return !!saved;
-}
-
-export async function makeProject(project: ProjectText, sessions: string[]): Promise<boolean> {
-  const made = await attempt(() => call("projects/save", { project }));
-  if (!made) return false;
-  showProject(made);
-  if (sessions.length > 0) await moveSessions(sessions, made.id);
-  chooseProject(made.id);
-  openProjects(made.id);
-  return true;
-}
-
-function showProject(project: Project) {
-  set(({ projectList }) => ({ projectList: { ...projectList, [project.id]: project } }));
-}
-
-/** Puts sessions into a project, or takes them out of theirs. */
-export async function moveSessions(ids: string[], project: string | null) {
-  // Those that could be moved are in the list of sessions that follows.
-  await attempt(() => call("sessions/move", { session_ids: ids, project }));
-  const sessions = await attempt(() => call("sessions/list", {}));
-  if (sessions) set({ sessions: Object.fromEntries(sessions.map((session) => [session.session_id, session])) });
-  renewAll(ids);
-}
-
 /** Open sessions hear of their new project. */
-function renewAll(ids: string[]) {
+export function renewAll(ids: string[]) {
   for (const id of ids) {
     if (!get().views[id]) continue;
     outdated.add(id);
     void renew(id);
   }
-}
-
-/** Deletes a project with its files. Its sessions stay, in the archive if the user wants that. */
-export async function deleteProject(id: string, archiveSessions: boolean) {
-  const own = Object.values(get().sessions).filter((session) => session.project === id);
-  const done = await attempt(async () => {
-    await call("projects/delete", { id });
-    return true;
-  });
-  await loadProjects();
-  if (!done) return;
-  if (archiveSessions) for (const session of own) if (!session.archived) await archive(session.session_id, true);
-  // Archiving the open session would show the page for a new one.
-  if (get().projectPage === null) openProjects();
-  renewAll(own.filter((session) => !archiveSessions || session.archived).map((session) => session.session_id));
-}
-
-export async function addProjectFiles(id: string, files: FileData[]) {
-  for (const file of files) {
-    const project = await attempt(() => call("projects/add_file", { id, file }));
-    if (project) showProject(project);
-  }
-}
-
-export async function deleteProjectFile(id: string, path: string) {
-  const project = await attempt(() => call("projects/delete_file", { id, path }));
-  if (project) showProject(project);
 }
 
 /** Starts a message that names a file of a project. */

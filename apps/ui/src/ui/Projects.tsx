@@ -4,21 +4,14 @@ import type { Effort, FileContent, FileData, Mode, Project, ProjectFile, Session
 import { isPhone } from "../platform";
 import { canOpen, fileSize, isMarkdown, looseSessions } from "../projects";
 import { loadSettings } from "../settingsStore";
+import { addProjectFiles, changeProject, closeProjects, deleteProject, deleteProjectFile, makeProject, moveSessions, openProjects } from "../projectStore";
 import {
-  addProjectFiles,
   attempt,
   call,
-  changeProject,
   chooseProject,
-  closeProjects,
-  deleteProject,
-  deleteProjectFile,
   describeError,
-  makeProject,
   mentionFile,
-  moveSessions,
   NEW,
-  openProjects,
   openSession,
   sessionTitle,
   toast,

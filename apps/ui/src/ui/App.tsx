@@ -19,10 +19,10 @@ import {
 import { useEffect, useRef } from "react";
 import { isPhone } from "../platform";
 import { emptyView, latestReview, running } from "../session";
+import { closeProjects, openProjects } from "../projectStore";
 import {
   attempt,
   call,
-  closeProjects,
   closeSettings,
   type Detail,
   dismissToast,
@@ -30,7 +30,6 @@ import {
   lookAtPull,
   openAgent,
   openLatestReview,
-  openProjects,
   openSession,
   openSettings,
   type Pane,

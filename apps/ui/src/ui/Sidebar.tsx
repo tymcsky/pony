@@ -25,6 +25,7 @@ import type { Project, SessionInfo } from "../api";
 import { isPhone } from "../platform";
 import { groupByProject, projectOf } from "../projects";
 import { isActive } from "../session";
+import { openProjects } from "../projectStore";
 import {
   archive,
   placeOf,
@@ -35,7 +36,6 @@ import {
   chooseProject,
   closeSettings,
   openAgent,
-  openProjects,
   openSession,
   openSettings,
   sessionTitle,
