@@ -16,6 +16,11 @@
 //! only read the project and the places where development tools are installed. These grant that to
 //! a second identity, which all projects share.
 //!
+//! The temporary folder has a third identity, because all copies of a project share it. Next to it
+//! is a folder that commands get as `APPDATA` and `LOCALAPPDATA`, since many programs do not even
+//! start if they cannot save their settings there. The tools that are installed in the real folders
+//! are linked in it.
+//!
 //! Such a token has to be made in the process that starts the command, so Pony starts itself with
 //! [`HELPER`] first.
 
@@ -85,7 +90,7 @@ use windows_sys::{
     core::PWSTR,
 };
 
-use crate::{HELPER, Options, proxy::Proxy};
+use crate::{HELPER, Options, paths, proxy::Proxy};
 
 #[path = "windows/account.rs"]
 mod account;
@@ -132,6 +137,10 @@ const TOOLS: [&str; 16] = [
 ];
 /// Files in these places that hold keys.
 const KEYS: [&str; 2] = [".cargo/credentials.toml", ".cargo/credentials"];
+/// Tells the helper where the folders are that commands have for themselves.
+const OWN: &str = "PONY_SANDBOX_OWN";
+/// The folders in `AppData` that programs use, and the variables that name them.
+const DATA: [(&str, &str); 2] = [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")];
 /// Marks the group that stands for the logon session.
 const LOGON_ID: u32 = 0xC000_0000;
 
@@ -149,7 +158,7 @@ pub struct System {
 }
 
 impl System {
-    pub fn new(options: &Options, _: &Path) -> Result<Self, String> {
+    pub fn new(options: &Options, temp: &Path) -> Result<Self, String> {
         let profile = env::var_os("USERPROFILE").map(PathBuf::from);
         let profile = profile.and_then(|path| plain(&path));
         let program = env::current_exe().map_err(|error| error.to_string())?;
@@ -165,13 +174,73 @@ impl System {
             }
             false => None,
         };
-        Ok(System {
+        let system = System {
             program,
             identity,
             profile,
             account,
             proxy,
-        })
+        };
+        let opened = system.open_own(own(temp));
+        opened.map_err(|error| format!("cannot open the temporary folder: {error}"))?;
+        Ok(system)
+    }
+
+    /// Lets commands use the folders of the session, and gets the one for the data of programs
+    /// ready. This happens only while the folders are empty. Later, a command could have put links
+    /// to other places there, which would then be opened as well.
+    fn open_own(&self, own: &Path) -> io::Result<()> {
+        let sid = Sid::parse(&identity(own))?;
+        let user = self.user()?;
+        let sids: Vec<_> = [&sid].into_iter().chain(&user).collect();
+        let data = own.join("data");
+        if data.exists() {
+            return match has_entries(own, &sids)? {
+                true => Ok(()),
+                false => Err(io::Error::other(
+                    "the setup of the sandbox has changed. Start Pony again",
+                )),
+            };
+        }
+        change(own, &entries(&sids, PROJECT_ACCESS, true))?;
+        for (_, name) in DATA {
+            fs::create_dir_all(data.join(name))?;
+        }
+        let Some(profile) = &self.profile else {
+            return Ok(());
+        };
+        // A folder comes before the ones in it.
+        let mut tools = self.tools();
+        tools.sort();
+        for tool in tools.iter().filter(|tool| tool.is_dir()) {
+            for (_, name) in DATA {
+                let Ok(rest) = tool.strip_prefix(profile.join("AppData").join(name)) else {
+                    continue;
+                };
+                let link = data.join(name).join(rest);
+                if let Some(folder) = link.parent().filter(|_| !link.exists()) {
+                    // Without the link, only this tool is missing.
+                    let _ = fs::create_dir_all(folder);
+                    let _ = junction::create(tool, &link);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The identity of the user that commands run as, if it is not the person.
+    fn user(&self) -> io::Result<Option<Sid>> {
+        let account = self.account.as_ref().ok();
+        account.map(|account| Sid::parse(&account.sid)).transpose()
+    }
+
+    pub fn closed_path(&self, options: &Options, temp: &Path, text: &str) -> Option<String> {
+        let mut open = self.tools();
+        open.extend([options.root.clone(), own(temp).to_owned()]);
+        open.extend(options.write.iter().chain(&options.read).cloned());
+        let open = open.iter().map(|path| path.to_string_lossy().into_owned());
+        let profile = self.profile.as_ref()?.to_str()?;
+        paths::closed(text, profile, &open.collect::<Vec<_>>())
     }
 
     pub fn network(&self) -> Result<(), &str> {
@@ -182,10 +251,7 @@ impl System {
         let sid = Sid::parse(&self.identity)?;
         let reader = Sid::parse(&reader())?;
         // Windows asks twice: once for the user, and once for the identities that restrict it.
-        let user = match &self.account {
-            Ok(account) => Some(Sid::parse(&account.sid)?),
-            Err(_) => None,
-        };
+        let user = self.user()?;
         let project: Vec<_> = [&sid].into_iter().chain(&user).collect();
         let readers: Vec<_> = [&reader].into_iter().chain(&user).collect();
         for path in options.write.iter().chain([&options.root]) {
@@ -213,7 +279,7 @@ impl System {
                 .iter()
                 .chain([&options.root])
                 .map(PathBuf::as_path)
-                .chain([temp])
+                .chain([own(temp)])
             {
                 let above = path.ancestors().skip(1);
                 for folder in above.take_while(|folder| folder.starts_with(profile)) {
@@ -222,9 +288,6 @@ impl System {
                     }
                 }
             }
-        }
-        if !has_entries(temp, &project)? {
-            change(temp, &entries(&project, PROJECT_ACCESS, true))?;
         }
         for path in protected {
             if !has_entry(path, &sid, true)? {
@@ -265,8 +328,10 @@ impl System {
         paths
     }
 
-    pub fn command(&self, _: &Options, _: &Path, _: &[PathBuf]) -> Command {
+    pub fn command(&self, _: &Options, temp: &Path, _: &[PathBuf]) -> Command {
         let mut command = Command::new(&self.program);
+        // The helper itself still needs the real folders, for the password of the sandbox user.
+        command.env(OWN, own(temp));
         command.arg(HELPER);
         if self.account.is_ok() {
             command.arg("--as-user");
@@ -362,8 +427,9 @@ pub fn close_folders(home: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn temp_inside(temp: &Path) -> &Path {
-    temp
+/// The folder of the session, which holds the temporary one.
+fn own(temp: &Path) -> &Path {
+    temp.parent().unwrap_or(temp)
 }
 
 /// Resolves links, without the prefix that Windows adds.
@@ -621,8 +687,18 @@ fn run_restricted(identity: &str, args: impl Iterator<Item = OsString>) -> io::R
         return Err(missing());
     }
     line.push(0);
+    let own = env::var_os(OWN).map(PathBuf::from);
+    if let Some(own) = &own {
+        // SAFETY: this process has no other threads.
+        unsafe {
+            env::remove_var(OWN);
+            for (variable, name) in DATA {
+                env::set_var(variable, own.join("data").join(name));
+            }
+        }
+    }
 
-    let token = token(identity)?;
+    let token = token(identity, own.as_deref())?;
     let desktop = Desktop::new(&token.descriptor)?;
     let job = job()?;
     let handles = standard_handles()?;
@@ -706,7 +782,7 @@ struct Token {
     descriptor: Local,
 }
 
-fn token(identity: &str) -> io::Result<Token> {
+fn token(project: &str, session: Option<&Path>) -> io::Result<Token> {
     let mut own = null_mut();
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     // SAFETY: `own` receives a handle that `Handle` closes.
@@ -715,7 +791,7 @@ fn token(identity: &str) -> io::Result<Token> {
 
     let groups = information(&own, TokenGroups)?;
     let user = information(&own, TokenUser)?;
-    let mut allowed = vec![identity.to_owned()];
+    let mut allowed = vec![project.to_owned()];
     // SAFETY: Windows filled the memory with these structures, which it aligned for them.
     let user = unsafe {
         let groups = groups.as_ptr().cast::<TOKEN_GROUPS>();
@@ -734,6 +810,7 @@ fn token(identity: &str) -> io::Result<Token> {
     }
     allowed.extend(COMMON.map(String::from));
     allowed.push(reader());
+    allowed.extend(session.map(identity));
     let mut descriptor = null_mut();
     // SAFETY: the text ends with a zero, and `Local` frees the result.
     check(unsafe {

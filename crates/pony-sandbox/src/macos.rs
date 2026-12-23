@@ -82,6 +82,10 @@ impl System {
         Ok(())
     }
 
+    pub fn closed_path(&self, _: &Options, _: &Path, _: &str) -> Option<String> {
+        None
+    }
+
     pub fn command(&self, options: &Options, temp: &Path, protected: &[PathBuf]) -> Command {
         let mut profile = String::from(BASE);
         let mut names = Vec::new();
@@ -131,10 +135,6 @@ impl System {
         command.arg("-p").arg(profile);
         command
     }
-}
-
-pub fn temp_inside(temp: &Path) -> &Path {
-    temp
 }
 
 pub fn run_helper(_: impl Iterator<Item = OsString>) -> io::Result<i32> {

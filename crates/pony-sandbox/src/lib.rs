@@ -1,8 +1,12 @@
 //! Limits what a command can touch, with what the operating system offers for it.
 //!
-//! A command in the sandbox can write only to the project and to a temporary folder of its own. It
-//! can read what the user can read, except on Windows, where most of the user's own folder is closed. Inside the project, the files that could make Git or Pony
-//! run something later stay read-only. On Linux and macOS the network is off too.
+//! A command in the sandbox can write only to the project and to a temporary folder of the session.
+//! It can read what the user can read, except on Windows, where most of the user's own folder is
+//! closed. Inside the project, the files that could make Git or Pony run something later stay
+//! read-only. On Linux and macOS the network is off too.
+//!
+//! Commands that the person lets out of the sandbox get the same temporary folder, see
+//! [`Sandbox::share_temp`], so that what they download can be used inside.
 //!
 //! | System | Method | Network |
 //! |---|---|---|
@@ -26,6 +30,8 @@ mod system;
 #[cfg(not(windows))]
 mod no_setup;
 #[cfg(any(windows, test))]
+mod paths;
+#[cfg(any(windows, test))]
 mod proxy;
 
 use std::{
@@ -33,6 +39,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use tempfile::TempDir;
@@ -56,33 +63,79 @@ pub struct Options {
     pub hosts: Vec<String>,
 }
 
+/// The variables that name the temporary folder.
+const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
+
 #[derive(Debug)]
 pub struct Sandbox {
     options: Options,
-    temp: TempDir,
+    own: Arc<Own>,
     system: system::System,
+}
+
+/// What belongs to the session, and goes away with it. All copies of the project share it.
+#[derive(Debug)]
+struct Own {
+    /// Holds `temp`. The system may keep more folders for commands next to it.
+    _folder: TempDir,
+    temp: PathBuf,
+}
+
+impl Own {
+    fn new() -> io::Result<Self> {
+        let folder = tempfile::Builder::new().prefix("pony-").tempdir()?;
+        // The paths of the project have no links either.
+        let path = fs::canonicalize(folder.path())?;
+        let temp = match path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+            Some(path) if !path.starts_with("UNC") => Path::new(path).join("temp"),
+            _ => path.join("temp"),
+        };
+        fs::create_dir(&temp)?;
+        Ok(Own {
+            _folder: folder,
+            temp,
+        })
+    }
 }
 
 impl Sandbox {
     /// Checks that the sandbox works here. The error says why it does not.
     pub fn new(options: Options) -> Result<Self, String> {
-        let temp = tempfile::Builder::new().prefix("pony-").tempdir();
-        let temp = temp.map_err(|error| format!("cannot create a temporary folder: {error}"))?;
-        let system = system::System::new(&options, temp.path())?;
+        let own = Own::new();
+        let own = own.map_err(|error| format!("cannot create a temporary folder: {error}"))?;
+        Self::with(options, Arc::new(own))
+    }
+
+    fn with(options: Options, own: Arc<Own>) -> Result<Self, String> {
+        let system = system::System::new(&options, &own.temp)?;
         Ok(Sandbox {
             options,
-            temp,
+            own,
             system,
         })
     }
 
     /// The same limits for a copy of the project in another folder. Commands there can also read the
-    /// project.
+    /// project. The temporary folder is the same one.
     pub fn for_copy(&self, root: PathBuf, project: PathBuf) -> Result<Self, String> {
         let mut options = self.options.clone();
         options.read.push(project);
         options.root = root;
-        Self::new(options)
+        Self::with(options, self.own.clone())
+    }
+
+    /// Gives a command that runs outside the sandbox the temporary folder of the ones inside.
+    /// Otherwise they could not find what it downloads there.
+    pub fn share_temp(&self, command: &mut Command) {
+        for name in TEMP {
+            command.env(name, &self.own.temp);
+        }
+    }
+
+    /// A path in `text`, close to words about a failure, that commands cannot use because it is in a
+    /// closed part of the user's own folder. Only Windows closes it.
+    pub fn closed_path(&self, text: &str) -> Option<String> {
+        self.system.closed_path(&self.options, &self.own.temp, text)
     }
 
     /// Whether commands are kept from the network.
@@ -129,7 +182,7 @@ impl Sandbox {
             fs::create_dir_all(git.join("hooks"))?;
         }
         self.system
-            .prepare(&self.options, self.temp.path(), &self.protected())?;
+            .prepare(&self.options, &self.own.temp, &self.protected())?;
         Ok(Guard::new(&git))
     }
 
@@ -137,13 +190,10 @@ impl Sandbox {
     pub fn command(&self, program: &Path, args: &[OsString]) -> Command {
         let mut command = self
             .system
-            .command(&self.options, self.temp.path(), &self.protected());
+            .command(&self.options, &self.own.temp, &self.protected());
         command.arg(program).args(args);
         command.current_dir(&self.options.root);
-        let temp = system::temp_inside(self.temp.path());
-        for name in ["TMPDIR", "TMP", "TEMP"] {
-            command.env(name, temp);
-        }
+        self.share_temp(&mut command);
         command
     }
 

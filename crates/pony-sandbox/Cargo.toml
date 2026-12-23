@@ -15,4 +15,5 @@ getrandom.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+junction.workspace = true
 windows-sys.workspace = true

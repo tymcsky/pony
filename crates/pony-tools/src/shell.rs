@@ -22,9 +22,6 @@ const MAX_OUTPUT_BYTES: usize = 30_000;
 /// Output beyond this is not even kept in memory.
 const MAX_KEPT_BYTES: usize = 8 * 1024 * 1024;
 
-const SANDBOX_HINT: &str = "\n[The sandbox may have caused this. If the command needs more than the \
-                            sandbox allows, run it again with outside_sandbox.]";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellKind {
     Posix,
@@ -243,8 +240,32 @@ fn and_then(script: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// Whether the output looks as if the sandbox was in the way.
-pub(crate) fn looks_blocked(output: &str) -> bool {
+/// What to tell the model if the output of a command looks as if the sandbox was in the way.
+pub(crate) fn sandbox_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
+    let sandbox = context.sandbox.as_ref().filter(|_| !outside)?;
+    let temp = temp_variable(context.shell.kind);
+    match sandbox.closed_path(output) {
+        Some(path) => Some(format!(
+            "[The sandbox probably caused this: commands in it cannot use {path}, even if it \
+             exists. Put what they need in the project or in {temp}, which is the same folder \
+             inside and outside the sandbox. Or run the command again with outside_sandbox.]"
+        )),
+        None => looks_blocked(output).then(|| {
+            "[The sandbox may have caused this. If the command needs more than the sandbox \
+             allows, run it again with outside_sandbox.]"
+                .into()
+        }),
+    }
+}
+
+fn temp_variable(kind: ShellKind) -> &'static str {
+    match kind {
+        ShellKind::Posix => "$TMPDIR",
+        ShellKind::PowerShell => "$env:TEMP",
+    }
+}
+
+fn looks_blocked(output: &str) -> bool {
     let output = output.to_lowercase();
     [
         "permission denied",
@@ -326,10 +347,13 @@ impl RunCommand {
                 }
                 false => "",
             };
+            let temp = temp_variable(shell.kind);
             format!(
                 " It runs in a sandbox: it can write only to the project folder and the temporary \
-                 folder.{network}{reading} If a command needs more, such as installing packages, \
-                 set outside_sandbox, and the person is asked."
+                 folder {temp}.{network}{reading} If a command needs more, such as installing \
+                 packages, set outside_sandbox, and the person is asked. {temp} is the same folder \
+                 there, so download tools to it to use them in the sandbox afterwards. It is \
+                 deleted when the session is closed."
             )
         });
         RunCommand {
@@ -456,6 +480,9 @@ pub(crate) async fn command(
     };
     let shell = &context.shell;
     let mut command = shell.command_with_notes(script, &context.root, sandbox.as_deref());
+    if let Some(sandbox) = context.sandbox.as_ref().filter(|_| outside) {
+        sandbox.share_temp(command.as_std_mut());
+    }
     for name in &context.hidden_env {
         command.env_remove(name);
     }
@@ -470,7 +497,6 @@ pub(crate) async fn command(
 #[async_trait]
 impl Action for Run {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
-        let sandboxed = context.sandbox.is_some() && !self.outside;
         let ready = command(context, &self.command, self.outside).await;
         let (command, guard) = match ready {
             Ok(ready) => ready,
@@ -513,17 +539,21 @@ impl Action for Run {
             text.push_str(&format!("\n[{dropped} more bytes were dropped]"));
         }
         let changes = context.report_changes(&known).unwrap_or_default();
+        let hint = |text: &str| {
+            let hint = sandbox_hint(context, self.outside, text);
+            hint.map_or(String::new(), |hint| format!("\n{hint}"))
+        };
         let note = match end {
             End::Exited(status) => {
                 let shell = context.shell.kind;
                 let outcome = outcome::describe(&self.command, shell, status, &text);
                 // PowerShell was told to ignore an error, but it may be why there is no result.
-                let hides_block = outcome::only_ignored_errors(&text) && looks_blocked(&text);
-                if !outcome.is_error && !(sandboxed && hides_block) {
-                    return ToolOutput::ok(outcome.text + &changes);
-                }
                 if !outcome.is_error {
-                    return ToolOutput::ok(outcome.text + SANDBOX_HINT + &changes);
+                    let hint = match outcome::only_ignored_errors(&text) {
+                        true => hint(&text),
+                        false => String::new(),
+                    };
+                    return ToolOutput::ok(outcome.text + &hint + &changes);
                 }
                 text = outcome.text;
                 String::new()
@@ -537,11 +567,8 @@ impl Action for Run {
         if !note.is_empty() && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        let hint = match sandboxed && looks_blocked(&text) {
-            true => SANDBOX_HINT,
-            false => "",
-        };
-        ToolOutput::error(text + &note + hint + &changes)
+        let hint = hint(&text);
+        ToolOutput::error(text + &note + &hint + &changes)
     }
 }
 

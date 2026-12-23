@@ -15,6 +15,7 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+junction = "2.1"
 pony-protocol = { path = "crates/pony-protocol" }
 pony-store = { path = "crates/pony-store" }
 pony-providers = { path = "crates/pony-providers" }
