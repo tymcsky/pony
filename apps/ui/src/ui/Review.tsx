@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionInfo } from "../api";
 import { currentLine, type Finding, isOpen, keyOf, nextOpen, placeText } from "../review";
 import { latestReview, type ReviewEntry } from "../session";
-import { askAbout, call, findPath, fixFindings, markFinding, openFile, openReview, placeOf, useStore } from "../store";
+import { askAbout, call, findFile, fixFindings, markFinding, openFile, openReview, placeOf, useStore } from "../store";
 import { highlightLines, languageOf } from "./highlight";
 import { Markdown } from "./Markdown";
 import { Empty, PaneHeader } from "./parts";
@@ -195,7 +195,7 @@ function Code({ cwd, finding }: { cwd: string; finding: Finding }) {
   useEffect(() => {
     let current = true;
     void (async () => {
-      const path = await findPath(cwd, named);
+      const path = await findFile(cwd, named);
       const text = await call("workspace/read", { cwd, path }).then((content) => content.text, () => null);
       if (current) setFile(text == null ? null : { path, text: text.replace(/\r\n/g, "\n") });
     })();
@@ -209,7 +209,7 @@ function Code({ cwd, finding }: { cwd: string; finding: Finding }) {
   const from = Math.max(0, (line ?? 0) - 1 - AROUND);
   return (
     <figure className="finding-code">
-      <button type="button" className="link" data-file={file?.path ?? named} title="Open the file" onClick={() => void openFile(named, line ?? finding.line)}>
+      <button type="button" className="link" data-file={file?.path ?? named} data-line={line ?? finding.line} title="Open the file" onClick={() => void openFile(named, line ?? finding.line)}>
         {named}
         {line ? `:${line}` : ""}
       </button>

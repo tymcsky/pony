@@ -27,8 +27,11 @@ export const Diff = memo(function Diff({ patch, path, cwd, comments = NONE }: Pr
         return new Map(lines.map((line, index) => [line, html[index] ?? ""]));
       };
       const [before, after] = [color("added"), color("removed")];
+      // A removed line is not in the file any more, so the one above it counts.
+      let now = 1;
       const lines = hunk.lines.map((line) => ({
         ...line,
+        now: (now = line.new ?? now),
         html: (line.kind === "removed" ? before : after).get(line) ?? "",
       }));
       return { ...hunk, lines };
@@ -59,7 +62,7 @@ export const Diff = memo(function Diff({ patch, path, cwd, comments = NONE }: Pr
                 const own = comments.filter((c) => c.line === number && c.removed === removed);
                 return (
                   <Fragment key={at}>
-                    <tr className={line.kind}>
+                    <tr className={line.kind} data-file={path} data-line={line.now}>
                       <td className="number">{line.old}</td>
                       <td className="number">
                         {line.new}

@@ -10,6 +10,7 @@ import type {
   Command,
   Connection,
   Decision,
+  Editor,
   Effort,
   FileData,
   ImageData,
@@ -21,6 +22,7 @@ import type {
   TerminalInfo,
 } from "./api";
 import { type Comment, commentsMessage } from "./diff";
+import { chosenEditor } from "./editors";
 import { isPhone } from "./platform";
 import { type Finding, fixMessage, isOpen, keyOf, placeText } from "./review";
 import { applyEvents, emptyView, firstMessage, latestReview, localAddresses, type SessionView, type Turn } from "./session";
@@ -58,6 +60,8 @@ interface Preferences {
   rail: boolean;
   panelWidth: number;
   notify: boolean;
+  /** The `id` of the editor for files, or the path of a program. `null` as long as none was chosen. */
+  editor: string | null;
   /** The project of the last new session, and how it was started. */
   folder: string | null;
   mode: Mode;
@@ -106,6 +110,8 @@ interface State extends Preferences {
   openFinding: string | null;
   browserUrl: Record<string, string>;
   foundUrls: Record<string, string[]>;
+  /** The editors on this computer. */
+  editors: Editor[];
   terminals: Terminal[];
   terminal: Record<string, string>;
   /** Sessions that finished while the user looked at something else. */
@@ -127,6 +133,7 @@ const defaults: Preferences = {
   rail: true,
   panelWidth: 560,
   notify: true,
+  editor: null,
   folder: null,
   mode: "ask",
   ownCopy: false,
@@ -170,6 +177,7 @@ export const useStore = create<State>(() => ({
   openFinding: null,
   browserUrl: {},
   foundUrls: {},
+  editors: [],
   terminals: [],
   terminal: {},
   unread: {},
@@ -242,7 +250,10 @@ async function refresh() {
     return;
   }
   // The terminal can have added some, and cannot make Pony start with the computer.
-  if (!isPhone) void startWithComputer(false);
+  if (!isPhone) {
+    void startWithComputer(false);
+    void loadEditors();
+  }
   // Only what happened since the connection was lost.
   for (const id of Object.keys(get().views)) await attempt(() => subscribe(id));
   if (wanted) openSession(wanted);
@@ -690,8 +701,8 @@ export function togglePane(pane: Pane) {
   set((state) => ({ pane: state.pane === pane ? null : pane }));
 }
 
-/** The path of a file that a text names. The name can leave out the folders above it. */
-export async function findPath(cwd: string, name: string): Promise<string> {
+/** The path in the project of a file that a text names. The name can leave out the folders above it. */
+export async function findFile(cwd: string, name: string): Promise<string> {
   let path = name.replace(/\\/g, "/");
   const root = `${cwd.replace(/\\/g, "/").replace(/\/$/, "")}/`;
   if (path.toLowerCase().startsWith(root.toLowerCase())) path = path.slice(root.length);
@@ -702,12 +713,34 @@ export async function findPath(cwd: string, name: string): Promise<string> {
   return path;
 }
 
-/** Opens a file that a text names. */
 export async function openFile(name: string, line?: number) {
   const cwd = shownFolder(get());
   if (!cwd) return;
-  const path = await findPath(cwd, name);
+  const path = await findFile(cwd, name);
   set({ pane: "files", openFile: path, openLine: line ?? null });
+}
+
+export async function loadEditors() {
+  // Without the desktop app, there is nothing that could open them.
+  set({ editors: await call("editor/list", {}).catch(() => []) });
+}
+
+/** Opens a file in the editor of the user, or in the one that is given. */
+export async function openInEditor(name: string, line?: number, editor = chosenEditor(get())?.id): Promise<void> {
+  const cwd = shownFolder(get());
+  if (!cwd) return;
+  if (!editor) return pickEditor((picked) => openInEditor(name, line, picked));
+  await attempt(async () => call("editor/open", { cwd, path: await findFile(cwd, name), line, editor }));
+}
+
+/** Lets the user choose any program as the editor. */
+export async function pickEditor(then?: (editor: string) => unknown) {
+  // Elsewhere, programs have no ending.
+  const extensions = navigator.userAgent.includes("Windows") ? ["exe"] : ["*"];
+  const editor = await attempt(() => call("app/pick_file", { title: "Choose your editor", kind: "Programs", extensions }));
+  if (!editor) return;
+  set({ editor });
+  await then?.(editor);
 }
 
 /** Returns whether it worked. */
