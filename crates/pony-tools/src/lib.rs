@@ -8,6 +8,7 @@ mod app;
 mod ask;
 mod background;
 mod edit;
+mod outcome;
 pub mod paths;
 mod plan;
 mod process;
