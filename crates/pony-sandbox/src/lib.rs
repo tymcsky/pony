@@ -132,6 +132,11 @@ impl Sandbox {
         }
     }
 
+    /// The temporary folder of the commands.
+    pub fn temp(&self) -> &Path {
+        &self.own.temp
+    }
+
     /// A path in `text`, close to words about a failure, that commands cannot use because it is in a
     /// closed part of the user's own folder. Only Windows closes it.
     pub fn closed_path(&self, text: &str) -> Option<String> {

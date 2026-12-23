@@ -4,11 +4,13 @@ use std::{sync::LazyLock, time::Duration};
 
 use async_trait::async_trait;
 use pony_protocol::model::ToolSpec;
-use reqwest::{Client, Response, Url, header, redirect};
+use reqwest::{Client, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse};
+use crate::{
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, github::Link, parse,
+};
 
 const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 20_000;
@@ -44,7 +46,8 @@ impl Tool for WebFetch {
             name: "web_fetch".into(),
             description:
                 "Loads a web page or a text file from the web and returns it as Markdown. \
-                          Use it for documentation and for links from the person. It cannot sign \
+                          Use it for documentation and for links from the person. For a \
+                          release on GitHub, it also lists the files to download. It cannot sign \
                           in or run scripts. A long page comes in parts: use offset for the rest."
                     .into(),
             input_schema: json!({
@@ -88,7 +91,7 @@ impl Action for Fetch {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
         let result = tokio::select! {
             () = running.cancel.cancelled() => Err("The user stopped this.".into()),
-            result = tokio::time::timeout(TIME_LIMIT, load(self.url)) => {
+            result = tokio::time::timeout(TIME_LIMIT, load_with_files(self.url)) => {
                 result.unwrap_or_else(|_| Err("The site took too long to answer.".into()))
             }
         };
@@ -111,7 +114,34 @@ static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .map_err(|error| error.to_string())
 });
 
-async fn load(mut url: Url) -> Result<String, String> {
+/// Loads a page. For releases on GitHub, their files come first, because the page does not have them.
+async fn load_with_files(url: Url) -> Result<String, String> {
+    let link = Link::of(&url);
+    let page = load(url).await;
+    let Some(link) = link else {
+        return page;
+    };
+    let files = link.look_up().await;
+    let files = files.map_or(String::new(), |files| format!("{files}\n\n"));
+    match page {
+        Ok(page) => Ok(files + &page),
+        Err(error) => Err(files + &error),
+    }
+}
+
+async fn load(url: Url) -> Result<String, String> {
+    let (status, text) = get(url).await?;
+    match status.is_success() {
+        true => Ok(text),
+        false => Err(format!(
+            "The site answered {status}.\n{}",
+            part(&text, 0, MAX_PAGE_BYTES)
+        )),
+    }
+}
+
+/// What the site answers, as Markdown if it is a page.
+pub(crate) async fn get(mut url: Url) -> Result<(StatusCode, String), String> {
     let client = CLIENT.as_ref().map_err(Clone::clone)?;
     let allowed = site(&url);
     for _ in 0..=MAX_REDIRECTS {
@@ -120,14 +150,7 @@ async fn load(mut url: Url) -> Result<String, String> {
         let response = request.send().await.map_err(|error| explain(&error))?;
         let status = response.status();
         if !status.is_redirection() {
-            let text = read(response).await?;
-            return match status.is_success() {
-                true => Ok(text),
-                false => Err(format!(
-                    "The site answered {status}.\n{}",
-                    part(&text, 0, MAX_PAGE_BYTES)
-                )),
-            };
+            return Ok((status, read(response).await?));
         }
         let target = response.headers().get(header::LOCATION);
         let target = target.and_then(|target| target.to_str().ok());

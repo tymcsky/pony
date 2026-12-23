@@ -13,6 +13,7 @@ use tokio::process::Command;
 
 use crate::{
     Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip_and_keep,
+    downloads::Downloads,
     foreground::{self, Waited},
     outcome, parse,
     process::End,
@@ -500,7 +501,7 @@ pub(crate) async fn command(
 }
 
 /// Ends the last line, so that something else can follow.
-fn end_line(text: &mut String) {
+pub(crate) fn end_line(text: &mut String) {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -515,8 +516,12 @@ impl Action for Run {
             Err(message) => return ToolOutput::error(message),
         };
 
+        let downloads = Downloads::of(&self.command, context);
         if self.in_background {
-            return match context.background.start(command, self.title, guard) {
+            let started = context
+                .background
+                .start(command, self.title, guard, downloads);
+            return match started {
                 Ok(id) => ToolOutput::ok(format!(
                     "Started as background command {id}. {}",
                     context.background.how_to_wait()
@@ -548,7 +553,7 @@ impl Action for Run {
         let note = match waited {
             Waited::StillRuns(live) => {
                 let jobs = &context.background;
-                let moved = jobs.adopt(live, self.title, printed.kept, cancel, guard);
+                let moved = jobs.adopt(live, self.title, printed.kept, cancel, (guard, downloads));
                 let seconds = self.timeout.as_secs();
                 if let Ok(id) = moved {
                     end_line(&mut text);
@@ -564,6 +569,13 @@ impl Action for Run {
             Waited::Ended(End::Exited(status)) => {
                 let shell = context.shell.kind;
                 let outcome = outcome::describe(&self.command, shell, status, &text);
+                let outcome = match downloads {
+                    Some(downloads) => {
+                        let check = downloads.check(outcome, self.outside, context, &running);
+                        check.await
+                    }
+                    None => outcome,
+                };
                 // PowerShell was told to ignore an error, but it may be why there is no result.
                 if !outcome.is_error {
                     let hint = match outcome::only_ignored_errors(&text) {
@@ -611,6 +623,22 @@ mod tests {
         let failed = run("exit 3").await;
         assert!(failed.is_error);
         assert!(failed.text.ends_with("[exit code 3]"));
+    }
+
+    #[tokio::test]
+    async fn an_error_page_is_no_success() {
+        let save = "echo https://example.org/a.zip; 'Not Found' | Set-Content a.zip";
+        let command = match Shell::detect().kind {
+            ShellKind::Posix => save.replace("'Not Found' | Set-Content", "echo Not Found >"),
+            ShellKind::PowerShell => save.into(),
+        };
+        let output = run(&command).await;
+        assert!(output.is_error);
+        assert!(
+            output.text.contains("[But the download failed"),
+            "{}",
+            output.text
+        );
     }
 
     #[tokio::test]

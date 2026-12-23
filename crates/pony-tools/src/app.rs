@@ -435,7 +435,7 @@ impl Open {
         }
         let (command, guard) = shell::command(context, command, self.outside).await?;
         let background = context.background.clone();
-        let id = background.start(command, self.name.clone(), guard)?;
+        let id = background.start(command, self.name.clone(), guard, None)?;
         Ok(Server { id, background })
     }
 
