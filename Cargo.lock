@@ -3500,6 +3500,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "unicode-segmentation",
  "unicode-width",
  "which",

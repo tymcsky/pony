@@ -70,4 +70,5 @@ npm test --prefix apps/ui && npm run build --prefix apps/ui
 ```
 
 `apps/desktop` and `apps/android/native` are workspaces of their own, so run the Cargo commands there too if you
-change them.
+change them. They also have lock files of their own: after a change to the dependencies of a crate, run
+`cargo metadata` in both folders, and commit what it changed.
