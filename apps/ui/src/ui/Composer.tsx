@@ -464,10 +464,12 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
   ];
   const used = view?.contextUsed || session?.context_tokens || 0;
   const limit = session?.context_limit;
+  const usedText = `${shortNumber(used)}${limit ? ` of ${shortNumber(limit)}` : ""}`;
   return (
     <div className="controls">
       {active ? (
-        <span className="control still" title={session?.copy ?? folder ?? ""}>
+        // In a wide window, the title says it.
+        <span className="control still narrow-only" title={session?.copy ?? folder ?? ""}>
           {own ? <FolderKanban size={14} /> : <Folder size={14} />}
           <span className="cut">
             {own?.name ?? (folder && folderName(folder))}
@@ -544,17 +546,17 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
           ...(isPhone ? [] : ["line" as const, { label: "Set up models", icon: <Settings2 size={15} />, onPick: () => openSettings("models") }]),
         ]}
       />
-      {active && limit ? (
-        <button
-          type="button"
-          className="control"
-          aria-label={`${shortNumber(used)} of ${shortNumber(limit)} tokens of context used`}
-          title={`${shortNumber(used)} of ${shortNumber(limit)} tokens of context used`}
-          onClick={() => useStore.setState({ contextOpen: true })}
-        >
-          <Meter share={used / limit} /> {Math.round((used / limit) * 100)}%
+      {active && (used > 0 || limit) && (
+        <button type="button" className="control" aria-label={`${usedText} tokens of context used`} title={`What fills the context: ${usedText} tokens`} onClick={() => useStore.setState({ contextOpen: true })}>
+          {limit ? (
+            <>
+              <Meter share={used / limit} /> {Math.round((used / limit) * 100)}%
+            </>
+          ) : (
+            shortNumber(used)
+          )}
         </button>
-      ) : null}
+      )}
     </div>
   );
 }

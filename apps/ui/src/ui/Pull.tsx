@@ -39,7 +39,7 @@ export function Pull({ session, busy, hasChanges }: { session: SessionInfo; busy
   if (!status) return null;
   const { pull, problem, on_main: onMain } = status;
   const ended = pull?.state === "merged" || pull?.state === "closed";
-  const canOpen = !problem && (!pull || ended) && (hasChanges || (!onMain && !pull));
+  const canOpen = !busy && !problem && (!pull || ended) && (hasChanges || (!onMain && !pull));
   if (!pull && !problem && !canOpen) return null;
   return (
     <section className="pull" aria-label="Pull request">
@@ -51,7 +51,6 @@ export function Pull({ session, busy, hasChanges }: { session: SessionInfo; busy
           type="button"
           className="rail-action"
           title="Pony commits, pushes and writes the text"
-          disabled={busy}
           onClick={() => slashCommands(id).find(({ name }) => name === "pr")?.run("open")}
         >
           <GitPullRequest size={14} /> Open a pull request

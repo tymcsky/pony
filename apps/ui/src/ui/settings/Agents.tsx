@@ -2,45 +2,39 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AgentFile, LocalStatus, ServerInfo } from "../../api";
 import { modelForm, type Table } from "../../settings";
-import { loadAgents, useLocal, useSetting, useSettings, useValues } from "../../settingsStore";
+import { loadAgents, useLocal, useSettings, useValues } from "../../settingsStore";
 import { attempt, call, markSettingsChanged, openSettings, useFolder } from "../../store";
 import { IconButton } from "../parts";
-import { Confirm, effortOptions, type Found, ModelSelect, NumberSetting, Result, Row, Section, Select, SwitchSetting } from "./fields";
+import { Confirm, type Found, ModelSelect, NumberSetting, Result, Row, Section, Select, SwitchSetting } from "./fields";
 
 export function AgentsPage() {
   const values = useValues();
   const local = useLocal(10_000);
   const cwd = useFolder();
   const [open, setOpen] = useState<AgentFile | "new" | null>(null);
-  const [model, putModel] = useSetting("model");
-  const [effort, putEffort] = useSetting("effort");
-  const [agentModel, putAgentModel] = useSetting("agents", "model");
-  const [agentEffort, putAgentEffort] = useSetting("agents", "effort");
   const files = useSettings((state) => state.agents);
   useEffect(() => void loadAgents(cwd), [cwd]);
   if (open) return <AgentForm agent={open === "new" ? undefined : open} onClose={() => setOpen(null)} />;
   const enabled = values.agents?.enabled !== false;
   return (
     <>
-      <Section title="Main agent" hint="It talks to you, and hands parts of the work to sub-agents.">
-        <Row label="Model" hint="For new sessions. The menu below the prompt box changes it for one session.">
-          {(id) => <ModelSelect id={id} value={model ?? ""} normal="Default" onChange={putModel} />}
-        </Row>
-        <Row label="Effort" hint="How hard it thinks, if the model can choose.">
-          {(id) => <Select id={id} value={effort ?? ""} options={effortOptions("Default")} onChange={(next) => void putEffort(next)} />}
-        </Row>
-      </Section>
-      <Section title="Sub-agents">
+      <Section
+        title="Sub-agents"
+        hint={
+          <>
+            The main agent hands parts of the work to them. Their model is set under{" "}
+            <button type="button" className="link" onClick={() => openSettings("models")}>
+              Models
+            </button>
+            .
+          </>
+        }
+      >
         <SwitchSetting path={["agents", "enabled"]} normal label="Let Pony start sub-agents" />
         {enabled && (
           <>
-            <Row label="Model">{(id) => <ModelSelect id={id} value={agentModel ?? ""} normal="Same as the main agent" onChange={putAgentModel} />}</Row>
-            <SameAddress model={model} agentModel={agentModel} models={values.models ?? {}} />
-            <Row label="Effort">
-              {(id) => <Select id={id} value={agentEffort ?? ""} options={effortOptions("Same as the main agent")} onChange={(next) => void putAgentEffort(next)} />}
-            </Row>
             <NumberSetting path={["agents", "max_running"]} whole label="How many work at the same time" hint="Pony can start more, and the others wait for their turn." placeholder="4" />
-            <Slots name={agentModel || model || ""} values={values} local={local} />
+            <Slots name={values.agents?.model || values.model || ""} values={values} local={local} />
             <SwitchSetting path={["agents", "copies"]} normal label="Work in copies of the project" hint="Several can then change files at once, and Pony merges the changes. Otherwise they take turns." />
           </>
         )}
@@ -87,17 +81,6 @@ export function AgentsPage() {
 async function remove(file: string) {
   const agents = await attempt(() => call("settings/delete_agent", { file }));
   if (agents) useSettings.setState({ agents });
-}
-
-/** Two models that need the same address would stop each other all the time. */
-function SameAddress({ model, agentModel, models }: { model?: string; agentModel?: string; models: Record<string, Table> }) {
-  const [main, sub] = [models[model ?? ""], models[agentModel ?? ""]];
-  if (!main?.server || !sub?.server || model === agentModel || main.base_url !== sub.base_url) return null;
-  return (
-    <p className="setting-note warn">
-      {model} and {agentModel} are both set to {main.base_url}, where only one of them can run. Give one of them another port if your graphics card has room for both, or use the same model for both.
-    </p>
-  );
 }
 
 /** Says how many agents the server can really serve, because more of them only wait. */

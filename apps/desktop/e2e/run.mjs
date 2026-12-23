@@ -244,9 +244,9 @@ try {
     await page.getByLabel("Message", { exact: true }).fill("Let an agent check them");
     await page.keyboard.press("Enter");
     await page.getByText("The agent agrees.").waitFor();
-    // The list beside the chat is hidden in a narrow window, but the menu is always there.
-    await page.getByRole("button", { name: "More", exact: true }).click();
-    await page.getByRole("menuitemradio", { name: /^checker/ }).click();
+    // The list beside the chat is hidden in a narrow window, but this button is always there.
+    await page.getByRole("button", { name: "Tasks and agents" }).click();
+    await page.locator(".activity").getByRole("button", { name: /^checker/ }).click();
     await page.getByText("All sums are right.").waitFor();
     await page.getByLabel("Message to checker").fill("Are you sure?");
     await page.keyboard.press("Enter");
@@ -456,8 +456,8 @@ try {
     await shot("11-models");
     await card("steady").getByRole("button", { name: "Stop" }).click();
     await card("steady").getByText("Not running").waitFor();
-    await card("steady").getByRole("button", { name: "Use steady for" }).click();
-    await page.getByRole("menuitemradio", { name: "Sub-agents" }).click();
+    await page.getByLabel("Sub-agents", { exact: true }).selectOption("steady");
+    await card("steady").getByText("Sub-agents").waitFor();
     await saved('model = "steady"');
     await page.keyboard.press("Control+Comma");
     // The session is still there, now with the new settings.

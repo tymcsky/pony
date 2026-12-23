@@ -403,7 +403,6 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .rail dd svg { vertical-align: -2px; }
 .rail-row { width: 100%; justify-content: space-between; padding: 4px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; background: none; font-size: 13px; }
 .rail-action { margin-top: 7px; padding: 3px 9px; font-size: 13px; }
-.context-use { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .tasks li { display: flex; gap: 8px; padding: 2px 0; font-size: 13px; }
 .tasks svg { margin-top: 3px; color: var(--ink-3); }
 .tasks .done { color: var(--ink-3); }
@@ -566,6 +565,7 @@ kbd { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 5px
 .toasts .error { border-left: 4px solid var(--removed); }
 .shade { display: none; }
 
+@media (min-width: 761px) { .narrow-only { display: none !important; } }
 @media (max-width: 1080px) { .rail, button.icon.rail-button { display: none; } }
 @media (max-width: 900px) {
   .columns.with-pane main, .columns .divider, .wide-only { display: none !important; }

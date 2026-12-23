@@ -1,13 +1,14 @@
-import { ChevronDown, FileText, Pencil, Play, Plus, Square } from "lucide-react";
+import { FileText, Pencil, Play, Plus, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { KeyInfo, LocalModel, LocalStatus, ServerInfo } from "../../api";
 import { freeName, modelForm, readOption, type Table } from "../../settings";
 import { change, inTheWay, saveKey, startModel, stopModel, useLocal, useSetting, useSettings, useValues } from "../../settingsStore";
 import { call, describeError, useStore } from "../../store";
-import { gigabytes, IconButton, Menu, shortNumber } from "../parts";
+import { gigabytes, IconButton, shortNumber } from "../parts";
 import { Confirm, type Found, NumberSetting, Result, Row, Section, Select, TextField } from "./fields";
 import { AddModel } from "./AddModel";
 import { ModelEditor } from "./ModelEditor";
+import { ModelRoles } from "./ModelRoles";
 
 /** What a check found, in words. */
 export function describeServer({ models, context, slots }: ServerInfo): string {
@@ -59,7 +60,6 @@ export function ModelsPage() {
                   <Roles name={name} />
                   <p>{whereIs(models[name]!)}</p>
                 </div>
-                <UseFor name={name} />
                 <IconButton label={`Change ${name}`} onClick={() => edit(name)}>
                   <Pencil size={15} />
                 </IconButton>
@@ -68,6 +68,7 @@ export function ModelsPage() {
           )}
         </ul>
       </Section>
+      <ModelRoles />
       <details className="advanced" open={names.length === 0}>
         <summary>Default server and saved keys</summary>
         <MainServer />
@@ -91,27 +92,6 @@ function Roles({ name }: { name: string }) {
       {model === name && <span className="tag">Main agent</span>}
       {agents?.model === name && <span className="tag">Sub-agents</span>}
     </>
-  );
-}
-
-function UseFor({ name }: { name: string }) {
-  const { model, agents } = useValues();
-  return (
-    <Menu
-      end
-      label={`Use ${name} for`}
-      className="quiet use-for"
-      button={
-        <>
-          Use for <ChevronDown size={13} />
-        </>
-      }
-      items={[
-        { heading: `Use ${name} for` },
-        { label: "The main agent", checked: model === name, onPick: () => void change([{ path: ["model"], value: model === name ? null : name }]) },
-        { label: "Sub-agents", checked: agents?.model === name, onPick: () => void change([{ path: ["agents", "model"], value: agents?.model === name ? null : name }]) },
-      ]}
-    />
   );
 }
 
@@ -169,7 +149,6 @@ function LocalCard({ name, table, status, all, onEdit }: { name: string; table: 
         </div>
         {log !== null && <pre className="log">{log || "There is no log yet. A server that Pony did not start keeps its own."}</pre>}
       </div>
-      <UseFor name={name} />
       <IconButton label={`Change ${name}`} onClick={onEdit}>
         <Pencil size={15} />
       </IconButton>

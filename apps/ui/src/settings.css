@@ -25,6 +25,9 @@
 .setting p { color: var(--ink-3); font-size: 13px; }
 .setting-control { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; max-width: 60%; }
 .setting-control > :is(input, select) { width: 230px; }
+.setting-control > select + select { width: 150px; }
+.section-hint .link { padding: 0; border: 0; background: none; color: var(--ribbon); font-size: inherit; }
+.section-hint .link:hover { text-decoration: underline; }
 .setting-control > input.number { width: 130px; text-align: right; }
 .setting.wide { flex-direction: column; align-items: stretch; }
 .setting.wide .setting-control { max-width: none; }
@@ -72,7 +75,6 @@
 .advanced > summary:hover { color: var(--ink); }
 .find-model { width: 100%; margin: 8px 0; }
 .inset > strong { display: block; margin-top: 8px; }
-.use-for { gap: 3px; font-size: 13px; }
 .model-editor .back { margin: 0 0 8px -10px; }
 .local-state .dot { display: inline-block; margin-right: 4px; vertical-align: 0; }
 .dot.on { border-color: var(--added); background: var(--added); }
