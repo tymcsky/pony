@@ -499,6 +499,25 @@ url = "http://127.0.0.1:8888"  # only for a server of your own, with json among 
 key_env = "SEARCH_KEY"         # the environment variable with your key; brave needs one
 ```
 
+Pony can also start [SearXNG](https://docs.searxng.org) for you, or another server with the same API:
+
+```toml
+[search]
+url = "http://127.0.0.1:8888"
+
+[search.server]
+program = "/home/me/searxng/venv/bin/python"  # must keep running, and not go to the background
+args = ["-m", "searx.webapp"]
+env = { SEARXNG_SETTINGS_PATH = "/home/me/searxng/settings.yml" }
+```
+
+It starts without a window when the app opens, and it is then the default for searches. When the app is
+closed and no session works any more, it stops. If a server runs at that address already, Pony uses it
+and never stops it. What the server prints is in `~/.pony/search/search.log`.
+
+If your server fails, searches go to Tavily for two minutes. Pony asks before the first one, like for any
+other site.
+
 If a service refuses a search, Pony looks things up on the official site or on GitHub instead.
 
 When a download from a GitHub release is not found, Pony asks `api.github.com` for the files that the

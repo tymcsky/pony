@@ -1,6 +1,10 @@
 //! Searching the web, through a service that the user can choose.
 
-use std::{fmt::Write, time::Duration};
+use std::{
+    fmt::Write,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 use pony_protocol::model::ToolSpec;
@@ -16,6 +20,8 @@ use crate::{
 const MAX_RESULTS: usize = 6;
 const MAX_TEXT_CHARS: usize = 600;
 const TIME_LIMIT: Duration = Duration::from_secs(30);
+/// How long searches go elsewhere after the user's own server failed.
+const ELSEWHERE: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +43,16 @@ pub struct WebSearch {
     url: Url,
     key: Option<String>,
     client: Client,
+    /// For a server of the user's own, which may not run.
+    instead: Option<Instead>,
+}
+
+/// The service that takes the searches while the user's own server fails.
+#[derive(Clone)]
+struct Instead {
+    search: Box<WebSearch>,
+    /// When the server last failed. All sessions with this tool share it.
+    failed: Arc<Mutex<Option<Instant>>>,
 }
 
 impl WebSearch {
@@ -74,12 +90,46 @@ impl WebSearch {
             .timeout(TIME_LIMIT)
             .build()
             .map_err(|error| error.to_string())?;
+        let instead = match service {
+            SearchService::Searxng => {
+                Self::new(SearchService::Tavily, None, None)?.map(|search| Instead {
+                    search: Box::new(search),
+                    failed: Arc::default(),
+                })
+            }
+            _ => None,
+        };
         Ok(Some(WebSearch {
+            instead,
             service,
             url,
             key,
             client,
         }))
+    }
+
+    /// Where the next search goes. This is known before the search, because the user allows each
+    /// service on its own.
+    fn current(&self) -> &WebSearch {
+        let instead = self.instead.as_ref().filter(|instead| {
+            let failed = *instead.failed.lock().unwrap();
+            failed.is_some_and(|failed| failed.elapsed() < ELSEWHERE)
+        });
+        instead.map_or(self, |instead| &instead.search)
+    }
+
+    /// Searches, and sends the model to the other service if the user's own server fails.
+    async fn search_or_switch(&self, input: &Input) -> Result<String, String> {
+        let result = self.search(input).await;
+        let (Err(error), Some(instead)) = (&result, &self.instead) else {
+            return result;
+        };
+        *instead.failed.lock().unwrap() = Some(Instant::now());
+        Err(format!(
+            "The user's own search server failed: {error}\nSearch again now with the same words. \
+             For the next minutes, searches go to {} instead.",
+            site(&instead.search.url)
+        ))
     }
 
     fn request(&self, input: &Input) -> RequestBuilder {
@@ -149,6 +199,11 @@ impl WebSearch {
         if list.is_null() && self.service != SearchService::Brave {
             return Err("The search service sent an answer that Pony does not understand.".into());
         }
+        let engines = json["unresponsive_engines"].as_array();
+        let is_empty = list.as_array().is_some_and(Vec::is_empty);
+        if is_empty && engines.is_some_and(|engines| !engines.is_empty()) {
+            return Err("It found nothing, and search engines refused to answer it.".into());
+        }
         Ok(results(list, text))
     }
 
@@ -170,12 +225,17 @@ impl WebSearch {
             SearchService::Searxng if status == StatusCode::FORBIDDEN => {
                 "The server has to allow the format json in its settings."
             }
+            // The next search goes to the other service.
+            _ if self.instead.is_some() => return text,
             _ if status.is_server_error() => "Try again later.",
             _ => {
                 "Do not search again now. The person can set up a key or another service under \
                  [search] in Pony's settings."
             }
         };
+        if self.instead.is_some() {
+            return format!("{text}\n{hint}");
+        }
         format!("{text}\n{hint}\n{WITHOUT_SEARCH}")
     }
 }
@@ -273,8 +333,11 @@ impl Tool for WebSearch {
         if let Some(site) = &input.site {
             write!(title, " on {site}").unwrap();
         }
-        let access = Access::Fetch(site(&self.url));
-        let search = self.clone();
+        let search = self.current().clone();
+        if self.instead.is_some() && search.instead.is_none() {
+            write!(title, " with {}", site(&search.url)).unwrap();
+        }
+        let access = Access::Fetch(site(&search.url));
         Ok(Prepared::new(access, title, Search { search, input }))
     }
 }
@@ -284,7 +347,7 @@ impl Action for Search {
     async fn run(self: Box<Self>, _: &ToolContext, running: Running) -> ToolOutput {
         let result = tokio::select! {
             () = running.cancel.cancelled() => Err("The user stopped this.".into()),
-            result = self.search.search(&self.input) => result,
+            result = self.search.search_or_switch(&self.input) => result,
         };
         result.map_or_else(ToolOutput::error, ToolOutput::ok)
     }
@@ -384,10 +447,40 @@ mod tests {
         assert!(output.text.contains("web_fetch") && output.text.contains("Do not guess"));
         let (output, _) = search(SearchService::Searxng, None, "403 Forbidden", "no").await;
         assert!(output.text.contains("format json"));
+        assert!(!output.text.contains("Do not") && !output.text.contains("web_fetch"));
         let (output, _) = search(SearchService::Tavily, None, "200 OK", "hello").await;
         assert!(output.is_error);
         let (output, _) = search(SearchService::Tavily, None, "200 OK", r#"{"results": []}"#).await;
         assert!(output.text.contains("Nothing was found"));
+    }
+
+    #[tokio::test]
+    async fn another_service_helps_when_the_own_server_fails() {
+        let empty = r#"{"results": [], "unresponsive_engines": [["bing", "CAPTCHA"]]}"#;
+        for (status, body) in [("500 Internal Server Error", ""), ("200 OK", empty)] {
+            let (address, server) = serve(status, body);
+            let tool = WebSearch::new(SearchService::Searxng, Some(&address), None);
+            let tool = tool.unwrap().unwrap();
+            let project = Project::new(&[]);
+            let prepare = |tool: &WebSearch| {
+                tool.prepare(json!({"query": "x"}), &project.context)
+                    .unwrap()
+            };
+            let own = address.trim_start_matches("http://");
+            assert_eq!(prepare(&tool).access, Access::Fetch(own.into()));
+
+            let output = project.call(&tool, json!({"query": "x"})).await;
+            server.join().unwrap();
+            assert!(output.is_error && output.text.contains("Search again now"));
+            // The user is asked about the other service, and sees its name.
+            let next = prepare(&tool.clone());
+            assert_eq!(next.access, Access::Fetch("api.tavily.com".into()));
+            assert!(next.title.contains("with api.tavily.com"));
+
+            let failed = Instant::now().checked_sub(ELSEWHERE);
+            *tool.instead.as_ref().unwrap().failed.lock().unwrap() = failed;
+            assert_eq!(prepare(&tool).access, Access::Fetch(own.into()));
+        }
     }
 
     #[test]
