@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ChevronDown,
   Ellipsis,
   FileDiff,
   FolderKanban,
@@ -104,9 +105,11 @@ const PANES: [Pane, string, string, typeof Globe][] = [
   ["browser", "Browser", "Ctrl+Shift+B", Globe],
   ["files", "Files", "Ctrl+Shift+F", FolderTree],
 ];
-/** These need the computer itself, or are in the menu because there is little room. */
-const BUTTONS = isPhone ? PANES.filter(([id]) => ["tasks", "changes"].includes(id)) : PANES;
-const IN_MENU = isPhone ? PANES.filter(([id]) => ["aside", "review", "files"].includes(id)) : [];
+/** What most people look at while Pony works. The others are in a menu, and those that need the computer itself are not on a phone. */
+const isButton = ([id]: (typeof PANES)[number]) => id === "tasks" || id === "changes";
+const BUTTONS = PANES.filter(isButton);
+const IN_MENU = PANES.filter((one) => !isButton(one) && !(isPhone && ["terminal", "browser"].includes(one[0])));
+const BUTTON_NAMES: Partial<Record<Pane, string>> = { tasks: "Tasks", changes: "Changes" };
 
 /** The review also opens at its next finding. */
 const pick = (id: Pane) => (id === "review" && useStore.getState().pane !== id ? openLatestReview() : togglePane(id));
@@ -334,6 +337,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
   const atWork = now.agents.length + now.commands.length;
   const hasReview = !!active && !!latestReview(views[active]?.entries ?? []);
   const fits = ([id]: (typeof PANES)[number]) => id !== "review" || hasReview || pane === id;
+  const opened = IN_MENU.find(([id]) => id === pane);
   const setNaming = (naming: boolean) => useStore.setState({ naming });
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
@@ -382,7 +386,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
           ...(session
             ? [...sessionMenu(session), "line" as const]
             : []),
-          ...IN_MENU.filter(fits).map(([id, label, , Icon]) => ({ label, icon: <Icon size={15} />, onPick: () => pick(id) })),
+          ...(isPhone ? IN_MENU.filter(fits).map(([id, label, , Icon]) => ({ label, icon: <Icon size={15} />, onPick: () => pick(id) })) : []),
           ...(isPhone ? ["line" as const] : []),
           { heading: "Show" },
           ...(Object.keys(DETAILS) as Detail[]).map((value) => ({
@@ -395,13 +399,27 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
         ]}
       />
       <span className="space" />
-      {BUTTONS.filter(fits).map(([id, label, keys, Icon]) => (
-        <IconButton key={id} label={label} keys={keys} active={pane === id} onClick={() => pick(id)}>
+      {BUTTONS.map(([id, label, keys, Icon]) => (
+        <IconButton key={id} className="named" label={label} keys={keys} active={pane === id} onClick={() => pick(id)}>
           <Icon size={17} />
+          <span className="wide-only">{BUTTON_NAMES[id]}</span>
           {id === "tasks" && atWork > 0 && <span className="count">{atWork}</span>}
           {id === "changes" && added + removed > 0 && pane !== id && <LineCounts added={added} removed={removed} />}
         </IconButton>
       ))}
+      {!isPhone && (
+        <Menu
+          end
+          label="Open a panel"
+          className={`icon named ${opened ? "active" : ""}`}
+          button={
+            <>
+              {opened ? opened[1] : "Open"} <ChevronDown size={14} />
+            </>
+          }
+          items={IN_MENU.filter(fits).map(([id, label, keys, Icon]) => ({ label, hint: keys, icon: <Icon size={15} />, checked: pane === id, onPick: () => pick(id) }))}
+        />
+      )}
       {pane ? (
         <IconButton
           className="wide-only"
