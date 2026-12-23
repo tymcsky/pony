@@ -55,6 +55,7 @@ const model = await startModel([
   say("The rest is not needed."),
   call("shell", { command: "echo listening; sleep 300", background: true }),
   say("The server runs."),
+  say("The steps can wait."),
   say("Your notes like seven."),
   // The session with its own copy of the project.
   call("write_file", { path: "more.txt", content: "4 + 4 = 8\n" }),
@@ -274,6 +275,7 @@ try {
     await question.or(answer).first().waitFor();
     if (await question.isVisible()) await page.getByRole("button", { name: "Allow once" }).click();
     await answer.waitFor();
+    await page.getByText("The steps can wait.").waitFor();
     await page.getByRole("button", { name: "1 command in the background" }).click();
     await page.locator(".activity").getByRole("button", { name: /Show what it prints|echo listening/ }).first().click();
     await page.locator(".command-output", { hasText: "listening" }).waitFor();
@@ -293,7 +295,7 @@ try {
     await page.keyboard.press("Enter");
     await page.getByText("Your notes like seven.").waitFor();
     await page.getByText("notes.txt, data.bin").waitFor();
-    const sent = JSON.stringify(model.requests.at(-1).messages.at(-1));
+    const sent = JSON.stringify(model.requests.at(-1).messages);
     assert.match(sent, /attachments\/\w{8}\/notes\.txt.*Seven is a nice sum/);
     assert.match(sent, /data\.bin.*4 bytes/);
     assert.doesNotMatch(git("status", "--short").toString(), /\.pony/);

@@ -23,6 +23,8 @@ pub enum Step {
     /// Sends some text and then never finishes.
     Hang(&'static str),
     Fail(bool),
+    /// The server answers with an error.
+    Refuse(&'static str),
     /// Answers once this many requests came to the same point.
     Meet(Arc<tokio::sync::Barrier>, &'static str),
 }
@@ -36,6 +38,8 @@ pub struct Script {
     pub slots: Option<usize>,
     /// Whether it can end the thoughts of a model, as llama-server does.
     pub limits_thinking: std::sync::atomic::AtomicBool,
+    /// What the server says about pictures.
+    pub sees: Mutex<Option<bool>>,
     pub requests: Mutex<Vec<Vec<Message>>>,
 }
 
@@ -56,6 +60,10 @@ impl Provider for Script {
 
     async fn parallel_requests(&self) -> Option<usize> {
         self.slots
+    }
+
+    async fn sees_images(&self, _: &str) -> Option<bool> {
+        *self.sees.lock().unwrap()
     }
 
     fn limits_thinking(&self) -> bool {
@@ -105,6 +113,14 @@ impl Provider for Script {
                 parts.send(StreamPart::Text(text.into())).unwrap();
                 std::future::pending().await
             }
+            Step::Refuse(message) => {
+                return Err(ProviderError {
+                    kind: ErrorKind::InvalidRequest,
+                    message: message.into(),
+                    too_long: false,
+                    retryable: false,
+                });
+            }
             Step::Fail(retryable) => {
                 parts.send(StreamPart::Text("half a rep".into())).unwrap();
                 return Err(ProviderError {
@@ -122,7 +138,7 @@ impl Provider for Script {
                 | Block::ToolResult { text, .. } => text.len(),
                 _ => 0,
             });
-            blocks.sum::<usize>()
+            blocks.sum::<usize>() + pictures::count(&message.content) * 6_000
         };
         let input = match request.model.starts_with("true-") {
             true => request.messages.iter().map(len).sum::<usize>() as u64 / 4,
@@ -1254,4 +1270,98 @@ async fn attached_files_can_be_read_without_asking() {
     assert!(events.iter().any(told));
     let last = f.requests()[1].last().unwrap().text();
     assert!(last.contains("could not be attached") && last.ends_with("And this"));
+}
+
+/// Whether each message with a picture still has it, with the text next to it.
+fn with_pictures(messages: &[Message]) -> usize {
+    messages.iter().map(|m| pictures::count(&m.content)).sum()
+}
+
+fn add_picture(f: &Fixture, name: &str) {
+    std::fs::write(f.root.join(name), b"\x89PNG\r\n\x1a\n").unwrap();
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_see_gets_no_pictures() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![read("p.png")]),
+        Step::Say("A menu."),
+        Step::Say("I cannot see it."),
+        Step::Say("I see both."),
+    ]);
+    add_picture(&f, "p.png");
+    let sees = |sees| *f.script.sees.lock().unwrap() = Some(sees);
+    let mut client = f.start();
+    let mut attached = pony_tools::Attached::default();
+    attached.add(&f.root.join("p.png")).unwrap();
+    let show = |text: &str| Command::SendMessage {
+        text: text.into(),
+        images: attached.images.clone(),
+        files: vec![],
+    };
+    sees(true);
+    client.say("look at p.png");
+    client.turn().await;
+    // The server was started again without the file for pictures, and later with it.
+    sees(false);
+    client.thread.send(show("and this?"));
+    let (_, events) = client.turn().await;
+    let warned = |e: &Event| matches!(e, Event::Notice { message, .. } if message.contains("cannot see pictures"));
+    assert!(events.iter().any(warned));
+    sees(true);
+    client.say("and now?");
+    client.turn().await;
+    let requests = f.requests();
+    let counts: Vec<_> = requests.iter().map(|r| with_pictures(r)).collect();
+    assert_eq!(counts, [0, 1, 0, 2]);
+    assert!(results(&requests[2][2])[0].1.contains("cannot see it"));
+    assert!(requests[2][4].text().contains("There is a picture here"));
+}
+
+#[tokio::test]
+async fn a_picture_that_the_server_refuses_does_not_end_the_conversation() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![read("p.png")]),
+        Step::Refuse("The server answered 400: Failed to load image or audio file"),
+        Step::Say("Then without it."),
+        Step::Refuse("The server answered 400: something else"),
+    ]);
+    add_picture(&f, "p.png");
+    let mut client = f.start();
+    client.say("look at p.png");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    client.say("go on");
+    assert!(matches!(client.turn().await.0, TurnStatus::Failed { .. }));
+    let requests = f.requests();
+    let counts: Vec<_> = requests.iter().map(|r| with_pictures(r)).collect();
+    assert_eq!(counts, [0, 1, 0, 0]);
+}
+
+#[tokio::test]
+async fn old_pictures_go_before_the_conversation_does() {
+    let names: Vec<String> = (0..12).map(|n| format!("{n}.png")).collect();
+    let read = |name: &String| Step::Call(vec![("read_file", json!({"path": name}))]);
+    let mut steps: Vec<_> = names.iter().map(read).collect();
+    steps.push(Step::Say("Done."));
+    let f = Fixture::new(steps);
+    for name in &names {
+        add_picture(&f, name);
+    }
+    let config = ThreadConfig {
+        model: "true-size-14000".into(),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Look at them all.");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    assert!(!events.iter().any(|e| matches!(e, Event::Compacted { .. })));
+    let requests = f.requests();
+    let most = requests.iter().map(|r| with_pictures(r)).max().unwrap();
+    assert!((4..9).contains(&most), "{most}");
+    let last = requests.last().unwrap();
+    // What it was called stays.
+    let first = results(&last[2])[0].1;
+    assert!(first.contains("0.png") && first.contains("old picture was dropped"));
+    assert_eq!(pictures::count(&last[24].content), 1);
 }

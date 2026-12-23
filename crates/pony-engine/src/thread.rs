@@ -6,6 +6,7 @@ mod auto;
 mod bring;
 mod context;
 mod hub;
+mod pictures;
 mod steer;
 mod turn;
 

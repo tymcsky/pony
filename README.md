@@ -38,14 +38,14 @@ Run `pony` in a project folder and write what you want.
 | Shift+Tab | switch the mode |
 | Ctrl+C twice | leave |
 
-`/tasks` shows what goes on: the steps of the current work and which agent does each of them, the
-agents that work, and the commands that run in the background, such as a development server.
-`/tasks 1` shows what a command printed, `/tasks stop 1` ends it, and `/tasks stop <name>` ends an agent. Commands end when
-you leave Pony. In the app, click on a command to see what it prints.
+`/tasks` shows what goes on: the steps of the current work and which agent does each of them, the agents
+that work, and the commands that run in the background, such as a development server. `/tasks 1` shows
+what a command printed, `/tasks stop 1` ends it, and `/tasks stop <name>` ends an agent. Commands end
+when you leave Pony. In the app, click on a command to see what it prints.
 
-`/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB. In
-the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
-`.pony/attachments` in the project, which Git ignores, and removes it after 30 days or later. The model
+`/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB.
+In the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
+`.pony/attachments` in the project, which Git ignores, and removes it after about 30 days. The model
 sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text.
 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
@@ -73,8 +73,8 @@ leave the terminal, if the project has all its changes.
 `/export` writes the session as Markdown into the project, and `pony export <session>` prints it.
 
 If something does not work, `pony doctor` checks the settings, the model, the sandbox and the rest,
-without using any tokens. `pony --version` names the build, and the app shows it in the settings. The last
-number is how many commits it has, so a newer build has a higher one.
+without using any tokens. `pony --version` names the build, and the app shows it in the settings. The
+last number is how many commits it has, so a newer build has a higher one.
 
 In scripts, `pony -p` answers one prompt. Nobody can approve anything there, so allow what it needs:
 
@@ -288,10 +288,6 @@ older steps. If that is not enough, it replaces the conversation with a
 summary that the model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
 files of an older turn, but not its messages.
 
-`/context` shows what fills the conversation, such as files that Pony read, the output of commands and the
-descriptions of tools. In the app, click on the percentage below the message. The server only counts all
-tokens together, so the parts are estimates.
-
 How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
 Pony knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model
 whose size it cannot find out, set it yourself, or Pony only makes a summary once the server
@@ -300,6 +296,10 @@ refuses a request:
 ```toml
 context_tokens = 32768
 ```
+
+`/context` shows what fills the conversation, such as files that Pony read, the output of commands and
+the descriptions of tools. In the app, click on the percentage below the message. The server only counts
+all tokens together, so the parts are estimates.
 
 A model with little room gets long files and results in smaller parts, and at up to 100K tokens one
 reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,
@@ -513,6 +513,13 @@ args = ["-m", "small.gguf", "--jinja", "-c", "65536", "--parallel", "2", "--port
 llama-server shares its context between the conversations that it works on at once. With `-c 65536`
 and `--parallel 2`, each one has 32K tokens. More sub-agents than `--parallel` allows only wait, so a
 higher `agents.max_running` does not make them faster.
+
+A model that can see also needs its file for pictures, which is often called `mmproj-….gguf`. Add
+`--mmproj <file>` to the command. The file takes graphics memory too, unless you also add
+`--no-mmproj-offload`. Then the processor reads the pictures, which is slower. A lower
+`--image-max-tokens` makes that faster, but small details get lost. Pony notices with the next
+message whether the server takes pictures. If it does not, or refuses one, the conversation goes on
+without them.
 
 A server that Pony started goes on when Pony ends. Pony only stops servers that it started itself, or
 that are a llama-server.

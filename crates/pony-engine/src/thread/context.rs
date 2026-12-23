@@ -8,10 +8,11 @@ use pony_protocol::{
     model::{Block, Message, Role, ToolSpec},
 };
 
+use super::pictures;
 use crate::{agents::TOOL_NAMES, attachments};
 
 /// More or less what a picture counts, as the length of a text.
-const IMAGE_BYTES: usize = 6_000;
+const IMAGE_BYTES: usize = pictures::TOKENS as usize * 4;
 
 const INSTRUCTIONS: &str = "Pony's instructions";
 const PROJECT: &str = "Project instructions";
