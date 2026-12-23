@@ -12,6 +12,7 @@ pub mod paths;
 mod plan;
 mod process;
 mod read;
+mod review;
 mod script;
 mod search;
 mod shell;
@@ -291,6 +292,7 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(app::UseApp),
         Arc::new(web::WebFetch),
         Arc::new(tasks::UpdateTasks),
+        Arc::new(review::ReportFindings),
         Arc::new(plan::PresentPlan),
         Arc::new(ask::AskUser),
     ]

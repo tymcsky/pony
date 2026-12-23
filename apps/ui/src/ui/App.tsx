@@ -11,12 +11,13 @@ import {
   Minimize2,
   PanelLeft,
   PanelRight,
+  SearchCheck,
   SquareTerminal,
   X,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { isPhone } from "../platform";
-import { emptyView, running } from "../session";
+import { emptyView, latestReview, running } from "../session";
 import {
   attempt,
   call,
@@ -26,6 +27,7 @@ import {
   loadProject,
   lookAtPull,
   openAgent,
+  openLatestReview,
   openSession,
   openSettings,
   type Pane,
@@ -90,13 +92,17 @@ const PANES: [Pane, string, string, typeof Globe][] = [
   ["tasks", "Tasks and agents", "Ctrl+Shift+A", ListChecks],
   ["aside", "Side chat", "Ctrl+;", MessageCircleQuestionMark],
   ["changes", "Changes", "Ctrl+Shift+D", FileDiff],
+  ["review", "Review", "", SearchCheck],
   ["terminal", "Terminal", "Ctrl+`", SquareTerminal],
   ["browser", "Browser", "Ctrl+Shift+B", Globe],
   ["files", "Files", "Ctrl+Shift+F", FolderTree],
 ];
 /** These need the computer itself, or are in the menu because there is little room. */
 const BUTTONS = isPhone ? PANES.filter(([id]) => ["tasks", "changes"].includes(id)) : PANES;
-const IN_MENU = isPhone ? PANES.filter(([id]) => ["aside", "files"].includes(id)) : [];
+const IN_MENU = isPhone ? PANES.filter(([id]) => ["aside", "review", "files"].includes(id)) : [];
+
+/** The review also opens at its next finding. */
+const pick = (id: Pane) => (id === "review" && useStore.getState().pane !== id ? openLatestReview() : togglePane(id));
 
 const isNarrow = () => window.innerWidth < 760;
 
@@ -310,6 +316,8 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
   const agents = agentsOf(session, active ? views[active] : undefined);
   const now = running(agents, session?.background ?? []);
   const atWork = now.agents.length + now.commands.length;
+  const hasReview = !!active && !!latestReview(views[active]?.entries ?? []);
+  const fits = ([id]: (typeof PANES)[number]) => id !== "review" || hasReview || pane === id;
   const setNaming = (naming: boolean) => useStore.setState({ naming });
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
@@ -364,7 +372,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
                 "line" as const,
               ]
             : []),
-          ...IN_MENU.map(([id, label, , Icon]) => ({ label, icon: <Icon size={15} />, onPick: () => togglePane(id) })),
+          ...IN_MENU.filter(fits).map(([id, label, , Icon]) => ({ label, icon: <Icon size={15} />, onPick: () => pick(id) })),
           ...(isPhone ? ["line" as const] : []),
           { heading: "Show" },
           ...(Object.keys(DETAILS) as Detail[]).map((value) => ({
@@ -377,8 +385,8 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
         ]}
       />
       <span className="space" />
-      {BUTTONS.map(([id, label, keys, Icon]) => (
-        <IconButton key={id} label={label} keys={keys} active={pane === id} onClick={() => togglePane(id)}>
+      {BUTTONS.filter(fits).map(([id, label, keys, Icon]) => (
+        <IconButton key={id} label={label} keys={keys} active={pane === id} onClick={() => pick(id)}>
           <Icon size={17} />
           {id === "tasks" && atWork > 0 && <span className="count">{atWork}</span>}
           {id === "changes" && added + removed > 0 && pane !== id && <LineCounts added={added} removed={removed} />}

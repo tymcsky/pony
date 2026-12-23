@@ -240,6 +240,18 @@ pub fn tool(call: &ToolCall, width: usize) -> Vec<Line> {
             });
             lines.extend(wrap_all(list.collect(), width, "    "));
         }
+        None if succeeded && call.tool == "report_findings" => {
+            let list = text::printable(call.output);
+            let list = list.lines().map(|line| {
+                let style = if line.starts_with(' ') {
+                    dim()
+                } else {
+                    plain()
+                };
+                Line::new(format!("  {line}"), style)
+            });
+            lines.extend(wrap_all(list.collect(), width, "     "));
+        }
         // What was read is not interesting, unlike what a command printed.
         None if succeeded && !matches!(call.tool, "shell" | "background_output") => {}
         None => {

@@ -12,6 +12,7 @@ import type {
   ToolStatus,
   TurnStatus,
 } from "./api";
+import { type Finding, findingsOf, joinFindings } from "./review";
 
 export type Entry = { id: string } & (
   | { kind: "user"; text: string; images: number; files: string[] }
@@ -28,6 +29,7 @@ export type Entry = { id: string } & (
       startedAt: number;
       endedAt?: number;
     }
+  | { kind: "review"; findings: Finding[] }
   | { kind: "notice"; level: NoticeLevel; text: string }
   | { kind: "compacted"; summary: string }
   | { kind: "restored"; files: string[]; text: string }
@@ -36,6 +38,7 @@ export type Entry = { id: string } & (
 );
 
 export type ToolEntry = Extract<Entry, { kind: "tool" }>;
+export type ReviewEntry = Extract<Entry, { kind: "review" }>;
 
 export interface Task {
   title: string;
@@ -139,6 +142,15 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       view.model = event.model;
       view.effort = event.effort;
       break;
+    case "finding_marked": {
+      const { item_id, index, mark } = event;
+      const isMeant = (finding: Finding) => finding.item === item_id && finding.index === index;
+      const at = entries.findLastIndex((entry) => entry.kind === "review" && entry.findings.some(isMeant));
+      const review = entries[at];
+      if (review?.kind !== "review") break;
+      entries[at] = { ...review, findings: review.findings.map((finding) => (isMeant(finding) ? { ...finding, mark } : finding)) };
+      break;
+    }
     case "mode_changed":
       view.mode = event.mode;
       break;
@@ -223,6 +235,11 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
           };
           const tasks = (input as { tasks?: Task[] } | null)?.tasks;
           if (tool === "update_tasks" && Array.isArray(tasks)) view.tasks = tasks;
+          if (tool === "report_findings" && status === "succeeded") {
+            if (at >= 0) entries.splice(at, 1);
+            addFindings(entries, item.id, findingsOf(item.id, input));
+            return;
+          }
           break;
         }
         default:
@@ -296,6 +313,18 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       break;
     }
   }
+}
+
+/** One turn has one review, also if the model reports its findings in several calls. */
+function addFindings(entries: Entry[], id: string, findings: Finding[]) {
+  const at = entries.findLastIndex(({ kind }) => kind === "review" || kind === "turn");
+  const known = entries[at];
+  if (known?.kind === "review") entries[at] = { ...known, findings: joinFindings(known.findings, findings) };
+  else entries.push({ id, kind: "review", findings: joinFindings([], findings) });
+}
+
+export function latestReview(entries: Entry[]): ReviewEntry | undefined {
+  return entries.findLast((entry): entry is ReviewEntry => entry.kind === "review");
 }
 
 /** The message that a turn started with. `undefined` if an agent started it. */

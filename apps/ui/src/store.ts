@@ -22,9 +22,10 @@ import type {
 } from "./api";
 import { type Comment, commentsMessage } from "./diff";
 import { isPhone } from "./platform";
-import { applyEvents, emptyView, firstMessage, localAddresses, type SessionView, type Turn } from "./session";
+import { type Finding, fixMessage, isOpen, keyOf, placeText } from "./review";
+import { applyEvents, emptyView, firstMessage, latestReview, localAddresses, type SessionView, type Turn } from "./session";
 
-export type Pane = "tasks" | "aside" | "changes" | "terminal" | "browser" | "files";
+export type Pane = "tasks" | "aside" | "changes" | "review" | "terminal" | "browser" | "files";
 export type Detail = "normal" | "thinking" | "verbose";
 export type Theme = "system" | "light" | "dark";
 export type Grouping = "project" | "state" | "none";
@@ -100,6 +101,9 @@ interface State extends Preferences {
   /** Whether the title of the active session is being changed. */
   naming: boolean;
   openChange: string | null;
+  /** The review that is shown, or `null` for the latest one, and its open finding. */
+  openReview: string | null;
+  openFinding: string | null;
   browserUrl: Record<string, string>;
   foundUrls: Record<string, string[]>;
   terminals: Terminal[];
@@ -162,6 +166,8 @@ export const useStore = create<State>(() => ({
   rewinding: false,
   naming: false,
   openChange: null,
+  openReview: null,
+  openFinding: null,
   browserUrl: {},
   foundUrls: {},
   terminals: [],
@@ -398,7 +404,7 @@ export function openSession(id: string | null) {
   closeSettings();
   const unread = { ...get().unread };
   if (id) delete unread[id];
-  set({ active: id, agent: null, unread, drawer: false, rewinding: false, naming: false, openFile: null, openChange: null, openCommand: null, contextOpen: false });
+  set({ active: id, agent: null, unread, drawer: false, rewinding: false, naming: false, openFile: null, openChange: null, openReview: null, openFinding: null, openCommand: null, contextOpen: false });
   if (!id) return;
   const session = get().sessions[id];
   if (session) {
@@ -684,10 +690,8 @@ export function togglePane(pane: Pane) {
   set((state) => ({ pane: state.pane === pane ? null : pane }));
 }
 
-/** Opens a file that a text names. The name can leave out the folders above it. */
-export async function openFile(name: string, line?: number) {
-  const cwd = shownFolder(get());
-  if (!cwd) return;
+/** The path of a file that a text names. The name can leave out the folders above it. */
+export async function findPath(cwd: string, name: string): Promise<string> {
   let path = name.replace(/\\/g, "/");
   const root = `${cwd.replace(/\\/g, "/").replace(/\/$/, "")}/`;
   if (path.toLowerCase().startsWith(root.toLowerCase())) path = path.slice(root.length);
@@ -695,6 +699,14 @@ export async function openFile(name: string, line?: number) {
     const found = await call("workspace/find", { cwd, query: path }).catch((): string[] => []);
     if (!found.includes(path)) path = found.find((one) => one.endsWith(`/${path}`)) ?? path;
   }
+  return path;
+}
+
+/** Opens a file that a text names. */
+export async function openFile(name: string, line?: number) {
+  const cwd = shownFolder(get());
+  if (!cwd) return;
+  const path = await findPath(cwd, name);
   set({ pane: "files", openFile: path, openLine: line ?? null });
 }
 
@@ -709,6 +721,41 @@ export async function copy(text: string): Promise<boolean> {
     toast("The clipboard cannot be used right now.", true);
     return false;
   }
+}
+
+/** Shows the findings of a review beside the chat, with one of them open. */
+export function openReview(id: string, finding: string) {
+  set({ pane: "review", openReview: id, openFinding: finding });
+}
+
+/** Shows the latest review, at the first finding that is still open. */
+export function openLatestReview() {
+  const { active, views } = get();
+  const review = active && latestReview(views[active]?.entries ?? []);
+  const first = review ? review.findings.find(isOpen) : undefined;
+  set({ pane: "review", openReview: null, openFinding: first ? keyOf(first) : null });
+}
+
+export function markFinding(session: string, { item, index }: Finding, mark: Finding["mark"]) {
+  return send(session, { type: "mark_finding", item_id: item, index, mark });
+}
+
+/** Asks the agent to fix findings. Returns whether it was asked. */
+export async function fixFindings(session: string, findings: Finding[]): Promise<boolean> {
+  if (!(await sendTo(session, fixMessage(findings)))) return false;
+  await Promise.all(findings.map((finding) => markFinding(session, finding, "sent")));
+  return true;
+}
+
+/** Starts a message about a finding, for the user to finish. */
+export function askAbout(session: string, finding: Finding) {
+  const { text } = get().drafts[session] ?? emptyDraft;
+  const place = placeText(finding);
+  const about = `About the finding "${finding.title}"${place && ` in ${place}`}: `;
+  setDraft(session, { text: text ? `${text.trimEnd()}\n${about}` : about });
+  // In a narrow window, the panel covers the prompt box.
+  if (window.innerWidth <= 900) set({ pane: null });
+  setTimeout(() => document.getElementById("prompt")?.focus());
 }
 
 export function addComment(cwd: string, comment: Comment) {
