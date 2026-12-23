@@ -1015,10 +1015,12 @@ mod tests {
             "gc ../x.txt",
             "ls .. -Recurse | gc",
             "ls .. | Remove-Item",
-            r"ls \\server\share",
         ] {
             assert_eq!(f.check("shell", script), "ask", "{script}");
         }
+        // Elsewhere, this is a plain name of a file in the project.
+        #[cfg(windows)]
+        assert_eq!(f.check("shell", r"ls \\server\share"), "ask");
     }
 
     #[test]
