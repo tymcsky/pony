@@ -44,6 +44,19 @@ struct Change {
     /// The file as it was when the change was worked out. `None` if there was no file.
     before: Option<Vec<u8>>,
     after: Vec<u8>,
+    /// Whether the file has changes that the model has not seen.
+    has_other_changes: bool,
+}
+
+impl Change {
+    fn new(path: PathBuf, before: Option<Vec<u8>>, after: Vec<u8>) -> Self {
+        Change {
+            path,
+            before,
+            after,
+            has_other_changes: false,
+        }
+    }
 }
 
 impl Tool for EditFile {
@@ -84,11 +97,23 @@ impl Tool for EditFile {
         };
         let before = existing(&path, &name)?
             .ok_or_else(|| format!("{name} does not exist. Use write_file."))?;
-        check_seen(context, &path, &before, &name)?;
         let text =
             std::str::from_utf8(&before).map_err(|_| format!("{name} is not UTF-8 text."))?;
+        // The person or another agent may have changed another place. That does not matter if the text
+        // is there exactly once.
+        let has_other_changes = context.was_seen(&path, &before) == Some(false)
+            && !input.old_text.is_empty()
+            && text
+                .matches(&adapted(text, &input, &input.old_text))
+                .count()
+                == 1;
+        if !has_other_changes {
+            check_seen(context, &path, &before, &name)?;
+        }
         let after = replace(text, &input)?;
-        Ok(prepared(context, path, Some(before), after.into_bytes()))
+        let mut change = Change::new(path, Some(before), after.into_bytes());
+        change.has_other_changes = has_other_changes;
+        Ok(prepared(context, change))
     }
 }
 
@@ -118,7 +143,8 @@ impl Tool for WriteFile {
         if let Some(before) = &before {
             check_seen(context, &path, before, &input.path)?;
         }
-        Ok(prepared(context, path, before, input.content.into_bytes()))
+        let change = Change::new(path, before, input.content.into_bytes());
+        Ok(prepared(context, change))
     }
 }
 
@@ -145,17 +171,21 @@ fn check_seen(ctx: &ToolContext, path: &Path, bytes: &[u8], name: &str) -> Resul
     }
 }
 
+/// A part of the input with the line ends of the file. The model writes \n. In a file with Windows line
+/// ends, match and write \r\n instead.
+fn adapted(text: &str, input: &EditInput, part: &str) -> String {
+    match text.contains("\r\n") && !input.old_text.contains('\r') {
+        true => part.replace("\r\n", "\n").replace('\n', "\r\n"),
+        false => part.to_owned(),
+    }
+}
+
 fn replace(text: &str, input: &EditInput) -> Result<String, String> {
     if input.old_text.is_empty() {
         return Err("old_text is empty.".into());
     }
-    // The model writes \n. In a file with Windows line ends, match and write \r\n instead.
-    let windows = text.contains("\r\n") && !input.old_text.contains('\r');
-    let adapt = |part: &str| match windows {
-        true => part.replace("\r\n", "\n").replace('\n', "\r\n"),
-        false => part.to_owned(),
-    };
-    let (old, new) = (adapt(&input.old_text), adapt(&input.new_text));
+    let old = adapted(text, input, &input.old_text);
+    let new = adapted(text, input, &input.new_text);
     if old == new {
         return Err("old_text and new_text are the same.".into());
     }
@@ -169,30 +199,22 @@ fn replace(text: &str, input: &EditInput) -> Result<String, String> {
     }
 }
 
-fn prepared(
-    context: &ToolContext,
-    path: PathBuf,
-    before: Option<Vec<u8>>,
-    after: Vec<u8>,
-) -> Prepared {
-    let name = paths::display(&context.root, &path);
-    let old = String::from_utf8_lossy(before.as_deref().unwrap_or_default());
-    let new = String::from_utf8_lossy(&after);
+fn prepared(context: &ToolContext, change: Change) -> Prepared {
+    let name = paths::display(&context.root, &change.path);
+    let is_new = change.before.is_none();
+    let old = String::from_utf8_lossy(change.before.as_deref().unwrap_or_default());
+    let new = String::from_utf8_lossy(&change.after);
     let diff = TextDiff::from_lines(&*old, &*new)
         .unified_diff()
         .context_radius(3)
-        .header(if before.is_some() { &name } else { "/dev/null" }, &name)
+        .header(if is_new { "/dev/null" } else { &name }, &name)
         .to_string();
-    let verb = if before.is_some() { "Edit" } else { "Create" };
+    let verb = if is_new { "Create" } else { "Edit" };
     Prepared {
-        access: Access::Write(path.clone()),
+        access: Access::Write(change.path.clone()),
         title: format!("{verb} {name}"),
         diff: Some(diff),
-        action: Box::new(Change {
-            path,
-            before,
-            after,
-        }),
+        action: Box::new(change),
     }
 }
 
@@ -220,7 +242,14 @@ impl Action for Change {
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
         }
-        context.mark_seen(&self.path, self.after);
+        if self.has_other_changes {
+            result.push_str(
+                "[Somebody else also changed this file since you read it. Read it again if the rest \
+                 matters for what you do.]\n",
+            );
+        } else {
+            context.mark_seen(&self.path, self.after);
+        }
         ToolOutput::ok(result)
     }
 }
@@ -305,13 +334,25 @@ mod tests {
         // The agent's own change counts as seen, and someone else's does not.
         assert!(!edit(&project, "two", "2").await.is_error);
         assert_eq!(project.text("a.txt"), "1\n2\n");
-        fs::write(project.dir.path().join("a.txt"), "1\n2\n3\n").unwrap();
-        assert!(
-            edit(&project, "2", "two")
-                .await
-                .text
-                .contains("changed since")
-        );
+        fs::write(project.dir.path().join("a.txt"), "0\n2\n2\n").unwrap();
+        let unclear = edit(&project, "2", "two").await;
+        assert!(unclear.text.contains("changed since"));
+    }
+
+    #[tokio::test]
+    async fn a_change_somewhere_else_does_not_prevent_an_edit() {
+        let project = Project::new(&[("a.txt", "one\ntwo\n")]);
+        project.call(&ReadFile, json!({"path": "a.txt"})).await;
+        fs::write(project.dir.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let output = edit(&project, "one\n", "1\n").await;
+        assert!(!output.is_error && output.text.contains("Somebody else also changed"));
+        assert_eq!(project.text("a.txt"), "1\ntwo\nthree\n");
+        // The model still has not seen all of it, so it cannot replace all of it.
+        let input = json!({"path": "a.txt", "content": "new"});
+        let output = project.call(&WriteFile, input).await;
+        assert!(output.is_error && output.text.contains("changed since"));
+        // What it remembers wrongly is not guessed.
+        assert!(edit(&project, " two \n", "2\n").await.is_error);
     }
 
     #[tokio::test]

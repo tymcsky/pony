@@ -391,7 +391,8 @@ When a conversation nearly fills what the model can take, Pony first drops old r
 as files that the model read long ago, and with `llama-server` also most of what the model thought in
 older steps. If that is not enough, it replaces the conversation with a
 summary that the model writes, and goes on. The last steps stay beside it, with long parts
-shortened. `/compact` does this at once. Going back to a message from before the summary brings the whole conversation from that time back.
+shortened. `/compact` does this at once. Going back to a message from before the summary brings the
+whole conversation from that time back.
 
 How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
 Pony knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model
@@ -405,6 +406,10 @@ context_tokens = 32768
 `/context` shows what fills the conversation, such as files that Pony read, the output of commands and
 the descriptions of tools. In the app, click on the percentage below the message. A summary at once is there too. The server only counts
 all tokens together, so the parts are estimates.
+
+When a command or an MCP tool prints more than the model gets at once, Pony puts the whole output into
+`.pony/output` in the project, where the model can search it. Git ignores that folder, and Pony removes
+an output after about 30 days.
 
 A model with little room gets long files and results in smaller parts, and at up to 100K tokens one
 reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,

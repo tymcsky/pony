@@ -8,6 +8,8 @@ mod app;
 mod ask;
 mod background;
 mod edit;
+mod input;
+mod kept;
 mod outcome;
 pub mod paths;
 mod plan;
@@ -32,7 +34,6 @@ use std::{
 
 use async_trait::async_trait;
 use pony_protocol::model::{ImageData, ToolSpec};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
@@ -40,6 +41,8 @@ use tokio_util::sync::CancellationToken;
 use app::Apps;
 pub use app::NAMES as APP_TOOLS;
 pub use background::{Background, JobOutput, JobSummary};
+pub use input::parse;
+pub use kept::{clip_and_keep, keep};
 pub use pony_apps::find_browser;
 pub use pony_sandbox::{Sandbox, check_host};
 pub use read::Attached;
@@ -299,16 +302,13 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
     ]
 }
 
-/// Reads the input of a call. The error is a message for the model.
-pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
-    if input.get("INVALID_JSON").is_some() {
-        return Err(format!("The input was not valid JSON. Received: {input}"));
-    }
-    serde_json::from_value(input).map_err(|error| format!("Invalid input: {error}"))
-}
-
 /// Shortens text that is too long, keeping its start and its end.
 pub fn clip(text: &str, max: usize) -> String {
+    clip_with(text, max, "")
+}
+
+/// The same with a remark at the place where something is missing.
+fn clip_with(text: &str, max: usize, remark: &str) -> String {
     if text.len() <= max {
         return text.into();
     }
@@ -322,7 +322,7 @@ pub fn clip(text: &str, max: usize) -> String {
     }
     let left_out = tail - head;
     format!(
-        "{}\n\n[{left_out} bytes left out]\n\n{}",
+        "{}\n\n[{left_out} bytes left out{remark}]\n\n{}",
         &text[..head],
         &text[tail..]
     )
