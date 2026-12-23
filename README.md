@@ -613,6 +613,9 @@ command in it. If there is no sandbox, Pony says so when it starts.
   they can save settings, but do not see your own. Installed tools such as those of npm are linked
   in it. A few programs ask Windows for the folder instead of reading `APPDATA`. They still cannot
   save there.
+- On Windows, curl, PowerShell and Cargo cannot open secure connections in the sandbox, because Windows
+  does not offer its own encryption there. Pony tells the model to run such a download outside, which
+  asks you first. Git, Node.js, npm and Python work.
 - On Windows, Pony adds entries to the permissions of the project and of tool folders such as
   `.cargo`. They belong to identities that only Pony's sandbox uses. The first command in a project
   waits for this.

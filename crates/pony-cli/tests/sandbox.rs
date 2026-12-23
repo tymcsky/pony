@@ -403,6 +403,16 @@ fn development_tools_work() {
     assert!(project.works("git log --oneline").ends_with("first"));
 }
 
+/// Windows' own TLS does not work in the sandbox, so Git must not use it.
+#[cfg(windows)]
+#[test]
+fn windows_git_can_open_secure_connections() {
+    let Some(project) = Project::new() else {
+        return;
+    };
+    assert_eq!(project.works("git config http.sslBackend"), "openssl");
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_keeps_the_users_folder_private() {

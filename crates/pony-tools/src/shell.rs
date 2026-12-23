@@ -262,6 +262,14 @@ fn and_then(script: &str) -> Option<String> {
 /// What to tell the model if the output of a command looks as if the sandbox was in the way.
 pub(crate) fn sandbox_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
     let sandbox = context.sandbox.as_ref().filter(|_| !outside)?;
+    if sandbox.breaks_system_tls() && is_tls_failure(output) {
+        return Some(
+            "[The sandbox probably caused this, and not the internet or the address: programs that \
+             use Windows' own TLS, such as curl.exe and Invoke-WebRequest, cannot open https \
+             addresses in it. Run the same command again with outside_sandbox.]"
+                .into(),
+        );
+    }
     let temp = temp_variable(context.shell.kind);
     match sandbox.closed_path(output) {
         Some(path) => Some(format!(
@@ -293,6 +301,22 @@ pub(crate) fn temp_variable(kind: ShellKind) -> &'static str {
         ShellKind::Posix => "$TMPDIR",
         ShellKind::PowerShell => "$env:TEMP",
     }
+}
+
+/// Whether a program says that it could not open a secure connection with Windows' own TLS.
+fn is_tls_failure(output: &str) -> bool {
+    // Windows PowerShell breaks lines anywhere between two words.
+    let words: Vec<_> = output.split_whitespace().collect();
+    let output = words.join(" ").to_lowercase();
+    [
+        "sec_e_no_credentials",
+        "0x8009030e",
+        "the underlying connection was closed",
+        "could not create ssl/tls secure channel",
+        "the ssl connection could not be established",
+    ]
+    .iter()
+    .any(|sign| output.contains(sign))
 }
 
 fn looks_blocked(output: &str) -> bool {
@@ -363,6 +387,12 @@ impl RunCommand {
         };
         let limits = sandbox.map_or(String::new(), |sandbox| {
             let network = match (sandbox.blocks_network(), sandbox.hosts()) {
+                (false, _) if sandbox.breaks_system_tls() => {
+                    " curl.exe, Invoke-WebRequest and other programs that use Windows' own TLS \
+                     cannot open https addresses in it, so set outside_sandbox for a download. \
+                     Git, Node.js and Python can."
+                        .into()
+                }
                 (false, _) => String::new(),
                 (true, []) => " It has no network.".into(),
                 (true, hosts) => format!(
@@ -667,6 +697,21 @@ mod tests {
         let failed = run("exit 3").await;
         assert!(failed.is_error);
         assert!(failed.text.ends_with("[exit code 3]"));
+    }
+
+    #[test]
+    fn a_failure_of_the_systems_tls_is_known() {
+        // As curl.exe and Windows PowerShell write it.
+        for output in [
+            "curl: (35) schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS (0x8009030e)",
+            "\"The underlying connection was closed: An unexpected error \r\noccurred on a receive.\"",
+            "The underlying connection \r\nwas closed: An unexpected error occurred on a send.",
+        ] {
+            assert!(is_tls_failure(output), "{output}");
+        }
+        assert!(!is_tls_failure(
+            "curl: (22) The requested URL returned error: 404"
+        ));
     }
 
     #[tokio::test]

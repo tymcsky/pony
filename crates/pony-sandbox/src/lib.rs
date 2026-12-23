@@ -157,6 +157,12 @@ impl Sandbox {
         !self.options.network && self.system.network().is_ok()
     }
 
+    /// Whether programs that use the system's own TLS, such as Windows' curl and PowerShell, cannot
+    /// open secure connections although there is a network.
+    pub fn breaks_system_tls(&self) -> bool {
+        cfg!(windows) && !self.blocks_network()
+    }
+
     /// Why commands can use the network, although the settings do not allow it.
     pub fn network_problem(&self) -> Option<&str> {
         match self.options.network {

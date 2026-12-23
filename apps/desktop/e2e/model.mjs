@@ -17,8 +17,10 @@ export async function startModel(replies, suggestions = []) {
     const asked = JSON.parse(body);
     // When that is asked depends on the time, so it is not one of the requests.
     const suggests = JSON.stringify(asked.messages.at(-1)).includes("NEXT: <message>");
-    if (!suggests) requests.push(asked);
-    const reply = suggests ? say(suggestions.shift() ?? "NEXT: none") : replies.shift();
+    // Pony compares the result with the request before a longer turn ends. Everything is fine here.
+    const checks = JSON.stringify(asked.system ?? "").includes("You check the work of a coding agent");
+    if (!suggests && !checks) requests.push(asked);
+    const reply = suggests ? say(suggestions.shift() ?? "NEXT: none") : checks ? say("OK: The sums | The file changed.") : replies.shift();
     const content = reply ?? (reply === null ? [] : say("There is nothing left to say."));
     response.writeHead(200, { "content-type": "text/event-stream" });
     const send = (event) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
