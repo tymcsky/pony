@@ -60,7 +60,7 @@ with `pony --copy`, or choose **Own copy** in the app before the first message. 
 worktree on a branch of its own, `pony/...`, with your files as they are now, also those that are not
 committed. Nothing changes in the project until you bring the work in with `/merge`, or with **Bring
 into the project** in the app. If the project changed in the same places meanwhile, Pony puts both
-together in the copy first. Files that `.gitignore` names are missing in a copy. List those that it
+together in the copy first, and asks you if only one of the two can stay. Files that `.gitignore` names are missing in a copy. List those that it
 needs, such as `.env`, in a file `.worktreeinclude` in the project, in the form of a `.gitignore`.
 The copies are in `~/.pony-worktrees`. Pony removes one when you archive its session in the app, or
 leave the terminal, if the project has all its changes.

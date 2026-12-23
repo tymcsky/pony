@@ -63,6 +63,9 @@ async fn a_chat_changes_the_project_only_when_the_user_wants_it() {
     assert!(matches!(event, Event::CopyMerged { files, conflicts: true } if files == ["a.txt"]));
     client.turn().await;
     assert_eq!(read(&f.root), "person\n");
+    // One of the two must not disappear without a question.
+    let asked = f.requests()[2].last().unwrap().text();
+    assert!(asked.contains("Ask the person which one to keep"));
     client.thread.send(Command::BringBack);
     let event = client.until(merged).await.pop().unwrap();
     assert!(matches!(
