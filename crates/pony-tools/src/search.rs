@@ -155,6 +155,8 @@ fn title(verb: &str, pattern: &str, path: Option<&str>) -> String {
 }
 
 fn matcher(pattern: &str) -> Result<GlobMatcher, String> {
+    // The names that it is compared with do not start like this.
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
     let pattern = match pattern.contains('/') {
         true => pattern.to_owned(),
         false => format!("**/{pattern}"),
@@ -357,6 +359,10 @@ mod tests {
         lines.sort_unstable();
         assert_eq!(lines, ["src/deep/run.rs", "src/main.rs"]);
         let output = project().call(&Glob, json!({"pattern": "src/*.rs"})).await;
+        assert_eq!(output.text, "src/main.rs\n");
+        let output = project()
+            .call(&Glob, json!({"pattern": "./src/*.rs"}))
+            .await;
         assert_eq!(output.text, "src/main.rs\n");
     }
 
