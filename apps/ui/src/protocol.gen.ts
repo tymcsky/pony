@@ -275,6 +275,33 @@ export type TurnStatus =
     };
 export type SessionState = ("idle" | "working") | "needs_you";
 export type LocalState = ("stopped" | "running") | "starting";
+/**
+ * When a task runs, in the time of this computer.
+ */
+export type When =
+  | {
+      type: "once";
+      /**
+       * Such as `2026-12-24T09:00`.
+       */
+      at: string;
+    }
+  | {
+      type: "daily";
+      /**
+       * Such as `09:00`.
+       */
+      time: string;
+      /**
+       * Empty for all days.
+       */
+      days?: Day[];
+    }
+  | {
+      type: "every";
+      minutes: number;
+    };
+export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export interface Protocol {
   Command: Command;
@@ -291,6 +318,7 @@ export interface Protocol {
   ServerCommand: ServerCommand;
   PhoneStatus: PhoneStatus;
   PhoneLink: PhoneLink;
+  ScheduledTask: ScheduledTask;
 }
 export interface ImageData {
   media_type: string;
@@ -682,4 +710,62 @@ export interface PhoneLink {
    * It works once, and only until then.
    */
   expires_ms: number;
+}
+export interface ScheduledTask {
+  id: string;
+  task: TaskText;
+  enabled: boolean;
+  /**
+   * `None` if it is paused, or if there is no other time.
+   */
+  next_ms?: number | null;
+  /**
+   * Why it has not started yet, although its time has come.
+   */
+  waits?: string | null;
+  /**
+   * The latest ones, the last one first.
+   */
+  runs: TaskRun[];
+}
+/**
+ * What a scheduled task does, and when.
+ */
+export interface TaskText {
+  /**
+   * The sessions of the task get this name.
+   */
+  name: string;
+  /**
+   * The message that each session starts with.
+   */
+  prompt: string;
+  cwd: string;
+  when: When;
+  /**
+   * `None` for the one of the project.
+   */
+  model?: string | null;
+  effort?: Effort | null;
+  /**
+   * What the agent may do without asking.
+   */
+  mode?: "ask" | "accept_edits" | "plan" | "auto";
+  /**
+   * Whether each session gets its own copy of the project.
+   */
+  copy?: boolean;
+  /**
+   * Whether Pony may start the model if it is on this computer and does not run. Otherwise the
+   * task waits until the user has started it.
+   */
+  start_model?: boolean;
+}
+export interface TaskRun {
+  at_ms: number;
+  /**
+   * `None` if there is no session, because of `problem`.
+   */
+  session_id?: string | null;
+  problem?: string | null;
 }

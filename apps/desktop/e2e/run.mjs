@@ -63,6 +63,8 @@ const model = await startModel([
   call("shell", { command: "echo sums > ../elsewhere.txt", outside_sandbox: true }),
   say("ASK: writes a file outside the project"),
   say("The sums are sorted."),
+  // The scheduled task.
+  say("Nothing is wrong today."),
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -359,13 +361,33 @@ try {
     // The session is still there, now with the new settings.
     await page.getByText("The rest is not needed.").waitFor();
   });
+  await step("a scheduled task starts a session, but not a model that is off", async () => {
+    await page.getByRole("button", { name: "Scheduled", exact: true }).click();
+    await page.getByRole("button", { name: "Add a task" }).click();
+    await page.getByLabel("What to do").fill("Look for wrong sums");
+    await page.getByLabel("When").selectOption("weekdays");
+    await page.getByLabel("Model", { exact: true }).selectOption("steady");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const card = page.locator(".card", { hasText: "Look for wrong sums" });
+    await card.getByText("On weekdays at 09:00").waitFor();
+    await card.getByRole("button", { name: "Run now" }).click();
+    await page.getByText("The model steady does not run.").first().waitFor();
+    await card.getByRole("button", { name: "Change Look for wrong sums" }).click();
+    await page.getByLabel("Model", { exact: true }).selectOption("");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await card.getByRole("button", { name: "Run now" }).click();
+    await card.getByText("Done", { exact: true }).waitFor();
+    await shot("12-schedule");
+    await card.getByRole("list").getByRole("button").first().click();
+    await page.getByText("Nothing is wrong today.").waitFor();
+  });
   await step("the session is still there after the app was closed", async () => {
     await close();
     await open();
     page.setDefaultTimeout(Number(process.env.STEP_TIMEOUT ?? 30_000));
     await page.getByRole("button", { name: /Fix the sums/ }).first().click();
     await page.getByText("I changed it as you asked.").waitFor();
-    await shot("12-again");
+    await shot("13-again");
   });
   assert.deepEqual(errors, []);
 } catch (error) {

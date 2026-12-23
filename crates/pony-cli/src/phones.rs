@@ -299,6 +299,7 @@ mod tests {
             Request::EnablePhones { enabled: true },
             Request::ReadSettings {},
             Request::Keys {},
+            Request::RunTask { id: "a".into() },
             Request::Trust {
                 cwd: cwd.clone(),
                 trusted: true,

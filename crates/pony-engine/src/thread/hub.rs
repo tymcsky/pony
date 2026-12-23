@@ -90,6 +90,13 @@ impl Hub {
         }
     }
 
+    /// How many follow the events now.
+    pub fn subscribers(&self) -> usize {
+        let state = self.state();
+        let open = state.subscribers.iter().filter(|to| !to.is_closed());
+        open.count()
+    }
+
     pub fn subscribe(&self, after: u64) -> (Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>) {
         let mut state = self.state();
         let (sender, receiver) = unbounded_channel();
