@@ -32,6 +32,9 @@ const MAX_REQUEST_CHARS: usize = 400;
 /// A result that is shorter than this is not worth replacing.
 const SHORT_BYTES: usize = 300;
 
+/// After how many edits of the same file that failed in a row the model is told to do it differently.
+const MAX_FAILED_EDITS: u32 = 3;
+
 /// How many of the files that the model read are named after a summary.
 const MAX_FILES: usize = 80;
 
@@ -83,6 +86,8 @@ pub struct Steer {
     owes_findings: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
+    /// The file whose edits fail, and how many did in a row.
+    failed_edits: Option<(String, u32)>,
 }
 
 struct Tasks {
@@ -92,6 +97,19 @@ struct Tasks {
     age: u32,
     /// Whether the model stopped with open tasks in this turn and was asked about them.
     asked: bool,
+}
+
+impl Tasks {
+    /// What is left to do. The model does not need to hear again what is done.
+    fn left(&self) -> String {
+        let lines = self.list.split_inclusive('\n');
+        lines.filter(|line| !is_done(line)).collect()
+    }
+}
+
+/// Whether a line of a task list is about a task that is done.
+fn is_done(line: &str) -> bool {
+    line.starts_with("- [done]") || line.starts_with("- [completed]")
 }
 
 impl Steer {
@@ -114,6 +132,7 @@ impl Steer {
         self.alone = has_agents.then(HashSet::new);
         (self.repeated, self.nudges, self.steps) = (0, 0, 0);
         (self.unopened, self.asked_to_open) = (false, false);
+        self.failed_edits = None;
         self.requests.clear();
         if let Some(tasks) = &mut self.tasks {
             (tasks.age, tasks.asked) = (0, false);
@@ -210,10 +229,31 @@ impl Steer {
         }
     }
 
-    /// Looks at the result of a call that succeeded. If the call gave the same before, the result
+    /// Counts the edits of one file that fail. Reading in between does not start the count again.
+    fn follow_edit(&mut self, input: &Value, failed: bool) {
+        let path = input["path"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('\\', "/");
+        let before = self.failed_edits.take().filter(|(known, _)| *known == path);
+        if failed {
+            self.failed_edits = Some((path, before.map_or(1, |(_, count)| count + 1)));
+        }
+    }
+
+    /// Looks at the result of a call that ran or failed. If the call gave the same before, the result
     /// becomes a note, which saves room and tells the model that there is nothing new. Returns
     /// whether it was the same.
-    pub fn check_result(&mut self, name: &str, input: &Value, text: &mut String) -> bool {
+    pub fn check_result(
+        &mut self,
+        name: &str,
+        input: &Value,
+        text: &mut String,
+        failed: bool,
+    ) -> bool {
+        if name == "edit_file" {
+            self.follow_edit(input, failed);
+        }
         if name == "update_tasks" {
             self.update_tasks(input);
         }
@@ -226,11 +266,13 @@ impl Steer {
         if name == "agent" {
             self.alone = None;
         }
-        // The other tools change something, or tell only what is new.
-        if !matches!(
+        // The other tools change something, or tell only what is new. But a call that fails in the
+        // same way again brings nothing, whatever the tool.
+        let only_looks = matches!(
             name,
             "read_file" | "glob" | "grep" | "shell" | "web_fetch" | "web_search"
-        ) {
+        );
+        if !only_looks && !failed {
             return false;
         }
         let call = hash(&(name, input.to_string()));
@@ -259,6 +301,17 @@ impl Steer {
                     .into(),
             );
         }
+        if let Some((path, _)) =
+            (self.failed_edits.as_ref()).filter(|(_, count)| *count >= MAX_FAILED_EDITS)
+        {
+            let note = format!(
+                "{MAX_FAILED_EDITS} edits of {path} failed in a row. Do not guess again. Read the \
+                 lines that you want to change once more, and copy a few of them exactly as \
+                 old_text. If the file is short, write all of it with write_file instead."
+            );
+            self.failed_edits = None;
+            return Course::Note(note);
+        }
         if self.alone.is_some() && self.open >= TASKS_FOR_AGENTS {
             self.alone = None;
             return Course::Note(format!(
@@ -286,7 +339,7 @@ impl Steer {
                 return Course::Note(format!(
                     "Your task list has not changed for a while. Update it if it is out of date, \
                      and go on with the next open task:\n{}",
-                    tasks.list
+                    tasks.left()
                 ));
             }
             return Course::Fine;
@@ -352,7 +405,7 @@ impl Steer {
                 "You stopped, but your task list still has open tasks:\n{}\nGo on with the next \
                  one. If they are done, or you cannot go on without the person, update the list \
                  and say so.",
-                tasks.list
+                tasks.left()
             ));
         };
         self.nudges += 1;
@@ -457,7 +510,7 @@ mod tests {
         let mut check = |text: &str| {
             let mut text = text.to_owned();
             (
-                steer.check_result("read_file", &input, &mut text),
+                steer.check_result("read_file", &input, &mut text, false),
                 text.len(),
             )
         };
@@ -468,11 +521,65 @@ mod tests {
         assert_eq!(check(&long), (false, 1000));
         steer.forget_results();
         let mut text = long.clone();
-        assert!(!steer.check_result("read_file", &input, &mut text));
+        assert!(!steer.check_result("read_file", &input, &mut text, false));
         // Asking a background command again is not a repetition.
         for _ in 0..2 {
-            assert!(!steer.check_result("background_output", &input, &mut text));
+            assert!(!steer.check_result("background_output", &input, &mut text, false));
         }
+    }
+
+    #[test]
+    fn a_call_that_fails_in_the_same_way_is_a_repetition() {
+        let mut steer = Steer::default();
+        let mut check = |old: &str, failed: bool| {
+            let input = json!({"path": "a.rs", "old_text": old});
+            steer.check_result("edit_file", &input, &mut "not found".into(), failed)
+        };
+        assert!(!check("x", true));
+        assert!(check("x", true));
+        assert!(!check("y", true));
+        // An edit that works can be made again.
+        assert!(!check("z", false));
+        assert!(!check("z", false));
+    }
+
+    #[test]
+    fn edits_that_keep_failing_lead_to_a_note() {
+        let mut steer = Steer::default();
+        let edit = |steer: &mut Steer, number: u32, failed: bool| {
+            let input = json!({"path": "src\\a.rs", "old_text": number.to_string()});
+            steer.check_result("edit_file", &input, &mut "not found".into(), failed);
+            // It reads in between.
+            let read = json!({"path": "src/a.rs", "offset": number});
+            steer.check_result("read_file", &read, &mut number.to_string(), false);
+            steer.after_calls(false)
+        };
+        assert_eq!(edit(&mut steer, 1, true), Course::Fine);
+        assert_eq!(edit(&mut steer, 2, true), Course::Fine);
+        let course = edit(&mut steer, 3, true);
+        assert!(matches!(course, Course::Note(note) if note.contains("edits of src/a.rs failed")));
+        assert_eq!(edit(&mut steer, 4, true), Course::Fine);
+        assert_eq!(edit(&mut steer, 5, false), Course::Fine);
+        assert_eq!(edit(&mut steer, 6, true), Course::Fine);
+        assert_eq!(edit(&mut steer, 7, true), Course::Fine);
+    }
+
+    #[test]
+    fn a_reminder_leaves_out_what_is_done() {
+        let mut steer = Steer::default();
+        steer.update_tasks(&json!({"tasks": [
+            {"title": "Old", "status": "done"},
+            {"title": "New", "status": "pending"},
+        ]}));
+        let last = (0..TASKS_ARE_STALE)
+            .map(|_| steer.after_calls(false))
+            .last();
+        let Some(Course::Note(note)) = last else {
+            panic!("no reminder");
+        };
+        assert!(note.contains("New") && !note.contains("Old"), "{note}");
+        // A summary has to say what is done.
+        assert!(steer.state().contains("Old"));
     }
 
     #[test]
@@ -518,7 +625,7 @@ mod tests {
         let read = |steer: &mut Steer, count: usize| {
             for file in 0..count {
                 let input = json!({"path": format!("{file}.rs")});
-                steer.check_result("read_file", &input, &mut file.to_string());
+                steer.check_result("read_file", &input, &mut file.to_string(), false);
             }
             steer.after_calls(false)
         };
@@ -531,7 +638,7 @@ mod tests {
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
         // Not if it uses them, and not if it has none.
         steer.start_turn(true);
-        steer.check_result("agent", &json!({}), &mut String::new());
+        steer.check_result("agent", &json!({}), &mut String::new(), false);
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
         let task = json!({"title": "x", "status": "pending"});
         let tasks = json!({"tasks": vec![task; TASKS_FOR_AGENTS]});

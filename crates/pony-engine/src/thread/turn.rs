@@ -16,7 +16,8 @@ use pony_protocol::{
     new_id,
 };
 use pony_providers::{
-    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info, shorten_reasoning,
+    ErrorKind, ModelReply, ModelRequest, ProviderError, Stop, StreamPart, Tuning, model_info,
+    shorten_reasoning,
 };
 use pony_tools::{APP_TOOLS, Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
@@ -28,6 +29,7 @@ use super::{
     asker::Asker,
     auto::Checked,
     pictures,
+    repeats::Repeats,
     steer::{Course, REPORT, Steer},
 };
 use crate::{
@@ -1038,16 +1040,26 @@ impl Worker {
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
-            let send = server.provider.send(request, &sender);
-            tokio::pin!(send);
-            let outcome = loop {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => break None,
-                    Some(part) = parts.recv() => if !quiet {
-                        streamed.add(part, &self.shared);
-                    },
-                    reply = &mut send => break Some(reply),
+            let mut repeats = Repeats::default();
+            // In a block of its own, so that the server hears at once if nobody waits any more.
+            let outcome = {
+                let send = server.provider.send(request, &sender);
+                tokio::pin!(send);
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => break None,
+                        Some(part) = parts.recv() => {
+                            let is_stuck = repeats_itself(&mut repeats, &part);
+                            if !quiet {
+                                streamed.add(part, &self.shared);
+                            }
+                            if is_stuck {
+                                break Some(Err(only_repeats()));
+                            }
+                        }
+                        reply = &mut send => break Some(reply),
+                    }
                 }
             };
             while let Ok(part) = parts.try_recv() {
@@ -1176,8 +1188,12 @@ impl Worker {
                 self.steer.follow(&call.name, &call.input);
             }
             let done = matches!(status, ToolStatus::Succeeded | ToolStatus::Failed);
-            let same =
-                done && image.is_none() && self.steer.check_result(&call.name, &call.input, text);
+            let failed = *status == ToolStatus::Failed;
+            let same = done
+                && image.is_none()
+                && self
+                    .steer
+                    .check_result(&call.name, &call.input, text, failed);
             all_same &= same;
         }
         self.steer.after_calls(all_same)
@@ -1482,6 +1498,26 @@ impl ToolItem {
                 diff: self.diff.clone(),
             },
         }
+    }
+}
+
+fn repeats_itself(repeats: &mut Repeats, part: &StreamPart) -> bool {
+    match part {
+        StreamPart::Text(text) | StreamPart::Reasoning(text) => repeats.add(text),
+        StreamPart::ToolCall { .. } => {
+            repeats.start_again();
+            false
+        }
+    }
+}
+
+/// Another try usually goes well, because the model chooses its words anew.
+fn only_repeats() -> ProviderError {
+    ProviderError {
+        kind: ErrorKind::Other,
+        message: "The model wrote the same text over and over".into(),
+        too_long: false,
+        retryable: true,
     }
 }
 
