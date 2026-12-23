@@ -15,10 +15,12 @@ import type {
   PhoneLink,
   PhoneStatus,
   ProjectInfo,
+  ScheduledTask,
   ServerCommand,
   ServerInfo,
   SessionInfo,
   SettingsInfo,
+  TaskText,
 } from "./protocol.gen";
 
 export type * from "./protocol.gen";
@@ -141,6 +143,12 @@ export interface Methods {
   "phones/enable": [{ enabled: boolean }, PhoneStatus];
   "phones/pair": [Record<string, never>, PhoneLink];
   "phones/remove": [{ id: string }, PhoneStatus];
+
+  "schedule/list": [Record<string, never>, ScheduledTask[]];
+  "schedule/save": [{ id?: string | null; task: TaskText }, ScheduledTask[]];
+  "schedule/enable": [{ id: string; enabled: boolean }, ScheduledTask[]];
+  "schedule/run": [{ id: string }, ScheduledTask[]];
+  "schedule/delete": [{ id: string }, ScheduledTask[]];
 
   "workspace/changes": [{ cwd: string; scope: Scope }, Changes];
   "workspace/list": [{ cwd: string; path: string }, FileEntry[]];

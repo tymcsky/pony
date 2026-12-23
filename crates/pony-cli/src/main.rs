@@ -9,6 +9,7 @@ mod headless;
 mod hint;
 mod models;
 mod phones;
+mod schedule;
 mod secrets;
 mod setup;
 mod text;
@@ -177,6 +178,11 @@ enum Command {
         #[command(subcommand)]
         action: Option<phones::Action>,
     },
+    /// Show, add or change tasks that start a session at set times. The desktop app can do this too
+    Schedule {
+        #[command(subcommand)]
+        action: Option<schedule::Action>,
+    },
     /// Show which MCP servers work here, and their tools
     Mcp {
         #[command(subcommand)]
@@ -250,6 +256,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Command::Phone { action }) => {
             phones::run(&folders.home, &action.unwrap_or(phones::Action::Status)).await?;
         }
+        Some(Command::Schedule { action }) => {
+            let action = action.unwrap_or(schedule::Action::List);
+            if let schedule::Action::Open { task } = &action {
+                let session = schedule::take(&folders, task).await?;
+                let options = Options {
+                    mode: Some(session.mode),
+                    resume: Some(session.session_id),
+                    ..Options::default()
+                };
+                return start(folders, options).await;
+            }
+            println!("{}", schedule::run(&folders, action).await?);
+        }
         Some(Command::Schema) => {
             println!(
                 "{}",
@@ -275,6 +294,9 @@ async fn start(folders: Folders, options: Options) -> anyhow::Result<ExitCode> {
     for path in &options.attach {
         let added = attached.add(path).map_err(anyhow::Error::msg);
         added.context("cannot attach the file")?;
+    }
+    if interactive {
+        schedule::wake(&folders.home);
     }
     let session = Session::prepare(folders, options, &Lanes::default()).await?;
     match interactive {

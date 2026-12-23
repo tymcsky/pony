@@ -202,6 +202,27 @@ pub enum Request {
     /// Forgets a phone. The answer is the new [`PhoneStatus`].
     #[serde(rename = "phones/remove")]
     RemovePhone { id: String },
+    /// The tasks that start sessions at set times. The answer to this and to the other requests
+    /// about them is the list of [`ScheduledTask`].
+    #[serde(rename = "schedule/list")]
+    Schedule {},
+    /// Adds a task, or changes one.
+    #[serde(rename = "schedule/save")]
+    SaveTask {
+        /// The task to change. A new one if it is missing.
+        #[serde(default)]
+        id: Option<String>,
+        task: TaskText,
+    },
+    /// Pauses a task, or lets it go on with the next time that is still to come.
+    #[serde(rename = "schedule/enable")]
+    EnableTask { id: String, enabled: bool },
+    /// Runs a task at once, in addition to its times.
+    #[serde(rename = "schedule/run")]
+    RunTask { id: String },
+    /// Removes a task. The sessions that it started stay.
+    #[serde(rename = "schedule/delete")]
+    DeleteTask { id: String },
     /// The changes in a project. A client on this computer looks at the files by itself, so these
     /// are for the others.
     #[serde(rename = "workspace/changes")]
@@ -524,4 +545,82 @@ pub struct PhoneLink {
     pub code: Vec<String>,
     /// It works once, and only until then.
     pub expires_ms: u64,
+}
+
+/// What a scheduled task does, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskText {
+    /// The sessions of the task get this name.
+    pub name: String,
+    /// The message that each session starts with.
+    pub prompt: String,
+    pub cwd: PathBuf,
+    pub when: When,
+    /// `None` for the one of the project.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    #[serde(default)]
+    pub mode: Mode,
+    /// Whether each session gets its own copy of the project.
+    #[serde(default)]
+    pub copy: bool,
+    /// Whether Pony may start the model if it is on this computer and does not run. Otherwise the
+    /// task waits until the user has started it.
+    #[serde(default)]
+    pub start_model: bool,
+}
+
+/// When a task runs, in the time of this computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum When {
+    Once {
+        /// Such as `2026-12-24T09:00`.
+        at: String,
+    },
+    Daily {
+        /// Such as `09:00`.
+        time: String,
+        /// Empty for all days.
+        #[serde(default)]
+        days: Vec<Day>,
+    },
+    Every {
+        minutes: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Day {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub task: TaskText,
+    pub enabled: bool,
+    /// `None` if it is paused, or if there is no other time.
+    pub next_ms: Option<u64>,
+    /// Why it has not started yet, although its time has come.
+    pub waits: Option<String>,
+    /// The latest ones, the last one first.
+    pub runs: Vec<TaskRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskRun {
+    pub at_ms: u64,
+    /// `None` if there is no session, because of `problem`.
+    pub session_id: Option<String>,
+    pub problem: Option<String>,
 }

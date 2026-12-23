@@ -197,6 +197,35 @@ With `provider = "anthropic"` and no `base_url`, the model is on Anthropic's own
 another one they are ignored, unless you have a table such as `[models.sonnet]`. You can also switch
 the session itself with `/model cloud`.
 
+## Scheduled tasks
+
+A task starts a new session at set times, such as a look at the project each morning. In the app, choose
+**Scheduled** above the sessions. In the terminal:
+
+```
+pony schedule add weekdays 09:00 "Look for outdated packages, and say which updates are safe"
+pony schedule add --mode auto --copy every 12h "Run the tests, and fix what fails"
+pony schedule                 # the tasks, when they run next, and how the last run went
+pony schedule run 1           # now, in addition to its times
+pony schedule open 1          # goes on with its last session here
+pony schedule pause 1         # or resume, or remove
+```
+
+The time can be `daily 09:00`, `weekdays 09:00`, `mon,thu 09:00`, `every 2h`, `tomorrow 09:00` or
+`2026-12-24 09:00`. In a session, `/schedule daily 09:00 <prompt>` does the same.
+
+- **A task does not start a local model.** If its model does not run, for example because you need the
+  graphics card for something else, the task waits, and runs once you have started the model yourself.
+  `--start-model` lets a task start it. Even then it never replaces another model that runs.
+- What was missed, because the computer was off or the model did not run, is made up for by one run, up
+  to a week later. A task does not start again while its last run still works or needs your answer.
+- Nobody may be there to answer questions, so choose a mode that fits. In `ask`, the session waits for you
+  at the first command that needs approval.
+- The background process runs the tasks, so the computer has to be on and awake, and you have to be signed
+  in. With tasks, the app lets Pony start when you sign in. If you only use the terminal, start `pony`
+  once after a restart.
+- Pony keeps the last 20 runs of a task in the list, and archives the sessions of older ones.
+
 ## Desktop app
 
 The app shows the sessions of all your projects in one window, with the changes, a terminal, a
@@ -260,7 +289,7 @@ Everything is in `~/.pony/config.toml`. You can change it in three ways, which a
 
 `pony daemon` is for the desktop app. This process holds the sessions, so that their work goes on
 when a window closes, and several windows can show the same one. An app starts it when it needs it.
-It ends 15 minutes after the last app has left and all work is done, unless phones may connect.
+It ends 15 minutes after the last app has left and all work is done, unless phones may connect or tasks are scheduled.
 
 `pony daemon status` lists what it holds, and `pony daemon stop` ends it with everything it works
 on. The sessions stay saved. The process sees the environment variables from when it was started, so

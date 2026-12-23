@@ -428,6 +428,11 @@ impl Thread {
         self.shared.hub.subscribe(after)
     }
 
+    /// How many follow the events now.
+    pub fn subscribers(&self) -> usize {
+        self.shared.hub.subscribers()
+    }
+
     pub fn send(&self, command: Command) {
         let shared = &self.shared;
         match command {
