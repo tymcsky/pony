@@ -449,17 +449,8 @@ pub fn info(session: &Session) -> SessionInfo {
 pub fn follow(info: &mut SessionInfo, envelope: &EventEnvelope) {
     match &envelope.event {
         Event::ThreadRenamed { name } => info.name = Some(name.clone()),
-        Event::ThreadArchived { archived } => {
-            info.archived = *archived;
-            // That is not a use of the session.
-            return;
-        }
-        Event::ThreadMoved { project } => {
-            info.project.clone_from(project);
-            return;
-        }
-        // The session was only opened.
-        Event::ThreadStarted { .. } => return,
+        Event::ThreadArchived { archived } => info.archived = *archived,
+        Event::ThreadMoved { project } => info.project.clone_from(project),
         Event::ModeChanged { mode } => info.mode = *mode,
         Event::Compacted { .. } => info.context_tokens = 0,
         Event::UsageUpdated {
@@ -490,7 +481,17 @@ pub fn follow(info: &mut SessionInfo, envelope: &EventEnvelope) {
         }
         _ => {}
     }
-    info.updated_ms = envelope.at_ms;
+    if is_use(&envelope.event) {
+        info.updated_ms = envelope.at_ms;
+    }
+}
+
+/// Whether the session was used, and not only opened or put somewhere else.
+fn is_use(event: &Event) -> bool {
+    !matches!(
+        event,
+        Event::ThreadStarted { .. } | Event::ThreadArchived { .. } | Event::ThreadMoved { .. }
+    )
 }
 
 /// The start of a message, for a list.
@@ -516,8 +517,9 @@ fn summarize(session: Session) -> SessionSummary {
         },
         _ => None,
     });
+    let last_use = session.events.iter().rfind(|e| is_use(&e.event));
     SessionSummary {
-        updated_ms: (session.events.last()).map_or(session.meta.created_ms, |e| e.at_ms),
+        updated_ms: last_use.map_or(session.meta.created_ms, |e| e.at_ms),
         preview: preview(&typed.unwrap_or_default()),
         id: session.meta.id,
         cwd: session.meta.cwd,
@@ -969,8 +971,12 @@ mod tests {
         drop(writer);
         let project = || info(&store.read(&meta.id).unwrap()).project;
         assert_eq!(project().as_deref(), Some("a"));
+        let updated = || store.list().unwrap()[0].updated_ms;
+        let before = updated();
+        std::thread::sleep(Duration::from_millis(5));
         store.move_to(&meta.id, Some("b".into())).unwrap();
         assert_eq!(project().as_deref(), Some("b"));
+        assert_eq!(updated(), before, "moving a session is not a use of it");
         assert_eq!(
             store.infos(&mut KnownInfos::default()).unwrap()[0].project,
             project()
