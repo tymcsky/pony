@@ -6,6 +6,9 @@
 //! inside it, and in plan mode nothing may change. Auto mode is like accepted edits, but the model
 //! first looks at what would ask, except for what only the person may decide.
 
+#[cfg(test)]
+mod shared_files_tests;
+
 use std::{
     borrow::Cow,
     fs,
@@ -216,6 +219,8 @@ pub struct Gate {
     /// More folders that may be read, such as those of skills.
     readable: Vec<PathBuf>,
     shell: ShellKind,
+    /// What `~` means in a command, if that is known.
+    user_folder: Option<String>,
     rules: Rules,
     /// These two are shared with the gates of sub-agents.
     grants: Arc<Mutex<Vec<Grant>>>,
@@ -236,6 +241,7 @@ impl Gate {
             home,
             readable: Vec::new(),
             shell,
+            user_folder: None,
             rules,
             grants: Arc::default(),
             mode: Arc::default(),
@@ -259,6 +265,7 @@ impl Gate {
             home: self.home.clone(),
             readable: self.readable.clone(),
             shell: self.shell,
+            user_folder: self.user_folder.clone(),
             rules: self.rules.clone(),
             grants: self.grants.clone(),
             mode: self.mode.clone(),
@@ -312,6 +319,12 @@ impl Gate {
     /// Allows reading these folders, which must have their links resolved.
     pub fn with_readable(mut self, folders: Vec<PathBuf>) -> Self {
         self.readable = folders;
+        self
+    }
+
+    /// Says what `~` means in a command, so that it is clear which files such a command reads.
+    pub fn with_user_folder(mut self, folder: Option<String>) -> Self {
+        self.user_folder = folder;
         self
     }
 
@@ -553,10 +566,7 @@ impl Gate {
             return Verdict::Allow;
         }
         let powershell = self.shell == ShellKind::PowerShell;
-        if powershell
-            && let Some(reads) = powershell::reads(script)
-            && self.allows_reads(&reads)
-        {
+        if self.only_reads_allowed_files(script) {
             return Verdict::Allow;
         }
         if self.contained
@@ -652,6 +662,18 @@ impl Gate {
     fn allows_everything_in_shell(&self) -> bool {
         let bare = |rule: &Rule| rule.scope == Scope::Shell && rule.pattern.is_none();
         self.rules.allow.iter().any(bare)
+    }
+
+    /// Whether a script does nothing but read what the agent may read anyway.
+    fn only_reads_allowed_files(&self, script: &str) -> bool {
+        let user_folder = self.user_folder.as_deref();
+        match self.shell {
+            ShellKind::PowerShell => powershell::reads(script, user_folder)
+                .is_some_and(|reads| self.allows_reads(&reads)),
+            ShellKind::Posix => user_folder
+                .and_then(|folder| command::split_in_home(script, folder))
+                .is_some_and(|commands| commands.iter().all(|words| self.only_reads(words))),
+        }
     }
 
     /// Whether the agent may read all this anyway.

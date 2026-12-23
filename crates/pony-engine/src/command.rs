@@ -8,6 +8,23 @@ use pony_tools::ShellKind;
 
 /// The words of each program in the command, or `None` if the command is not plain.
 pub fn split(script: &str, shell: ShellKind) -> Option<Vec<Vec<String>>> {
+    split_with(script, shell, None)
+}
+
+/// The same for a Posix shell, with `~` and `$HOME` replaced by the user's folder. Rules must not see
+/// this, because they are about the text that the person sees.
+pub fn split_in_home(script: &str, user_folder: &str) -> Option<Vec<Vec<String>>> {
+    // The shell would split other paths into words, or look for files that match them.
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    let is_usable = user_folder.starts_with('/') && user_folder.chars().all(is_plain);
+    is_usable.then(|| split_with(script, ShellKind::Posix, Some(user_folder)))?
+}
+
+fn split_with(
+    script: &str,
+    shell: ShellKind,
+    user_folder: Option<&str>,
+) -> Option<Vec<Vec<String>>> {
     let powershell = shell == ShellKind::PowerShell;
     // PowerShell also reads typographic quotes and dashes as syntax.
     if powershell && !script.is_ascii() {
@@ -22,6 +39,14 @@ pub fn split(script: &str, shell: ShellKind) -> Option<Vec<Vec<String>>> {
         if word.is_none()
             && let Some(after) = harmless_redirect(rest, powershell)
         {
+            rest = after;
+            continue;
+        }
+        if word.is_none()
+            && let Some(folder) = user_folder
+            && let Some(after) = after_home(rest)
+        {
+            word = Some(folder.into());
             rest = after;
             continue;
         }
@@ -41,7 +66,16 @@ pub fn split(script: &str, shell: ShellKind) -> Option<Vec<Vec<String>>> {
             }
             '\'' | '"' => {
                 let end = rest[1..].find(c)? + 1;
-                let quoted = &rest[1..end];
+                let mut quoted = &rest[1..end];
+                if word.is_none()
+                    && c == '"'
+                    && let Some(folder) = user_folder
+                    && let Some(after) = quoted.strip_prefix("$HOME")
+                    && (after.is_empty() || after.starts_with('/'))
+                {
+                    word = Some(folder.into());
+                    quoted = after;
+                }
                 if c == '"' && quoted.contains(['$', '`', '\\', '!']) {
                     return None;
                 }
@@ -69,6 +103,13 @@ pub fn split(script: &str, shell: ShellKind) -> Option<Vec<Vec<String>>> {
     // `A=1 program` sets a variable, and PowerShell passes everything after `--%` on unread.
     let odd = |words: &Vec<String>| words[0].contains('=') || words.iter().any(|w| w == "--%");
     (!commands.is_empty() && !commands.iter().any(odd)).then_some(commands)
+}
+
+/// Skips `~` or `$HOME`, if that is a whole word or the first folder of a path.
+fn after_home(rest: &str) -> Option<&str> {
+    let after = rest.strip_prefix('~').or(rest.strip_prefix("$HOME"))?;
+    let ends = after.is_empty() || after.starts_with(['/', ' ', '\t', '\n', ';', '|', '&']);
+    ends.then_some(after)
 }
 
 /// Skips a redirection that writes no file.
@@ -145,6 +186,35 @@ mod tests {
         assert_eq!(posix("cat x 2>/dev/null").unwrap(), ["cat x"]);
         assert_eq!(posix("git log HEAD~2").unwrap(), ["git log HEAD~2"]);
         assert_eq!(posix("r'm' -rf \"x y\"").unwrap(), ["rm -rf x y"]);
+    }
+
+    #[test]
+    fn the_folder_of_the_user_is_known() {
+        let split = |script| split_in_home(script, "/home/u");
+        for script in [
+            "cat ~/a",
+            "cat $HOME/a",
+            "cat \"$HOME/a\"",
+            "cat \"$HOME\"/a",
+        ] {
+            assert_eq!(split(script).unwrap(), [["cat", "/home/u/a"]], "{script}");
+        }
+        assert_eq!(split("ls ~; pwd").unwrap()[0], ["ls", "/home/u"]);
+        assert_eq!(split("cat '$HOME/a'").unwrap(), [["cat", "$HOME/a"]]);
+        for script in [
+            "cat ~other/a",
+            "cat ~+/a",
+            "cat $HOMES/a",
+            "cat \"$HOMES/a\"",
+            "cat ~\"/a\"",
+            "cat ~/$x",
+            "cat \"$HOME/$x\"",
+            "HOME=/x; cat ~/a",
+            "cat x > ~/a",
+        ] {
+            assert_eq!(split(script), None, "{script}");
+        }
+        assert_eq!(split_in_home("cat ~/a", "/home/a b"), None);
     }
 
     #[test]

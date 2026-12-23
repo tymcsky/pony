@@ -1,4 +1,5 @@
 use std::{
+    env,
     ffi::OsString,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -58,6 +59,23 @@ impl Shell {
     pub fn name(&self) -> String {
         let name = self.program.file_stem().unwrap_or_default();
         name.to_string_lossy().into_owned()
+    }
+
+    /// The folder that `~` stands for in a command. `None` if that is not certain.
+    pub fn user_folder(&self) -> Option<String> {
+        match self.kind {
+            ShellKind::PowerShell if cfg!(windows) => {
+                let folder = env::var("USERPROFILE").ok()?;
+                // PowerShell 5.1 makes `~` of these two, and a company can set them to a network drive.
+                let parts = env::var("HOMEDRIVE").ok().zip(env::var("HOMEPATH").ok());
+                let is_other = parts.is_some_and(|(drive, path)| {
+                    !format!("{drive}{path}").eq_ignore_ascii_case(&folder)
+                });
+                (!is_other).then_some(folder)
+            }
+            ShellKind::Posix if !cfg!(windows) => env::var("HOME").ok(),
+            _ => None,
+        }
     }
 
     /// Whether this is the PowerShell that comes with Windows.
