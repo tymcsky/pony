@@ -221,6 +221,16 @@ const KEYS: &[(&str, Kind, &str)] = &[
         "the program that serves the model on this computer",
     ),
     ("models.<name>.server.args", List, "its options"),
+    (
+        "models.<name>.server.folder",
+        Text,
+        "where it runs, if not in the folder of the program",
+    ),
+    (
+        "models.<name>.server.stop",
+        List,
+        "the command that stops it, if it goes on without the program",
+    ),
     ("mcp.<name>.command", Text, "the program of an MCP server"),
     ("mcp.<name>.args", List, "its options"),
     ("mcp.<name>.url", Text, "the address of an MCP server"),
@@ -624,9 +634,11 @@ pub fn read_command(
     let Some(script) = script else {
         return pony_local::read_command(text, None);
     };
+    // The settings are read from other folders too.
+    let script = &std::path::absolute(script).unwrap_or_else(|_| script.clone());
     let bytes = std::fs::read(script);
     let bytes = bytes.map_err(|error| format!("Cannot read {}: {error}", script.display()))?;
-    pony_local::read_command(&String::from_utf8_lossy(&bytes), script.parent())
+    pony_local::read_command(&String::from_utf8_lossy(&bytes), Some(script))
 }
 
 #[cfg(test)]

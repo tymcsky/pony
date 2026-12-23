@@ -6,8 +6,7 @@ use anyhow::{Context, bail};
 use clap::Subcommand;
 use pony_engine::Settings;
 use pony_local::{LocalServers, Startable};
-use pony_protocol::daemon::{LocalModel, LocalState, LocalStatus, ServerCommand};
-use serde_json::json;
+use pony_protocol::daemon::{LocalModel, LocalState, LocalStatus};
 use tokio::time::sleep;
 
 use crate::{
@@ -18,7 +17,6 @@ use crate::{
 
 /// Reading a large model from a disk takes a while.
 const LOAD_LIMIT: Duration = Duration::from_secs(600);
-const DEFAULT_PORT: &str = "8080";
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -32,7 +30,8 @@ pub enum Action {
     Use { name: String },
     /// Show what the server of a model wrote last
     Log { name: String },
-    /// Add a model with the command that starts its server
+    /// Add a model with the command that starts its server: llama-server, Ollama, vLLM, LM Studio
+    /// or any other
     Add {
         name: String,
         /// A script with the command, such as start-model.cmd
@@ -60,16 +59,13 @@ pub fn find(settings: &Settings, name: &str) -> Result<Startable, String> {
 pub async fn status(servers: &LocalServers, settings: &Settings) -> LocalStatus {
     let models = settings.startable();
     let (models, gpu) = tokio::join!(servers.status(&models), pony_local::gpu());
-    LocalStatus { models, gpu }
-}
-
-/// The address that a command serves its model at.
-pub fn address(command: &ServerCommand) -> String {
-    let at = command.args.iter().position(|arg| arg == "--port");
-    let port = at
-        .and_then(|at| command.args.get(at + 1))
-        .map_or(DEFAULT_PORT, String::as_str);
-    format!("http://127.0.0.1:{port}")
+    let programs = settings.models.values();
+    let programs = programs.filter_map(|own| own.server.as_ref());
+    LocalStatus {
+        models,
+        llama_server: pony_local::llama_server(programs),
+        gpu,
+    }
 }
 
 fn describe(model: &LocalModel) -> String {
@@ -79,11 +75,21 @@ fn describe(model: &LocalModel) -> String {
                 .context
                 .map(|size| format!(", {size} tokens for each conversation"));
             let slots = model.slots.map(|slots| format!(", {slots} at once"));
-            format!(
-                "runs{}{}",
-                room.unwrap_or_default(),
-                slots.unwrap_or_default()
-            )
+            let offers = model.offers.as_ref().map(|names| match &names[..] {
+                [] => ", but its server has no models yet. Download it there first, for example \
+                       with `ollama pull`"
+                    .to_owned(),
+                _ => format!(
+                    ", but its server has no model with this name. It has {}. Choose one with \
+                     `pony config set models.{}.model <name>`",
+                    names.join(", "),
+                    model.name
+                ),
+            });
+            [room, slots, offers]
+                .into_iter()
+                .flatten()
+                .fold("runs".to_owned(), |all, part| all + &part)
         }
         (LocalState::Starting, ..) => "is loading".into(),
         (_, Some(other), _) => format!("stopped ({other} runs at its address)"),
@@ -95,7 +101,7 @@ fn describe(model: &LocalModel) -> String {
 
 pub async fn list(folders: &Folders) -> anyhow::Result<String> {
     let settings = config::of_user(&folders.home)?;
-    let LocalStatus { models, gpu } = status(&servers(&folders.home), &settings).await;
+    let LocalStatus { models, gpu, .. } = status(&servers(&folders.home), &settings).await;
     let mut lines: Vec<_> = models.iter().map(describe).collect();
     if lines.is_empty() {
         lines.push("No models. Add one with `pony models add <name> --script <file>`.".into());
@@ -132,7 +138,7 @@ pub async fn stop(folders: &Folders, name: &str) -> anyhow::Result<String> {
     if let Some(other) = own.and_then(|own| own.instead.as_ref()) {
         bail!("{name} does not run. At its address runs {other}");
     }
-    let stopped = servers.stop(&model.url).await;
+    let stopped = servers.stop(&model).await;
     stopped.map_err(anyhow::Error::msg)?;
     Ok(format!("Stopped {name}."))
 }
@@ -184,19 +190,22 @@ pub async fn run(folders: &Folders, action: &Action) -> anyhow::Result<()> {
             if has(name)? {
                 bail!("there is a model {name} already");
             }
-            let command = match (script, &command[..]) {
-                (Some(_), _) => {
-                    config::read_command(script.as_ref(), "").map_err(anyhow::Error::msg)?
+            let text = command.iter().map(|word| pony_local::quote(word));
+            let text = match &command[..] {
+                [] if script.is_none() => {
+                    bail!("name a script with --script, or the command after --")
                 }
-                (None, [program, args @ ..]) => ServerCommand {
-                    program: program.clone(),
-                    args: args.to_vec(),
-                },
-                (None, []) => bail!("name a script with --script, or the command after --"),
+                // The whole command in quotes, as for a shell.
+                [only] => only.clone(),
+                _ => text.collect::<Vec<_>>().join(" "),
             };
-            let model = json!({ "base_url": address(&command), "server": command });
-            config::set(home, &["models", name], model)?;
+            let found = config::read_command(script.as_ref(), &text);
+            let found = found.map_err(anyhow::Error::msg)?;
+            config::set(home, &["models", name], found.table)?;
             println!("Added {name}. Start it with `pony models start {name}`.");
+            for note in found.notes {
+                println!("{note}");
+            }
         }
         Action::Remove { name } => {
             if !has(name)? {

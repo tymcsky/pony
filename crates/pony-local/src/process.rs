@@ -1,6 +1,6 @@
 //! Finds and ends processes, with the tools that each system brings.
 
-use std::{process::Stdio, time::Duration};
+use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::{process::Command, time::timeout};
 
@@ -24,11 +24,36 @@ pub fn detach(command: &mut Command) {
     command.process_group(0);
 }
 
+/// Gives a program its options. cmd reads the text after `/c` in its own way, and wants quotes
+/// around all of it.
+pub fn pass(command: &mut Command, program: &Path, args: &[String]) {
+    #[cfg(windows)]
+    if let [first, text] = args
+        && first.eq_ignore_ascii_case("/c")
+        && program
+            .file_stem()
+            .is_some_and(|name| name.eq_ignore_ascii_case("cmd"))
+    {
+        command.raw_arg(format!("/d /s /c \"{text}\""));
+        return;
+    }
+    let _ = program;
+    command.args(args);
+}
+
 pub async fn output(program: &str, args: &[&str]) -> Result<String, String> {
+    output_within(LIMIT, program, args).await
+}
+
+pub async fn output_within(
+    limit: Duration,
+    program: &str,
+    args: &[&str],
+) -> Result<String, String> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).kill_on_drop(true);
     detach(&mut command);
-    let output = timeout(LIMIT, command.output()).await;
+    let output = timeout(limit, command.output()).await;
     let output = output.map_err(|_| format!("{program} does not answer."))?;
     let output = output.map_err(|error| format!("Cannot run {program}: {error}"))?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -106,6 +131,17 @@ pub async fn end(pid: u32) -> Result<(), String> {
     } else {
         output("kill", &[&pid]).await?;
     }
+    Ok(())
+}
+
+/// Ends a process that Pony started with [`detach`], and the ones that it started. A command can
+/// be a shell or a tool that has the server as a child.
+pub async fn end_all(pid: u32) -> Result<(), String> {
+    if cfg!(windows) {
+        return end(pid).await;
+    }
+    // The one of the shell takes a group on every system.
+    output("sh", &["-c", &format!("kill -s TERM -- -{pid}")]).await?;
     Ok(())
 }
 

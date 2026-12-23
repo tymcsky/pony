@@ -379,6 +379,18 @@ try {
     const { port } = free.address();
     await new Promise((resolve) => free.close(resolve));
     const server = join(import.meta.dirname, "local.mjs");
+    await page.getByRole("button", { name: "Add a model file" }).click();
+    await page.getByText("This is for llama-server").waitFor();
+    await shot("11-model-file");
+    await page.getByRole("button", { name: "Add a model file" }).click();
+    await page.getByRole("button", { name: "From a command" }).click();
+    await page.getByLabel("Command", { exact: true }).fill("ollama run qwen3:14b");
+    await page.getByRole("button", { name: "Read it" }).click();
+    assert.equal(await page.getByLabel("What the server calls it").inputValue(), "qwen3:14b");
+    assert.equal(await page.getByLabel("Port", { exact: true }).inputValue(), "11434");
+    assert.equal(await page.getByLabel("Environment variables").inputValue(), "OLLAMA_CONTEXT_LENGTH=32768");
+    await shot("11-ollama");
+    await page.getByRole("button", { name: "Cancel" }).click();
     for (const name of ["swift", "steady"]) {
       writeFileSync(join(folder, `${name}-Q4_K_M.gguf`), "");
       await page.getByRole("button", { name: "From a command" }).click();

@@ -13,6 +13,8 @@ test("a model that nobody changed stays as it is", () => {
   expect(modelTable(modelForm("cloud", cloud), cloud)).toEqual(cloud);
   const ollama = { base_url: "http://127.0.0.1:11434", server: { program: "ollama", args: ["serve"] } };
   expect(modelTable(modelForm("ollama", ollama), ollama)).toEqual(ollama);
+  const vllm = { base_url: "http://127.0.0.1:8000/v1", provider: "openai", model: "a/b", server: { program: "docker", args: ["run", "-p", "8000:8000", "vllm/vllm-openai", "--model", "a/b", "--parallel", "2"], stop: ["docker", "stop", "x"], env: { HF_HOME: "/x" } } };
+  expect(modelTable(modelForm("v", vllm), vllm)).toEqual(vllm);
   const rounded = { base_url: "http://127.0.0.1:8080", server: { args: ["-m", "a.gguf", "-c", "100000", "-np", "3", "--port", "8080"] } };
   expect(modelTable(modelForm("a", rounded), rounded)).toEqual(rounded);
 });
@@ -61,7 +63,7 @@ test("a file gives a model its name", () => {
 });
 
 test("words with spaces survive", () => {
-  const words = ["-m", "C:\\My Models\\a.gguf", "", "it's", '{"a":1}'];
+  const words = ["-m", "C:\\My Models\\a.gguf", "", "it's", '{"a":1}', `cd "it's here" && run`];
   expect(splitWords(joinWords(words))).toEqual(words);
 });
 
@@ -72,4 +74,13 @@ test("the usual JSON for MCP servers is read", () => {
   expect(readMcpJson(`{"mcpServers": {${text.slice(0, -1)}}}`)).toEqual({ docs });
   expect(() => readMcpJson('{"a": {}}')).toThrow("neither");
   expect(readPairs("Authorization: Bearer a:b\n", ":")).toEqual({ Authorization: "Bearer a:b" });
+});
+
+test("another server only gets its port changed", () => {
+  const docker = { base_url: "http://127.0.0.1:8000/v1", provider: "openai", server: { program: "docker", args: ["run", "-p", "127.0.0.1:8000:8000", "x"] } };
+  const moved = modelTable({ ...modelForm("d", docker), port: "9000" }, docker);
+  expect(moved.base_url).toBe("http://127.0.0.1:9000/v1");
+  expect(moved.server.args).toEqual(["run", "-p", "127.0.0.1:9000:8000", "x"]);
+  const ollama = { base_url: "http://127.0.0.1:11434/v1", provider: "openai", server: { program: "ollama", args: ["serve"] } };
+  expect(modelTable({ ...modelForm("o", ollama), port: "9000" }, ollama).server.env).toEqual({ OLLAMA_HOST: "127.0.0.1:9000" });
 });

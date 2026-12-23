@@ -415,8 +415,9 @@ export function demo(): Backend {
         .filter(([, model]) => model.server)
         .map(([name, { base_url: url }]) => {
           const state = name !== running ? "stopped" : loading ? "starting" : "running";
-          return { name, url, state, context: state === "running" ? 98_304 : null, slots: state === "running" ? 2 : null };
+          return { name, url, state, context: state === "running" ? 98_304 : null, slots: state === "running" ? 2 : null, offers: null };
         }),
+      llama_server: "C:\\llama\\llama-server.exe",
       gpu: { name: "NVIDIA GeForce RTX 4080", used_mb: running ? 14_890 : 1_310, total_mb: 16_376 },
     }),
     "local/start": async ({ name }) => {
@@ -429,7 +430,11 @@ export function demo(): Backend {
     },
     "local/log": () => "llama_model_loader: loaded meta data\nsrv  update_slots: all slots are idle",
     "local/files": () => [{ name: "Harrier-9B-Q4_K_M.gguf", path: "C:\\llama\\models\\Harrier-9B-Q4_K_M.gguf", bytes: 5_900_000_000 }],
-    "local/read_command": () => ({ program: "C:\\llama\\llama-server.exe", args: ["-m", "C:\\llama\\models\\Harrier-9B-Q4_K_M.gguf", "-c", "65536", "-np", "2", "--port", "8080", "--jinja"] }),
+    "local/read_command": () => ({
+      name: "qwen3:14b",
+      table: { base_url: "http://127.0.0.1:11434/v1", provider: "openai", model: "qwen3:14b", context_tokens: 32_768, server: { program: "ollama", args: ["serve"], env: { OLLAMA_CONTEXT_LENGTH: "32768" } } },
+      notes: ["If Ollama runs already, Pony uses it as it is. Then set the context length in Ollama's own settings to the same."],
+    }),
     "workspace/changes": ({ cwd }) => (cwd === WEB ? changes : { ...changes, branch: "main", base: null, files: [] }),
     "workspace/list": ({ path }) => {
       const entry = (name: string, is_folder: boolean, ignored = false): FileEntry => ({ name, path: path ? `${path}/${name}` : name, is_folder, ignored });

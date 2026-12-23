@@ -771,6 +771,10 @@ export interface AgentFile {
 }
 export interface LocalStatus {
   models: LocalModel[];
+  /**
+   * Where llama-server is, if Pony finds it.
+   */
+  llama_server?: string | null;
   gpu?: Gpu | null;
 }
 /**
@@ -796,6 +800,10 @@ export interface LocalModel {
    * Why it ended by itself.
    */
   problem?: string | null;
+  /**
+   * The names that its server has, if it runs but has no model with the name in the settings.
+   */
+  offers?: string[] | null;
 }
 export interface Gpu {
   name: string;
@@ -808,11 +816,23 @@ export interface ModelFile {
   bytes: number;
 }
 /**
- * A command that starts a server.
+ * What Pony makes of a command that starts a server.
  */
 export interface ServerCommand {
-  program: string;
-  args: string[];
+  /**
+   * Where a name for the model can come from: a file, or the name that the server has for it.
+   */
+  name: string;
+  /**
+   * The table of the model for the settings.
+   */
+  table: {
+    [k: string]: unknown;
+  };
+  /**
+   * What the user should know about this server.
+   */
+  notes: string[];
 }
 /**
  * The phones that can use Pony on this computer.

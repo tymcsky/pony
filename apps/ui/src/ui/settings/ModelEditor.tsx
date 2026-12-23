@@ -16,7 +16,7 @@ const PLACES: [Place, string][] = [
   ["main", "On the main server"],
 ];
 
-export function ModelEditor({ name: before, table, isNew, onClose }: { name: string; table: Table; isNew: boolean; onClose: () => void }) {
+export function ModelEditor({ name: before, table, isNew, notes, onClose }: { name: string; table: Table; isNew: boolean; notes?: string[]; onClose: () => void }) {
   const values = useValues();
   const running = useSettings((state) => state.local?.models.some((model) => model.name === before && model.state !== "stopped"));
   const [form, setForm] = useState<ModelForm>(() => {
@@ -124,11 +124,16 @@ export function ModelEditor({ name: before, table, isNew, onClose }: { name: str
             {text("keyVariable", "Or a variable with the key", { hint: "The name of an environment variable. It is used instead of a saved key." })}
           </>
         )}
-        {!isLocal && text("model", "What the server calls it", { placeholder: form.name || "The same name" })}
+        {!isLlama && text("model", "What the server calls it", { placeholder: form.name || "The same name" })}
       </Section>
       {isLocal && (
         <Section title="Server" hint={isLlama ? "These are options of llama-server. A change needs a new start of the model." : "Pony passes the options on as they are."}>
-          {path("file", "Model file")}
+          {notes?.map((note) => (
+            <p key={note} className="setting-note">
+              {note}
+            </p>
+          ))}
+          {isLlama && path("file", "Model file")}
           {path("program", "Program", undefined, "llama-server")}
           {isLlama && (
             <>
@@ -152,10 +157,13 @@ export function ModelEditor({ name: before, table, isNew, onClose }: { name: str
               )}
             </>
           )}
-          {text("port", "Port", { number: true, placeholder: "8080", hint: "Models with the same port take turns." })}
+          {text("port", "Port", { number: true, placeholder: "8080", hint: isLlama ? "Models with the same port take turns." : "Where the server answers." })}
           {!isLlama && <ApiRow form={form} put={put} />}
           <Row label={isLlama ? "More options" : "Options"} hint="As on the command line." wide>
             {(id) => <textarea id={id} className="lines" rows={3} spellCheck={false} value={form.more} onChange={(event) => put({ more: event.target.value })} />}
+          </Row>
+          <Row label="Environment variables" hint="One on each line, such as NAME=value." wide>
+            {(id) => <textarea id={id} className="lines" rows={2} spellCheck={false} value={form.env} onChange={(event) => put({ env: event.target.value })} />}
           </Row>
         </Section>
       )}

@@ -1,9 +1,10 @@
 import { FileCode, FileText, Pencil, Play, Plus, Square, Star, TerminalSquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { KeyInfo, LocalModel, LocalStatus, ModelFile, ServerInfo } from "../../api";
-import { freeName, modelForm, nameOfFile, newLocalModel, readOption, type Table } from "../../settings";
+import { freeName, isLlamaServer, modelForm, nameOfFile, newLocalModel, readOption, type Table } from "../../settings";
 import { change, inTheWay, saveKey, startModel, stopModel, useLocal, useSetting, useSettings, useValues } from "../../settingsStore";
 import { attempt, call, describeError, useStore } from "../../store";
+import { openUrl } from "../Markdown";
 import { IconButton, Menu, shortNumber } from "../parts";
 import { Confirm, type Found, NumberSetting, Result, Row, Section, Select, TextField } from "./fields";
 import { ModelEditor } from "./ModelEditor";
@@ -21,22 +22,22 @@ export function ModelsPage() {
   const values = useValues();
   const models: Record<string, Table> = values.models ?? {};
   const local = useLocal(4000);
-  const [open, setOpen] = useState<{ name: string; table: Table; isNew: boolean } | null>(null);
+  const [open, setOpen] = useState<{ name: string; table: Table; isNew: boolean; notes?: string[] } | null>(null);
   if (open) return <ModelEditor {...open} onClose={() => setOpen(null)} />;
-  const add = (name: string, table: Table) => setOpen({ name: freeName(name, Object.keys(models)), table, isNew: true });
+  const add = (name: string, table: Table, notes?: string[]) => setOpen({ name: freeName(name, Object.keys(models)), table, isNew: true, notes });
   const edit = (name: string) => setOpen({ name, table: models[name]!, isNew: false });
   const here = Object.keys(models).filter((name) => models[name]!.server);
   const others = Object.keys(models).filter((name) => !models[name]!.server);
   return (
     <>
-      <Section title="On this computer" hint="Pony starts and stops the servers of these models. Models with the same address take turns, so starting one stops the other.">
+      <Section title="On this computer" hint="Pony starts and stops the servers of these models: llama-server, Ollama, LM Studio, vLLM or any other that you start with a command. Models with the same address take turns, unless their server has them all.">
         <Memory local={local} />
         <ul className="cards">
           {here.map((name) => (
             <LocalCard key={name} name={name} table={models[name]!} status={local?.models.find((model) => model.name === name)} all={local?.models ?? []} onEdit={() => edit(name)} />
           ))}
         </ul>
-        <AddLocal onAdd={add} models={models} />
+        <AddLocal onAdd={add} models={models} llama={local && (local.llama_server ?? "")} />
       </Section>
       <MainServer />
       <Section title="Other models" hint="Models with a server or with settings of their own, for a session or for sub-agents.">
@@ -123,7 +124,8 @@ function LocalCard({ name, table, status, all, onEdit }: { name: string; table: 
   const form = modelForm(name, table);
   const context = status?.context ?? (Number(form.context) || undefined);
   const slots = status?.slots ?? (Number(form.slots) || undefined);
-  const file = form.file.split(/[\\/]/).at(-1);
+  const given = readOption(table.server.args ?? [], "file") ?? "";
+  const file = /\.gguf$/i.test(given) ? given.split(/[\\/]/).at(-1) : "";
   useEffect(() => {
     if (log === null) return;
     const timer = setInterval(() => void readLog(), 2000);
@@ -140,8 +142,9 @@ function LocalCard({ name, table, status, all, onEdit }: { name: string; table: 
           {context && ` · ${shortNumber(context)} tokens per conversation`}
           {slots && slots > 1 && ` · ${slots} at a time`}
         </p>
-        <code title={form.file}>{file || form.program}</code>
+        <code title={file ? given : form.program}>{file || [form.program || "llama-server", form.model].filter(Boolean).join(" · ")}</code>
         {state === "stopped" && status?.problem && <p className="result bad">{status.problem}</p>}
+        {status?.offers && <Offers name={name} wanted={form.model || name} names={status.offers} />}
         <div className="card-buttons">
           {status && <StartStop status={status} all={all} />}
           <button type="button" className="quiet" aria-expanded={log !== null} onClick={() => (log === null ? void readLog() : setLog(null))}>
@@ -155,6 +158,19 @@ function LocalCard({ name, table, status, all, onEdit }: { name: string; table: 
         <Pencil size={15} />
       </IconButton>
     </li>
+  );
+}
+
+/** Helps when the server runs, but calls its models something else. */
+function Offers({ name, wanted, names }: { name: string; wanted: string; names: string[] }) {
+  if (names.length === 0) {
+    return <p className="setting-note warn">The server runs, but has no models yet. Download {wanted} first. For Ollama, that is: ollama pull {wanted}</p>;
+  }
+  return (
+    <div className="setting-note warn">
+      <span>The server has no model called {wanted}. Which one do you mean?</span>
+      <Select label={`The model for ${name}`} value="" onChange={(model) => model && void change([{ path: ["models", name, "model"], value: model }])} options={[["", "Choose"], ...names.map((name) => [name, name] as const)]} />
+    </div>
   );
 }
 
@@ -177,22 +193,23 @@ export function StartStop({ status, all }: { status: LocalModel; all: LocalModel
   );
 }
 
-function AddLocal({ onAdd, models }: { onAdd: (name: string, table: Table) => void; models: Record<string, Table> }) {
+/** `llama` is where llama-server is, empty if it is missing, and `null` while nobody knows. */
+function AddLocal({ onAdd, models, llama }: { onAdd: (name: string, table: Table, notes?: string[]) => void; models: Record<string, Table>; llama: string | null }) {
   const [files, setFiles] = useState<ModelFile[] | null>(null);
   const [pasting, setPasting] = useState(false);
   const [text, setText] = useState("");
   const [found, setFound] = useState<Found>(null);
   // The program of another model is most likely the right one for the next model too.
-  const program: string = Object.values(models).find((table) => table.server?.program)?.server.program ?? "";
+  const other: string | undefined = Object.values(models).find(({ server }) => server?.program && isLlamaServer(server))?.server.program;
+  const [chosen, setChosen] = useState("");
+  const program = chosen || other || llama || "";
   const known = Object.values(models).map((table) => readOption(table.server?.args ?? [], "file"));
   const addFile = (path: string) => onAdd(nameOfFile(path), newLocalModel(path, program));
   const read = async (from: { script?: string; text?: string }) => {
     setFound(null);
     try {
-      const { program, args } = await call("local/read_command", from);
-      const port = readOption(args, "port") ?? "8080";
-      const file = from.script ?? readOption(args, "file") ?? program;
-      onAdd(nameOfFile(file).replace(/^start-/, ""), { base_url: `http://127.0.0.1:${port}`, server: { program, args } });
+      const { name, table, notes } = await call("local/read_command", from);
+      onAdd(nameOfFile(name).replace(/^start-/, ""), table as Table, notes);
     } catch (error) {
       setFound({ text: describeError(error), bad: true });
     }
@@ -200,6 +217,10 @@ function AddLocal({ onAdd, models }: { onAdd: (name: string, table: Table) => vo
   const pickFile = async () => {
     const path = await attempt(() => call("app/pick_file", { title: "Choose a model", kind: "Models", extensions: ["gguf"] }));
     if (path) addFile(path);
+  };
+  const pickProgram = async () => {
+    const path = await attempt(() => call("app/pick_file", { title: "Choose llama-server", kind: "Programs", extensions: ["exe"] }));
+    if (path) setChosen(path);
   };
   const pickScript = async () => {
     const script = await attempt(() => call("app/pick_file", { title: "Choose the script that starts the model", kind: "Scripts", extensions: ["cmd", "bat", "ps1", "sh"] }));
@@ -221,6 +242,9 @@ function AddLocal({ onAdd, models }: { onAdd: (name: string, table: Table) => vo
       <Result found={found} />
       {files && (
         <div className="inset">
+          <p className="add-hint">This is for llama-server, the server of llama.cpp, which has to be installed. For Ollama, LM Studio, vLLM or another server, use “From a command”.</p>
+          {!program && llama !== null && <InstallLlama onChoose={() => void pickProgram()} />}
+          {program && <p className="add-hint">Pony uses <code>{program}</code>.</p>}
           <ul className="files">
             {files
               .filter(({ path }) => !known.includes(path))
@@ -239,7 +263,7 @@ function AddLocal({ onAdd, models }: { onAdd: (name: string, table: Table) => vo
       )}
       {pasting && (
         <div className="inset">
-          <Row label="Command" hint="The one that you start the server with, or a whole script." wide>
+          <Row label="Command" hint="The one that you start the server with, or a whole script. It can be any server with the API of OpenAI or Anthropic, such as ollama run qwen3, lms server start, vllm serve … or docker run …." wide>
             {(id) => <textarea id={id} autoFocus className="lines" rows={5} spellCheck={false} placeholder="llama-server -m model.gguf -c 65536 --jinja" value={text} onChange={(event) => setText(event.target.value)} />}
           </Row>
           <button type="button" className="primary" disabled={!text.trim()} onClick={() => void read({ text })}>
@@ -248,6 +272,31 @@ function AddLocal({ onAdd, models }: { onAdd: (name: string, table: Table) => vo
         </div>
       )}
     </>
+  );
+}
+
+function InstallLlama({ onChoose }: { onChoose: () => void }) {
+  return (
+    <div className="setting-note warn install">
+      <strong>llama-server is not installed, or Pony cannot find it.</strong>
+      <ol>
+        <li>
+          Install it in a terminal. On Windows: <code>winget install llama.cpp</code>. On macOS or Linux: <code>brew install llama.cpp</code>.
+        </li>
+        <li>
+          Or download the version for your graphics card, unpack it, and choose the program here.
+        </li>
+      </ol>
+      <span>Pony notices when it is installed.</span>
+      <div className="form-buttons">
+        <button type="button" onClick={() => openUrl("https://github.com/ggml-org/llama.cpp/releases")}>
+          Open the downloads
+        </button>
+        <button type="button" onClick={onChoose}>
+          Choose the program
+        </button>
+      </div>
+    </div>
   );
 }
 
