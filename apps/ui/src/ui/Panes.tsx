@@ -14,9 +14,11 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { FileChange, FileContent, FileEntry, Launch, Scope } from "../api";
 import { isPhone } from "../platform";
-import { countLines, firstChange } from "../diff";
+import { firstChange } from "../diff";
+import { editedFiles, editsOf } from "../edits";
 import {
   attempt,
   bringBack,
@@ -98,7 +100,8 @@ function ChangesPane({ cwd }: { cwd: string }) {
   const scope = useStore((state) => state.scope);
   const session = useStore((state) => (state.active ? state.sessions[state.active] : undefined));
   const wanted = useStore((state) => state.openChange);
-  const entries = useStore((state) => (state.active ? state.views[state.active]?.entries : undefined));
+  // The entries change with each word of an answer, but the edits do not.
+  const edits = useStore(useShallow((state) => editsOf((state.active && state.views[state.active]?.entries) || NONE)));
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => void refreshChanges(cwd), [cwd, scope]);
@@ -111,14 +114,10 @@ function ChangesPane({ cwd }: { cwd: string }) {
   }, [wanted]);
 
   // Without Git, the edits of the session are all that is known.
-  const own = useMemo((): FileChange[] => {
-    if (!changes || changes.repository) return [];
-    return (entries ?? []).flatMap((entry) =>
-      entry.kind === "tool" && entry.diff && entry.status === "succeeded"
-        ? [{ path: String(entry.input?.path), status: "modified", binary: false, patch: entry.diff, ...countLines(entry.diff) } as const]
-        : [],
-    );
-  }, [changes, entries]);
+  const own = useMemo(
+    (): FileChange[] => (!changes || changes.repository ? [] : editedFiles(edits).map((file) => ({ ...file, binary: false }))),
+    [changes, edits],
+  );
   const files = changes?.repository ? changes.files : own;
   const total = files.reduce((sum, f) => ({ added: sum.added + f.added, removed: sum.removed + f.removed }), { added: 0, removed: 0 });
   const scopes: Record<Scope, string> = {
@@ -164,12 +163,12 @@ function ChangesPane({ cwd }: { cwd: string }) {
             {scope === "branch" ? "This branch has nothing that the main one lacks." : "Changes appear here as Pony makes them."}
           </Empty>
         ) : (
-          files.map((file, index) => {
+          files.map((file) => {
             const large = file.added + file.removed > 600;
             const shut = closed[file.path] ?? large;
             const slash = file.path.lastIndexOf("/") + 1;
             return (
-              <section className="change" key={`${file.path}${index}`} data-path={file.path}>
+              <section className="change" key={file.path} data-path={file.path}>
                 <div className="change-bar">
                   <button
                     type="button"
