@@ -10,7 +10,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::{Running, ToolContext, github, outcome::Outcome, paths, shell::end_line};
+use crate::{
+    Running, ToolContext, github,
+    outcome::Outcome,
+    paths,
+    shell::{end_line, temp_variable, tools_variable},
+};
 
 /// Enough of a file to see what it is.
 const MAX_START: u64 = 4096;
@@ -37,6 +42,7 @@ pub(crate) struct Downloads {
     script: String,
     root: PathBuf,
     temp: PathBuf,
+    tools: Option<PathBuf>,
     started: SystemTime,
 }
 
@@ -51,6 +57,7 @@ impl Downloads {
                 Some(sandbox) => sandbox.temp().into(),
                 None => std::env::temp_dir(),
             },
+            tools: context.tools.clone(),
             started: SystemTime::now(),
         })
     }
@@ -74,6 +81,9 @@ impl Downloads {
         if let Some(problem) = problem {
             end_line(&mut text);
             text.push_str(&format!("[But {problem}]"));
+        } else if let Some(advice) = self.advice(context) {
+            end_line(&mut text);
+            text.push_str(&advice);
         }
         if let Some(files) = files {
             end_line(&mut text);
@@ -104,8 +114,9 @@ impl Downloads {
     }
 
     fn error_pages(&self) -> BTreeSet<PathBuf> {
-        let names: Vec<_> = words(&self.script).take(MAX_WORDS).map(file_name).collect();
+        let names = self.names();
         let mut folders = vec![self.root.clone(), self.temp.clone()];
+        folders.extend(self.tools.clone());
         // The command may have changed to one of the folders that it names.
         let named = names.iter().map(|name| self.root.join(name));
         folders.extend(named.filter(|path| path.is_dir()));
@@ -116,6 +127,36 @@ impl Downloads {
             .filter(|path| self.is_new(path) && is_error_page(path))
             .filter_map(|path| paths::canonical(&path).ok())
             .collect()
+    }
+
+    /// The names that the files of the command may have.
+    fn names(&self) -> Vec<&str> {
+        let words = words(&self.script).take(MAX_WORDS);
+        words.map(file_name).collect()
+    }
+
+    /// Says how to keep a program or an archive that would go away with the session.
+    fn advice(&self, context: &ToolContext) -> Option<String> {
+        // Without a sandbox, the temporary folder is the one of the system, which stays.
+        context.sandbox.as_ref()?;
+        self.tools.as_ref()?;
+        let name = self.saved_in_temp()?;
+        let kind = context.shell.kind;
+        let (temp, tools) = (temp_variable(kind), tools_variable(kind));
+        Some(format!(
+            "[{temp} is deleted when this session is closed. If {name} is a tool, move it to {tools} \
+             and unpack it there, so that later sessions have it too.]"
+        ))
+    }
+
+    /// A new program or archive in the temporary folder.
+    fn saved_in_temp(&self) -> Option<&str> {
+        let is_saved = |name: &&str| {
+            let path = self.temp.join(name);
+            // The name can also be a whole path to somewhere else.
+            path.starts_with(&self.temp) && is_binary(&path) && self.is_new(&path)
+        };
+        self.names().into_iter().find(is_saved)
     }
 
     fn is_new(&self, path: &Path) -> bool {
@@ -145,20 +186,23 @@ fn is_error_page(path: &Path) -> bool {
     if read.is_err() {
         return false;
     }
-    let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
-    let is_binary = BINARY.contains(&extension.to_lowercase().as_str());
     let text = String::from_utf8_lossy(&start).to_lowercase();
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.len() <= MAX_ERROR_BYTES && says_not_found(text) {
         return true;
     }
-    if is_binary {
+    if is_binary(path) {
         // A page, or an error in XML or JSON.
         return text.starts_with(['<', '{']);
     }
     let title = text.split_once("<title>");
     let title = title.and_then(|(_, rest)| rest.split_once("</title>"));
     title.is_some_and(|(title, _)| says_not_found(title.trim()))
+}
+
+fn is_binary(path: &Path) -> bool {
+    let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    BINARY.contains(&extension.to_lowercase().as_str())
 }
 
 fn says_not_found(text: &str) -> bool {
@@ -219,6 +263,27 @@ mod tests {
             ("echo Not Found > a.txt", "a.txt", "Not Found"),
         ] {
             assert_eq!(problem(script, &[(name, text)]), None, "{script}");
+        }
+    }
+
+    #[test]
+    fn a_tool_in_the_temporary_folder_is_noticed() {
+        let project = Project::new(&[]);
+        let temp = project.dir.path().join("temp");
+        fs::create_dir(&temp).unwrap();
+        for (script, is_noticed) in [
+            ("curl -o $env:TEMP\\a.zip https://x.org/b.zip", true),
+            ("curl -o $TMPDIR/a.zip https://x.org/b.zip", true),
+            ("curl -o $TMPDIR/a.json https://x.org/a", false),
+            ("curl -o $PONY_TOOLS/c.zip https://x.org/a", false),
+        ] {
+            let mut downloads = Downloads::of(script, &project.context).unwrap();
+            downloads.temp = temp.clone();
+            for name in ["a.zip", "a.json"] {
+                fs::write(temp.join(name), "PK").unwrap();
+            }
+            let found = downloads.saved_in_temp();
+            assert_eq!(found, is_noticed.then_some("a.zip"), "{script}");
         }
     }
 

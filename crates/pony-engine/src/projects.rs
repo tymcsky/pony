@@ -2,10 +2,12 @@
 //! files that all sessions of the project can use.
 //!
 //! Each project has a folder of its own below `~/.pony/projects`. What the user adds is in `files`
-//! there, and what the agent saves is in `artifacts`. The folder that the sessions work in is
+//! there, what the agent saves is in `artifacts`, and what it downloads is in `tools`. The folder that the sessions work in is
 //! somewhere else, and nothing here changes it.
 
 mod folders;
+pub(crate) mod news;
+pub(crate) mod tools;
 
 use std::{
     fmt::Write as _,
@@ -31,6 +33,7 @@ use serde_json::{Value, json};
 const ABOUT: &str = "project.json";
 const FILES: &str = "files";
 const ARTIFACTS: &str = "artifacts";
+const TOOLS: &str = "tools";
 const MAX_NAME: usize = 80;
 /// Every session of the project starts with the instructions, so they cannot be endless.
 const MAX_INSTRUCTIONS: usize = 32_000;
@@ -186,6 +189,14 @@ impl Projects {
         write_private(&folder, &folder.join(FILES).join(&name), &bytes)
             .map_err(|error| format!("Cannot save {name}: {error}."))?;
         self.find(id)
+    }
+
+    /// The folder for what the sessions of a project download. It is made if there is none.
+    pub fn tools_folder(&self, project: &Project) -> Result<PathBuf, String> {
+        let folder = project.folder.join(TOOLS);
+        fs::create_dir_all(&folder)
+            .map_err(|error| format!("Cannot make {}: {error}.", folder.display()))?;
+        Ok(folder)
     }
 
     /// `path` is the one of a [`ProjectFile`].

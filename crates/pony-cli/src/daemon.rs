@@ -405,7 +405,7 @@ impl Daemon {
         warnings.append(&mut skills.warnings);
         let sandbox = match settings.sandbox.enabled {
             false => None,
-            true => match setup::open_sandbox(&folders, &settings, &skills) {
+            true => match setup::open_sandbox(&folders, &settings, &skills, None) {
                 Ok(sandbox) => Some(sandbox),
                 Err(reason) => {
                     warnings.push(format!("Commands run without a sandbox: {reason}."));

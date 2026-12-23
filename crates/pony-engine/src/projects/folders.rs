@@ -48,7 +48,8 @@ impl Projects {
         )
     }
 
-    fn first_in(&self, cwd: &Path) -> Option<Project> {
+    /// The same, but `None` if there is none.
+    pub fn first_in(&self, cwd: &Path) -> Option<Project> {
         let all = self.list().into_iter();
         all.filter(|project| project.text.cwd == cwd)
             .min_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)))

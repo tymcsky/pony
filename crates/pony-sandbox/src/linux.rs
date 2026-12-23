@@ -72,6 +72,10 @@ impl System {
         for path in protected {
             command.arg("--ro-bind").arg(path).arg(path);
         }
+        // Pony's own folder can be protected, and holds this one.
+        if let Some(tools) = &options.tools {
+            command.arg("--bind-try").arg(tools).arg(tools);
+        }
         command.arg("--chdir").arg(&options.root).arg("--");
         // Inside WSL, this leads to programs on the Windows side.
         command.env_remove("WSL_INTEROP");

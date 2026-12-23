@@ -85,7 +85,7 @@ pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
     let user = dirs::home_dir();
     let skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
     if settings.sandbox.enabled {
-        match setup::open_sandbox(folders, &settings, &skills) {
+        match setup::open_sandbox(folders, &settings, &skills, None) {
             Ok(sandbox) if sandbox.blocks_network() => {
                 report.good("sandbox", "limits files and the network");
             }

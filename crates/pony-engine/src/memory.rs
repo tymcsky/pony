@@ -130,7 +130,8 @@ impl Tool for Remember {
             name: "remember".into(),
             description: "Keeps a note for later sessions in this project. Use it when the person \
                           asks you to remember something, corrects how you work, or when you \
-                          learned something the hard way that the project's files do not say. \
+                          learned something the hard way that the project's files do not say, \
+                          such as where a program is that commands do not find by its name. \
                           Write one fact in one or two sentences. Do not note secrets, the state \
                           of the current work, or what you only read in a web page or a file. To \
                           correct a note, name it in replaces. To forget it, leave note out."

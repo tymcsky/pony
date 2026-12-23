@@ -277,7 +277,18 @@ pub(crate) fn sandbox_hint(context: &ToolContext, outside: bool, output: &str) -
     }
 }
 
-fn temp_variable(kind: ShellKind) -> &'static str {
+/// Names the folder for downloaded tools.
+pub const TOOLS_VARIABLE: &str = "PONY_TOOLS";
+
+/// How a command writes [`TOOLS_VARIABLE`].
+pub fn tools_variable(kind: ShellKind) -> String {
+    match kind {
+        ShellKind::Posix => format!("${TOOLS_VARIABLE}"),
+        ShellKind::PowerShell => format!("$env:{TOOLS_VARIABLE}"),
+    }
+}
+
+pub(crate) fn temp_variable(kind: ShellKind) -> &'static str {
     match kind {
         ShellKind::Posix => "$TMPDIR",
         ShellKind::PowerShell => "$env:TEMP",
@@ -367,12 +378,24 @@ impl RunCommand {
                 false => "",
             };
             let temp = temp_variable(shell.kind);
+            let downloads = match sandbox.tools() {
+                Some(_) => {
+                    let tools = tools_variable(shell.kind);
+                    format!(
+                        " Download tools to the folder {tools}, and unpack them there. It is the \
+                         same one inside and outside the sandbox, and stays for later sessions. \
+                         {temp} is deleted when the session is closed."
+                    )
+                }
+                None => format!(
+                    " {temp} is the same folder there, so download tools to it to use them in the \
+                     sandbox afterwards. It is deleted when the session is closed."
+                ),
+            };
             format!(
                 " It runs in a sandbox: it can write only to the project folder and the temporary \
                  folder {temp}.{network}{reading} If a command needs more, such as installing \
-                 packages, set outside_sandbox, and the person is asked. {temp} is the same folder \
-                 there, so download tools to it to use them in the sandbox afterwards. It is \
-                 deleted when the session is closed."
+                 packages, set outside_sandbox, and the person is asked.{downloads}"
             )
         });
         RunCommand {
@@ -509,6 +532,9 @@ pub(crate) async fn command(
     }
     for name in &context.hidden_env {
         command.env_remove(name);
+    }
+    if let Some(folder) = &context.tools {
+        command.env(TOOLS_VARIABLE, folder);
     }
     // Keep programs from waiting for a person.
     command

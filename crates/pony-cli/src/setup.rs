@@ -27,7 +27,7 @@ use pony_protocol::{
 use pony_providers::MODELS;
 use pony_sandbox::{Options as SandboxOptions, Sandbox};
 use pony_store::{KnownInfos, SessionSummary, Store};
-use pony_tools::{Shell, ToolContext, WebSearch, builtin, paths};
+use pony_tools::{Shell, TOOLS_VARIABLE, ToolContext, WebSearch, builtin, paths};
 
 use crate::{Options, auth, export, hint::with_hint, secrets::CredentialStore, text};
 
@@ -141,6 +141,8 @@ pub struct Session {
     resume: Option<String>,
     /// The project of the user that they belong to.
     pub project: Option<Project>,
+    /// The project's folder for downloaded tools.
+    tools: Option<PathBuf>,
     /// The copy of the project that the threads work in, if they do not work in the project itself.
     pub copy: Option<Arc<ProjectCopy>>,
     /// `None` if commands run without limits.
@@ -213,6 +215,10 @@ impl Session {
         // Commands can use its files too.
         let shared = project.iter().map(|project| project.folder.clone());
         settings.sandbox.read.extend(shared);
+        let tools = project
+            .as_ref()
+            .map(|project| projects.tools_folder(project));
+        let tools = tools.transpose().map_err(anyhow::Error::msg)?;
         settings.rules.allow.extend(options.allow.iter().cloned());
         settings.rules.deny.extend(options.deny.iter().cloned());
         let limits = &mut settings.cost_limits;
@@ -245,11 +251,12 @@ impl Session {
         };
         let sandbox = match settings.sandbox.enabled && !options.no_sandbox {
             false => None,
-            true => match open_sandbox(&folders, &settings, &skills).and_then(|sandbox| match &copy
-            {
-                None => Ok(sandbox),
-                Some(copy) => sandbox.for_copy(copy.files.root.clone(), copy.project.clone()),
-            }) {
+            true => match open_sandbox(&folders, &settings, &skills, tools.clone()).and_then(
+                |sandbox| match &copy {
+                    None => Ok(sandbox),
+                    Some(copy) => sandbox.for_copy(copy.files.root.clone(), copy.project.clone()),
+                },
+            ) {
                 Ok(sandbox) => Some(Arc::new(sandbox)),
                 Err(reason) => {
                     settings.warnings.push(format!(
@@ -293,6 +300,7 @@ impl Session {
             options,
             resume,
             project,
+            tools,
             copy,
         })
     }
@@ -378,7 +386,8 @@ impl Session {
             gate: Arc::new(gate),
             checkpoints,
             context: ToolContext::new(root.to_owned(), shell, hidden)
-                .with_sandbox(self.sandbox.clone()),
+                .with_sandbox(self.sandbox.clone())
+                .with_tools(self.tools.clone()),
             approvals,
             context_tokens: self.settings.context_tokens,
             models: self.settings.models.clone(),
@@ -618,6 +627,7 @@ pub fn open_sandbox(
     folders: &Folders,
     settings: &Settings,
     skills: &Skills,
+    tools: Option<PathBuf>,
 ) -> Result<Sandbox, String> {
     let find = |path: &PathBuf| {
         let path = match (path.strip_prefix("~"), dirs::home_dir()) {
@@ -645,6 +655,7 @@ pub fn open_sandbox(
         root: folders.root.clone(),
         home: folders.home.clone(),
         write: write.iter().map(find).collect::<Result<_, _>>()?,
+        tools,
         read,
         network: *network,
         hosts: hosts.clone(),
@@ -682,13 +693,21 @@ pub fn sandbox_setup(folders: &Folders, remove: bool, yes: bool) -> anyhow::Resu
 pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
     let settings = Settings::load(&folders.home, &folders.root)?;
     let skills = Skills::load(&folders.home, dirs::home_dir().as_deref(), &folders.root);
-    let sandbox = open_sandbox(folders, &settings, &skills).map_err(anyhow::Error::msg);
+    let projects = Projects::new(&folders.home);
+    let project = projects.first_in(&folders.root);
+    let tools = project.map(|project| projects.tools_folder(&project));
+    let tools = tools.transpose().map_err(anyhow::Error::msg)?;
+    let sandbox = open_sandbox(folders, &settings, &skills, tools.clone());
+    let sandbox = sandbox.map_err(anyhow::Error::msg);
     let sandbox = sandbox.context("the sandbox does not work here")?;
     if command.is_empty() {
         println!("The sandbox works here. Commands can write only to:");
         println!("  {}", folders.root.display());
         for folder in &settings.sandbox.write {
             println!("  {}", folder.display());
+        }
+        if let Some(tools) = &tools {
+            println!("  {}, for downloaded tools", tools.display());
         }
         println!("  a temporary folder, which commands outside the sandbox share");
         if sandbox.limits_reading() {
@@ -713,6 +732,9 @@ pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
         .into_std();
     for name in auth::SECRET_VARIABLES {
         command.env_remove(name);
+    }
+    if let Some(tools) = tools {
+        command.env(TOOLS_VARIABLE, tools);
     }
     let status = command.stdin(Stdio::null()).status()?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());

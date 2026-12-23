@@ -19,7 +19,7 @@
 //! The temporary folder has a third identity, because all copies of a project share it. Next to it
 //! is a folder that commands get as `APPDATA` and `LOCALAPPDATA`, since many programs do not even
 //! start if they cannot save their settings there. The tools that are installed in the real folders
-//! are linked in it.
+//! are linked in it. The folder for downloaded tools has an identity of its own for the same reason.
 //!
 //! Such a token has to be made in the process that starts the command, so Pony starts itself with
 //! [`HELPER`] first.
@@ -139,6 +139,8 @@ const TOOLS: [&str; 16] = [
 const KEYS: [&str; 2] = [".cargo/credentials.toml", ".cargo/credentials"];
 /// Tells the helper where the folders are that commands have for themselves.
 const OWN: &str = "PONY_SANDBOX_OWN";
+/// Tells the helper where the folder for downloaded tools is.
+const KEPT: &str = "PONY_SANDBOX_TOOLS";
 /// The folders in `AppData` that programs use, and the variables that name them.
 const DATA: [(&str, &str); 2] = [("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")];
 /// Marks the group that stands for the logon session.
@@ -237,7 +239,8 @@ impl System {
     pub fn closed_path(&self, options: &Options, temp: &Path, text: &str) -> Option<String> {
         let mut open = self.tools();
         open.extend([options.root.clone(), own(temp).to_owned()]);
-        open.extend(options.write.iter().chain(&options.read).cloned());
+        let more = options.write.iter().chain(&options.read);
+        open.extend(more.chain(&options.tools).cloned());
         let open = open.iter().map(|path| path.to_string_lossy().into_owned());
         let profile = self.profile.as_ref()?.to_str()?;
         paths::closed(text, profile, &open.collect::<Vec<_>>())
@@ -263,6 +266,11 @@ impl System {
                 &options.home,
             )?;
         }
+        if let Some(tools) = &options.tools {
+            let kept = Sid::parse(&identity(tools))?;
+            let sids: Vec<_> = [&kept].into_iter().chain(&user).collect();
+            open(&sids, "tools", tools, PROJECT_ACCESS, &options.home)?;
+        }
         for path in options.read.iter().cloned().chain(self.tools()) {
             // Some of these may belong to someone else. Then they stay closed.
             let _ = open(&readers, "read", &path, READ_ACCESS, &options.home);
@@ -280,6 +288,7 @@ impl System {
                 .chain([&options.root])
                 .map(PathBuf::as_path)
                 .chain([own(temp)])
+                .chain(options.tools.as_deref())
             {
                 let above = path.ancestors().skip(1);
                 for folder in above.take_while(|folder| folder.starts_with(profile)) {
@@ -328,10 +337,14 @@ impl System {
         paths
     }
 
-    pub fn command(&self, _: &Options, temp: &Path, _: &[PathBuf]) -> Command {
+    pub fn command(&self, options: &Options, temp: &Path, _: &[PathBuf]) -> Command {
         let mut command = Command::new(&self.program);
         // The helper itself still needs the real folders, for the password of the sandbox user.
         command.env(OWN, own(temp));
+        match &options.tools {
+            Some(tools) => command.env(KEPT, tools),
+            None => command.env_remove(KEPT),
+        };
         command.arg(HELPER);
         if self.account.is_ok() {
             command.arg("--as-user");
@@ -698,7 +711,12 @@ fn run_restricted(identity: &str, args: impl Iterator<Item = OsString>) -> io::R
         }
     }
 
-    let token = token(identity, own.as_deref())?;
+    let kept = env::var_os(KEPT).map(PathBuf::from);
+    // SAFETY: this process has no other threads.
+    unsafe { env::remove_var(KEPT) };
+
+    let shared: Vec<_> = [&own, &kept].into_iter().flatten().collect();
+    let token = token(identity, &shared)?;
     let desktop = Desktop::new(&token.descriptor)?;
     let job = job()?;
     let handles = standard_handles()?;
@@ -782,7 +800,7 @@ struct Token {
     descriptor: Local,
 }
 
-fn token(project: &str, session: Option<&Path>) -> io::Result<Token> {
+fn token(project: &str, shared: &[&PathBuf]) -> io::Result<Token> {
     let mut own = null_mut();
     let access = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT;
     // SAFETY: `own` receives a handle that `Handle` closes.
@@ -810,7 +828,7 @@ fn token(project: &str, session: Option<&Path>) -> io::Result<Token> {
     }
     allowed.extend(COMMON.map(String::from));
     allowed.push(reader());
-    allowed.extend(session.map(identity));
+    allowed.extend(shared.iter().map(|folder| identity(folder)));
     let mut descriptor = null_mut();
     // SAFETY: the text ends with a zero, and `Local` frees the result.
     check(unsafe {

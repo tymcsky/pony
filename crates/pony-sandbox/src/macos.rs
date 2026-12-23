@@ -115,6 +115,15 @@ impl System {
             )
             .unwrap();
         }
+        // Pony's own folder can be protected, and holds this one.
+        if let Some(tools) = &options.tools {
+            writeln!(
+                profile,
+                "(allow file-write* (subpath (param \"{}\")))",
+                name(tools)
+            )
+            .unwrap();
+        }
         // Moving a folder away would also move what is protected in it.
         for path in [options.root.join(".git"), options.root.clone()] {
             writeln!(

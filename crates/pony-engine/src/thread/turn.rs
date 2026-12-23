@@ -41,6 +41,7 @@ use crate::{
     hooks::{HookEvent, Outcome},
     instructions,
     permissions::Verdict,
+    projects::news::News,
     prompt,
     server::Server,
     settings::ModelSettings,
@@ -91,6 +92,8 @@ pub struct Worker {
     pub told: Mutex<Option<Mode>>,
     /// Things that happened between turns and that the model has to know.
     pub notes: Vec<String>,
+    /// What the model knows about the shared files of the project.
+    pub news: News,
     /// How many tokens the conversation had after the last reply. 0 if that is not known.
     pub used: u64,
     /// Whether the model can see pictures. `None` if that is not known.
@@ -271,6 +274,7 @@ impl Worker {
         self.steer = Steer::resume(&self.messages);
         self.used = 0;
         self.notes.clear();
+        self.news.forget();
         let told = match self.messages.is_empty() {
             true => {
                 let context = &self.config.context;
@@ -988,6 +992,10 @@ impl Worker {
                 .iter()
                 .flat_map(|input| project.mentions(&input.text));
             self.notes.extend(meant);
+            let tools = self.config.context.tools.as_deref();
+            let opening = self.opening.is_some();
+            let news = self.news.take(project, tools, opening, &self.messages);
+            self.notes.extend(news);
         }
         if !blocks.is_empty() || !inputs.is_empty() {
             blocks.extend(self.take_notes());

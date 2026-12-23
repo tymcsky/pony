@@ -230,6 +230,10 @@ pony project delete "Trail map"
   A folder can have more of them. New sessions then belong to the oldest one, unless you choose another.
 - When Pony makes something worth keeping, such as a plan or a report, it saves that as an artifact of
   the project. Later sessions can read it, and you name one with `@release-plan.md` in a message.
+- What Pony downloads for a project, such as a compiler or a game engine, goes into its `tools` folder and stays
+  there. Every session and agent of the project is told which programs and files are there, and open sessions
+  hear about new ones, so nothing has to be downloaded or searched for again. Commands find the folder as
+  `PONY_TOOLS`. Pony never empties it, so delete there what you no longer need.
 - The app groups sessions by project, and you can move a session into another one. The list shows the latest five of each, and those that work or
   need you. The arrow beside a name folds its sessions away. A session that you move gets the instructions with its next
   message.
@@ -553,7 +557,7 @@ screen, the errors, and what changed after each click and key.
 ## Sandbox
 
 Rules decide whether a command runs. The sandbox limits what it can do then: it can change only
-the project and a temporary folder of the session. Inside the project, `.pony` and the files that make Git run
+the project, the project's folder for downloaded tools and a temporary folder of the session. Inside the project, `.pony` and the files that make Git run
 programs (`.git/hooks` and `.git/config`) stay read-only.
 
 | System | Method | Network |
@@ -573,10 +577,10 @@ command in it. If there is no sandbox, Pony says so when it starts.
   that, such as in `C:\ProgramData`.
 - A command that needs more, such as `npm install` or `git push`, can ask to run outside the
   sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
-- Commands outside the sandbox get the same temporary folder, so that a tool that one of them
-  downloads can be used inside. Pony deletes the folder when the session is closed. Commands in the
-  sandbox can change what is in it, as they can in the project. Think of that before you allow a
-  command that runs something from there.
+- Commands outside the sandbox get the same two folders, so that a tool that one of them downloads can
+  be used inside. Pony deletes the temporary folder when the session is closed, and keeps the
+  [tools](#projects). Commands in the sandbox can change what is in both, as they can in the project.
+  Think of that before you allow a command that runs something from there.
 - On Windows, programs in the sandbox find an empty folder of the session in place of `AppData`, so
   they can save settings, but do not see your own. Installed tools such as those of npm are linked
   in it. A few programs ask Windows for the folder instead of reading `APPDATA`. They still cannot
