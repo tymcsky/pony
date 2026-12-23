@@ -2,7 +2,7 @@ use pony_protocol::{Aside, AsideState, Mode, ToolStatus};
 use serde_json::json;
 
 use super::{
-    tests::{Client, Fixture, Step, results, write},
+    tests::{Client, Fixture, Script, Step, results, write},
     *,
 };
 use crate::Rules;
@@ -49,6 +49,63 @@ async fn auto_mode_asks_only_about_what_the_check_does_not_like() {
     // The conversation does not grow by the checks, but their cost counts.
     assert_eq!(requests[3].len(), 5);
     assert_eq!(client.thread.totals().usage.input, 7_000_000);
+}
+
+fn with_slots(slots: Option<usize>, steps: Vec<Step>) -> Fixture {
+    let mut f = Fixture::new(vec![]);
+    f.script = Arc::new(Script {
+        steps: Mutex::new(steps.into()),
+        slots,
+        ..Script::default()
+    });
+    f
+}
+
+#[tokio::test]
+async fn checks_take_the_place_of_only_one_conversation() {
+    // A server without a limit has no such places.
+    for (slots, at_once) in [(Some(2), 1), (None, 2)] {
+        let read = |path: &str| ("read_file", json!({ "path": path }));
+        let f = with_slots(
+            slots,
+            vec![
+                Step::Call(vec![read("../c.txt"), read("../d.txt")]),
+                Step::Late("ALLOW"),
+                Step::Late("ALLOW"),
+                Step::Say("Done."),
+            ],
+        );
+        let mut client = in_auto(&f);
+        client.say("read the files");
+        let (_, events) = client.turn().await;
+        assert_eq!(asks(&events), 0);
+        assert_eq!(
+            (f.requests().len(), f.script.late.lock().unwrap().1),
+            (4, at_once)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_thread_keeps_its_place_while_a_call_is_checked() {
+    let f = with_slots(
+        Some(1),
+        vec![
+            shell("sort a.txt -o a.txt"),
+            Step::Late("ALLOW"),
+            Step::Late("Done."),
+        ],
+    );
+    let config = f.config();
+    let lane = config.server.lane.clone();
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("sort the file");
+    let checking = |event: &Event| matches!(event, Event::Activity { message } if message.starts_with("Checking"));
+    client.until(checking).await;
+    // Another agent wants the server, but the call is short.
+    let _permit = lane.enter("other", false, || {}).await;
+    assert_eq!(f.requests().len(), 3);
 }
 
 #[tokio::test]

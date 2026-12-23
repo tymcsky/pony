@@ -8,7 +8,7 @@ use pony_protocol::{
     model::{Message, ToolSpec},
 };
 use pony_providers::{ModelReply, ModelRequest, StreamPart, cost_usd};
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::{OwnedMutexGuard, mpsc::unbounded_channel};
 use tokio_util::sync::CancellationToken;
 
 use super::{Shared, ThreadConfig};
@@ -43,6 +43,9 @@ pub struct Question<'a> {
     pub last_thought: &'static str,
     /// Whether it waits until nobody else uses the server, and stops once somebody else needs it.
     pub gives_way: bool,
+    /// Whether the thread goes on with its work right after this, so that it should keep its place in
+    /// front of the server.
+    pub comes_back: bool,
 }
 
 impl Asker {
@@ -54,6 +57,13 @@ impl Asker {
             home: config.home.clone(),
             parent: config.parent.as_ref().map(|parent| parent.shared.clone()),
         }
+    }
+
+    /// Waits for the turn to check a call with this model.
+    pub async fn turn_to_check(&self, model: &str) -> Option<OwnedMutexGuard<()>> {
+        let found = find_server(&self.server, &self.other_servers, &self.models, model);
+        // The request says why there is no server.
+        found.ok()?.0.lane.check().await
     }
 
     /// Asks once. `None` means that it was stopped, or gave way.
@@ -75,6 +85,7 @@ impl Asker {
             max_thinking,
             last_thought,
             gives_way,
+            comes_back,
         } = question;
         let (server, model_name) =
             find_server(&self.server, &self.other_servers, &self.models, model)?;
@@ -94,7 +105,7 @@ impl Asker {
             max_output: Some(MAX_OUTPUT),
             tuning,
         };
-        let _permit = tokio::select! {
+        let permit = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(None),
             permit = async {
@@ -120,6 +131,9 @@ impl Asker {
             on_part(part);
         }
         let reply = reply.map_err(|error| error.to_string())?;
+        if comes_back {
+            permit.keep();
+        }
         self.record_usage(shared, model, &reply, true);
         Ok(Some(reply))
     }
