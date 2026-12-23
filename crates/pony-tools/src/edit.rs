@@ -248,7 +248,7 @@ impl Action for Change {
                  matters for what you do.]\n",
             );
         } else {
-            context.mark_seen(&self.path, self.after);
+            context.mark_written(&self.path, self.after, self.before.is_none());
         }
         ToolOutput::ok(result)
     }

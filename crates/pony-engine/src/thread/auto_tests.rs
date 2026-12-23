@@ -51,6 +51,31 @@ async fn auto_mode_asks_only_about_what_the_check_does_not_like() {
     assert_eq!(client.thread.totals().usage.input, 7_000_000);
 }
 
+#[tokio::test]
+async fn a_file_that_the_agent_made_is_deleted_without_a_question() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![write("test.gd")]),
+        shell("sort test.gd -o test.gd; rm test.gd"),
+        Step::Say("ALLOW"),
+        Step::Call(vec![write("test.gd")]),
+        shell("rm test.gd"),
+        shell("rm a.txt"),
+        Step::Say("ASK: deletes a.txt"),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("test it");
+    let approval = client.approval().await;
+    assert_eq!(approval.reason, "Deletes a.txt");
+    client.decide(&approval.id, Decision::Deny { reason: None });
+    client.turn().await;
+    assert!(f.root.join("a.txt").exists() && !f.root.join("test.gd").exists());
+    // The check of the longer command was told whose file it is.
+    let requests = f.requests();
+    assert_eq!(requests.len(), 8);
+    assert!(requests[2][0].text().contains("in this session"));
+}
+
 fn with_slots(slots: Option<usize>, steps: Vec<Step>) -> Fixture {
     let mut f = Fixture::new(vec![]);
     f.script = Arc::new(Script {

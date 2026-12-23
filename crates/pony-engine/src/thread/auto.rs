@@ -21,6 +21,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(90);
 const MAX_CALL_BYTES: usize = 12_000;
 /// How many of the user's last messages the check gets, and how much of each.
 const MESSAGES: usize = 8;
+const MAX_OWN_FILES: usize = 40;
 const MESSAGE_BYTES: usize = 2_000;
 
 pub enum Checked {
@@ -131,6 +132,21 @@ impl Worker {
             let notes = self.config.auto.notes.join("\n- ");
             text.push_str(&format!(
                 "\nThe person said about all projects:\n- {notes}\n"
+            ));
+        }
+        let context = &self.config.context;
+        let own = context.own_files();
+        let own: Vec<_> = own
+            .iter()
+            .map(|path| pony_tools::paths::display(&context.root, path))
+            .filter(|name| !name.contains(['<', '>', '\n']))
+            .take(MAX_OWN_FILES)
+            .collect();
+        if !own.is_empty() {
+            text.push_str(&format!(
+                "\nPony knows that the agent itself made these files in this session. It may delete \
+                 or replace them:\n- {}\n",
+                own.join("\n- ")
             ));
         }
         text.push_str(&format!("\n<call>\n{call}\n</call>\n\nALLOW or ASK?"));

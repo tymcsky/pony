@@ -13,8 +13,10 @@ use std::collections::HashMap;
 /// absolute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read {
-    /// A file, or the names in a folder.
+    /// A file.
     Path(String),
+    /// Only the names in a folder, or whether something is there.
+    Names(String),
     /// The contents of the files in a folder.
     Contents(Files),
     /// The words of a Git command.
@@ -1102,7 +1104,7 @@ impl<'a> Parser<'a> {
                 let mut found = Vec::new();
                 for path in paths {
                     let mut files = self.files(&path)?;
-                    self.reads.push(Read::Path(files.base.clone()));
+                    self.reads.push(Read::Names(files.base.clone()));
                     if name == "get-childitem" {
                         // A wildcard also finds folders, and then the files in them are listed.
                         files.deep |= deep || files.names.is_some();
@@ -1120,7 +1122,7 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 for path in known_path(&mut options, false)? {
-                    self.reads.push(Read::Path(self.files(&path)?.base));
+                    self.reads.push(Read::Names(self.files(&path)?.base));
                 }
                 Some(Value::Other)
             }
@@ -1321,7 +1323,8 @@ mod tests {
             "foreach ($f in Get-ChildItem crates) { if ($f.PSIsContainer) { $f.Name } else { $f.FullName.Replace('a', 'b') } }",
             "ls crates -ErrorAction SilentlyContinue 2>$null | measure | % { $_.Count }",
         ] {
-            assert_eq!(reads(script), Some(vec![path("crates")]), "{script}");
+            let names = Read::Names("crates".into());
+            assert_eq!(reads(script), Some(vec![names]), "{script}");
         }
     }
 
@@ -1367,7 +1370,7 @@ mod tests {
             } else {
                 "src"
             };
-            let expected = vec![path(base), contents(base, true, names)];
+            let expected = vec![Read::Names(base.into()), contents(base, true, names)];
             assert_eq!(reads(script), Some(expected), "{script}");
         }
         assert_eq!(

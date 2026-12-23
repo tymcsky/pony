@@ -11,6 +11,7 @@ mod downloads;
 mod edit;
 mod foreground;
 mod github;
+mod hang;
 mod input;
 mod kept;
 mod outcome;
@@ -27,7 +28,7 @@ mod web;
 mod web_search;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -73,6 +74,8 @@ pub struct ToolContext {
     max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// The files that were not there before a tool wrote them.
+    made: Mutex<HashSet<PathBuf>>,
 }
 
 impl ToolContext {
@@ -88,6 +91,7 @@ impl ToolContext {
             sees: AtomicBool::new(false),
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
+            made: Mutex::default(),
         }
     }
 
@@ -118,6 +122,18 @@ impl ToolContext {
     }
 
     fn mark_seen(&self, path: &Path, bytes: Vec<u8>) {
+        // Somebody else has worked on it, so it is no longer only the model's.
+        if self.was_seen(path, &bytes) == Some(false) {
+            self.made.lock().unwrap().remove(path);
+        }
+        self.seen.lock().unwrap().insert(path.into(), bytes);
+    }
+
+    /// Notes what a tool wrote. `is_new` says that there was no such file before.
+    fn mark_written(&self, path: &Path, bytes: Vec<u8>, is_new: bool) {
+        if is_new {
+            self.made.lock().unwrap().insert(path.into());
+        }
         self.seen.lock().unwrap().insert(path.into(), bytes);
     }
 
@@ -127,6 +143,14 @@ impl ToolContext {
         let same = |(path, bytes): &(&PathBuf, &Vec<u8>)| is_same(path, bytes);
         let mut files: Vec<_> = seen.iter().filter(same).map(|(p, _)| p.clone()).collect();
         files.sort();
+        files
+    }
+
+    /// The files that the model made itself in this session, and that nobody else has changed since.
+    pub fn own_files(&self) -> Vec<PathBuf> {
+        let made = self.made.lock().unwrap();
+        let mut files = self.unchanged_files();
+        files.retain(|path| made.contains(path));
         files
     }
 

@@ -16,6 +16,7 @@ use crate::{
     Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip_and_keep,
     downloads::Downloads,
     foreground::{self, Waited},
+    hang::{self, Watch},
     outcome, parse,
     process::End,
 };
@@ -604,9 +605,10 @@ impl Action for Run {
             };
         }
         let known = context.unchanged_files();
+        let watch = Watch::of(&self.command, &context.root);
         let started = Instant::now();
         let cancel = context.background.cancel_token();
-        let waited = foreground::wait(command, self.timeout, &cancel, &running).await;
+        let waited = foreground::wait(command, self.timeout, watch, &cancel, &running).await;
         let (waited, printed) = match waited {
             Ok(waited) => waited,
             Err(error) => return ToolOutput::error(format!("Cannot run the command: {error}")),
@@ -634,12 +636,20 @@ impl Action for Run {
                     return ToolOutput::ok(format!(
                         "{text}[It still runs after {seconds} seconds, so it goes on as background \
                          command {id}. {} If it hangs or is no longer needed, use \
-                         stop_background.]{changes}",
-                        jobs.how_to_wait()
+                         stop_background.{}]{changes}",
+                        jobs.how_to_wait(),
+                        hang::hint(&self.command)
                     ));
                 }
                 format!("[stopped after {seconds} seconds]")
             }
+            Waited::Failed(error) => format!(
+                "[stopped after {:.0} seconds, because the script failed and Godot then went on without \
+                 printing anything: {error}\nWhat comes after Godot in the command did not run. Fix the \
+                 error. A test ends at once if it prints what is wrong and calls quit(1), instead of \
+                 using assert. If it was still at work, run it with background.]",
+                started.elapsed().as_secs_f32()
+            ),
             Waited::Ended(End::Exited(status)) => {
                 let shell = context.shell.kind;
                 let outcome = outcome::describe(&self.command, shell, status, &text);
@@ -785,6 +795,15 @@ mod tests {
         ] {
             assert_eq!(and_then(script), None, "{script}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_godot_test_does_not_use_up_its_time() {
+        let started = Instant::now();
+        let output = run("echo 'SCRIPT ERROR: Assertion failed.'; sleep 100 # godot -s t.gd").await;
+        assert!(output.is_error, "{}", output.text);
+        assert!(output.text.contains("the script failed"), "{}", output.text);
+        assert!(started.elapsed() < Duration::from_secs(90));
     }
 
     #[tokio::test]
