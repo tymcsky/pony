@@ -1,6 +1,7 @@
 //! The agent loop.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
@@ -26,6 +27,7 @@ use super::{
     Approvals, History, Input, Job, Shared, ThreadConfig, Totals,
     asker::Asker,
     auto::Checked,
+    pictures,
     steer::{Course, Steer},
 };
 use crate::{
@@ -102,6 +104,8 @@ pub struct Worker {
 struct Failure {
     message: String,
     too_long: bool,
+    /// Whether the server could not take a picture.
+    is_picture: bool,
 }
 
 /// What a request is for.
@@ -298,6 +302,7 @@ impl Worker {
             .and_then(|settings| settings.images)
             .or(sees);
         self.config.context.show_images(self.sees == Some(true));
+        self.publish();
         let limit = own.or(known).or(self.config.context_tokens);
         *self.shared.limit.lock().unwrap() = limit;
         self.sized_for = model;
@@ -309,7 +314,8 @@ impl Worker {
             Block::Text { text } | Block::ToolResult { text, .. } => text.len(),
             _ => 0,
         });
-        self.used + len.sum::<usize>() as u64 / 3
+        let pictures = pictures::count(results) as u64 * pictures::TOKENS;
+        self.used + pictures + len.sum::<usize>() as u64 / 3
     }
 
     /// Whether the next request, with these new results, could be too long.
@@ -607,6 +613,7 @@ impl Worker {
                               with /clear."
                         .into(),
                     too_long: true,
+                    is_picture: false,
                 }),
                 reply => reply,
             };
@@ -619,6 +626,17 @@ impl Worker {
                         TurnStatus::Interrupted => return Ok(TurnStatus::Interrupted),
                         _ => continue,
                     }
+                }
+                // It would refuse the picture each time, and with it the whole conversation.
+                Err(error) if error.is_picture && pictures::leave_out(&mut self.messages) > 0 => {
+                    self.publish();
+                    let message = format!(
+                        "The model goes on without the pictures in this conversation, because the \
+                         server did not take them. {}",
+                        error.message
+                    );
+                    self.shared.hub.notice(NoticeLevel::Warning, message);
+                    continue;
                 }
                 Err(error) => return Err(error.message),
             };
@@ -822,7 +840,11 @@ impl Worker {
 
     /// Shows the conversation to the side chat.
     fn publish(&self) {
-        *self.shared.seen.lock().unwrap() = Arc::new(self.messages.clone());
+        let mut messages = self.messages.clone();
+        if self.sees == Some(false) {
+            pictures::leave_out(&mut messages);
+        }
+        *self.shared.seen.lock().unwrap() = Arc::new(messages);
     }
 
     fn push(&mut self, message: Message) -> Result<(), String> {
@@ -911,6 +933,10 @@ impl Worker {
         if !blocks.is_empty() || !inputs.is_empty() {
             blocks.extend(self.take_notes());
         }
+        if self.sees == Some(false) && inputs.iter().any(|input| !input.images.is_empty()) {
+            let message = "This model cannot see pictures, so it only hears that there was one.";
+            self.shared.hub.notice(NoticeLevel::Warning, message);
+        }
         for input in inputs {
             if let Some(text) = self.opening.take() {
                 blocks.push(Block::Text { text });
@@ -937,6 +963,12 @@ impl Worker {
     ) -> Result<Option<ModelReply>, Failure> {
         let hub = &self.shared.hub;
         let quiet = purpose != Purpose::Turn;
+        // They stay in the conversation, for a change back to a model that sees them.
+        let mut seen = Cow::Borrowed(messages);
+        if self.sees == Some(false) && messages.iter().any(|m| pictures::count(&m.content) > 0) {
+            pictures::leave_out(seen.to_mut());
+        }
+        let messages = &*seen;
         // Without the conversation, tools would only mislead the model.
         let (system, tools) = match purpose {
             Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
@@ -948,6 +980,7 @@ impl Worker {
             let (server, name) = self.config.server(&model).map_err(|message| Failure {
                 message,
                 too_long: false,
+                is_picture: false,
             })?;
             let request = ModelRequest {
                 model: name,
@@ -1008,6 +1041,7 @@ impl Worker {
                         _ => error.to_string(),
                     },
                     too_long: error.too_long,
+                    is_picture: pictures::is_refusal(&error),
                 });
             }
             drop(permit);
@@ -1487,7 +1521,7 @@ fn has_page(root: &Path) -> bool {
     files.iter().any(|file| root.join(file).is_file())
 }
 
-/// How many bytes the results before the last few steps have, apart from short ones, and with
+/// How many bytes the results before the last few steps have, apart from short texts, and with
 /// `thoughts` also most of what the model thought there. With `drop`, they go.
 fn old_parts(messages: &mut [Message], thoughts: bool, drop: bool) -> usize {
     let has_results = |message: &Message| {
@@ -1504,13 +1538,22 @@ fn old_parts(messages: &mut [Message], thoughts: bool, drop: bool) -> usize {
             bytes += shorten_reasoning(message, KEPT_THOUGHT_BYTES, drop);
         }
         for block in &mut message.content {
-            if let Block::ToolResult { text, image, .. } = block
-                && text.len() > SHORT_OLD_BYTES
-            {
+            let Block::ToolResult { text, image, .. } = block else {
+                continue;
+            };
+            let is_long = text.len() > SHORT_OLD_BYTES;
+            if is_long {
                 bytes += text.len() - DROPPED.len();
-                if drop {
-                    *text = DROPPED.into();
-                    *image = None;
+            }
+            if image.is_some() {
+                // The caller counts four bytes for each token.
+                bytes += pictures::TOKENS as usize * 4;
+            }
+            if drop {
+                match image.take() {
+                    _ if is_long => *text = DROPPED.into(),
+                    Some(_) => text.push_str(pictures::DROPPED),
+                    None => {}
                 }
             }
         }
