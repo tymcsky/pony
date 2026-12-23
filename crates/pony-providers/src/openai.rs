@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    model_info, server_context, server_slots,
+    model_info, server_context, server_file, server_slots,
 };
 
 const NAME: &str = "openai";
@@ -209,6 +209,13 @@ impl Provider for OpenAi {
             return Some(sees);
         }
         self.listed(model).await?.sees
+    }
+
+    async fn model_file(&self) -> Option<String> {
+        if self.base_url == BASE_URL {
+            return None;
+        }
+        server_file(&self.props().await?)
     }
 
     async fn parallel_requests(&self) -> Option<usize> {

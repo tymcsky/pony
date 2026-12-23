@@ -7,6 +7,7 @@ mod bring;
 mod context;
 mod finish;
 mod hub;
+mod offer;
 mod own_turns;
 mod pictures;
 mod repeats;
@@ -50,6 +51,7 @@ use aside::SideChat;
 use asker::Asker;
 use finish::Looks;
 use hub::Hub;
+use offer::Offers;
 use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
@@ -491,13 +493,10 @@ impl Thread {
         {
             meta.tools.push(spec);
         }
-        let aside = Arc::new(SideChat::new(
-            asker.clone(),
-            meta.id.clone(),
-            meta.system.clone(),
-            meta.tools.clone(),
-        ));
         let tools = offered_tools(&config.tools, &meta.tools);
+        let offers = Arc::new(Offers::new(meta.system, meta.tools));
+        let aside = SideChat::new(asker.clone(), meta.id.clone(), offers.clone());
+        let aside = Arc::new(aside);
         let mut notes = Vec::new();
         if moved && opening.is_none() {
             let offered: Vec<_> = tools.values().cloned().collect();
@@ -515,8 +514,7 @@ impl Thread {
         let worker = Worker {
             session_id: meta.id.clone(),
             tools,
-            specs: meta.tools,
-            system: meta.system,
+            offers,
             config,
             steer: Steer::resume(&messages),
             looks: Looks::default(),
@@ -749,8 +747,14 @@ impl Thread {
     /// What fills the context, if the last request and its reply had `used` tokens.
     pub fn context_use(&self, used: u64) -> ContextUse {
         let messages = self.shared.seen.lock().unwrap().clone();
-        let (system, tools) = self.aside.fixed();
-        context::measure(system, tools, &messages, used, self.context_limit())
+        let offer = self.aside.offer();
+        context::measure(
+            &offer.system,
+            &offer.tools,
+            &messages,
+            used,
+            self.context_limit(),
+        )
     }
 
     /// The commands that run in the background.
@@ -967,6 +971,8 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod allowed_tests;
 #[cfg(test)]
 mod auto_tests;
 #[cfg(test)]

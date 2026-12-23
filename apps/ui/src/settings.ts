@@ -119,6 +119,8 @@ export interface ModelForm {
   effort: string;
   /** `true`, `false` or empty. */
   images: string;
+  /** Whether sub-agents can work with it, and next to it on its server. */
+  subAgents: boolean;
   numbers: Record<ModelNumber, string>;
 }
 
@@ -179,6 +181,7 @@ export function modelForm(name: string, table: Table): ModelForm {
     more: joinWords(more),
     effort: table.effort ?? "",
     images: String(table.images ?? ""),
+    subAgents: table.sub_agents !== false,
     numbers: Object.fromEntries(MODEL_NUMBERS.map((key) => [key, String(table[key] ?? "")])) as Record<ModelNumber, string>,
   };
 }
@@ -217,6 +220,7 @@ export function modelTable(form: ModelForm, before: Table): Table {
   put("model", form.model.trim());
   put("effort", form.effort);
   put("images", form.images && form.images === "true");
+  if (form.subAgents !== (before.sub_agents !== false)) put("sub_agents", form.subAgents ? undefined : false);
   for (const key of MODEL_NUMBERS) {
     const text = form.numbers[key].trim();
     const value = Number(text);

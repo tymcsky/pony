@@ -1,9 +1,11 @@
 // The one place that says which model does what. A single session, project or task can choose another one.
+import type { LocalStatus } from "../../api";
 import type { Table } from "../../settings";
 import { useSetting, useValues } from "../../settingsStore";
+import { WorksAlone } from "./WorksAlone";
 import { effortOptions, ModelSelect, Row, Section, Select } from "./fields";
 
-export function ModelRoles() {
+export function ModelRoles({ local }: { local: LocalStatus | null }) {
   const values = useValues();
   const [model, putModel] = useSetting("model");
   const [effort, putEffort] = useSetting("effort");
@@ -30,6 +32,7 @@ export function ModelRoles() {
           )}
         </Row>
       )}
+      {values.agents?.enabled !== false && <WorksAlone values={values} local={local} />}
       <SameAddress model={model} agentModel={agentModel} models={values.models ?? {}} />
       <Row label="Checks in auto mode" hint="Decides which calls you are asked about. A small, fast one is enough.">
         {(id) => <ModelSelect id={id} value={checker ?? ""} normal="Same as the session" onChange={putChecker} />}

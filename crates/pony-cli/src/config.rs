@@ -180,6 +180,11 @@ const KEYS: &[(&str, Kind, &str)] = &[
         Number,
         "how many requests that server takes at once",
     ),
+    (
+        "models.<name>.sub_agents",
+        Switch,
+        "whether sub-agents can use it, and work next to it on its server",
+    ),
     ("models.<name>.effort", Text, "how hard this model works"),
     (
         "models.<name>.context_tokens",

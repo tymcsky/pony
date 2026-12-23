@@ -43,6 +43,10 @@ pub struct Script {
     /// What the server says about pictures.
     pub sees: Mutex<Option<bool>>,
     pub requests: Mutex<Vec<Vec<Message>>>,
+    /// The system prompt and the names of the tools in each request.
+    pub offers: Mutex<Vec<(String, Vec<String>)>>,
+    /// What the server says about the model that it has loaded.
+    pub model_file: Option<String>,
     /// How many late answers are being written now, and how many there were at most.
     pub late: Mutex<(usize, usize)>,
 }
@@ -60,6 +64,10 @@ impl Provider for Script {
     async fn context_size(&self, model: &str) -> Option<u64> {
         let size = model.strip_prefix("size-");
         size.or(model.strip_prefix("true-size-"))?.parse().ok()
+    }
+
+    async fn model_file(&self) -> Option<String> {
+        self.model_file.clone()
     }
 
     async fn parallel_requests(&self) -> Option<usize> {
@@ -85,6 +93,9 @@ impl Provider for Script {
             requests.push(request.messages.to_vec());
             requests.len()
         };
+        let names = request.tools.iter().map(|tool| tool.name.clone());
+        let offer = (request.system.to_owned(), names.collect());
+        self.offers.lock().unwrap().push(offer);
         let first = request.messages[0].text();
         let step = {
             let mut roles = self.roles.lock().unwrap();
