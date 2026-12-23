@@ -15,7 +15,8 @@ function Shown({ id }: { id: string }) {
   const [context, setContext] = useState<ContextUse>();
   const [problem, setProblem] = useState("");
   const used = useStore((state) => state.views[id]?.contextUsed);
-  const idle = useStore((state) => state.views[id]?.workingSince == null);
+  // Also when only its agents still work, Pony cannot do this.
+  const idle = useStore((state) => state.sessions[id]?.state === "idle" && state.views[id]?.workingSince == null);
   useEffect(() => dialog.current?.showModal(), []);
   // It grows while Pony works.
   useEffect(() => {
@@ -64,16 +65,22 @@ function Shown({ id }: { id: string }) {
             {context.parts.map(({ name, tokens }) => row(name, tokens))}
             {free !== null && row("Free", free)}
           </ul>
-          <button
-            type="button"
-            disabled={!idle}
-            onClick={() => {
-              void send(id, { type: "compact" });
-              close();
-            }}
-          >
-            Summarize to make room
-          </button>
+          <p>
+            {context.limit
+              ? "Pony makes room by itself before this is full. It drops old results first, and then replaces the conversation with a summary."
+              : "Pony does not know how much this model can take, so it makes room once the server refuses a request. You can set the limit in the settings of the model."}
+          </p>
+          {idle && context.used > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                void send(id, { type: "compact" });
+                close();
+              }}
+            >
+              Summarize now
+            </button>
+          )}
         </>
       )}
     </dialog>

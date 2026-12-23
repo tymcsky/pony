@@ -401,7 +401,7 @@ context_tokens = 32768
 ```
 
 `/context` shows what fills the conversation, such as files that Pony read, the output of commands and
-the descriptions of tools. In the app, click on the percentage below the message. The server only counts
+the descriptions of tools. In the app, click on the percentage below the message. A summary at once is there too. The server only counts
 all tokens together, so the parts are estimates.
 
 A model with little room gets long files and results in smaller parts, and at up to 100K tokens one

@@ -325,7 +325,7 @@ function Main() {
 }
 
 function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) {
-  const { active, agent, pane, paneWide, rail, detail, views, naming } = useStore();
+  const { active, pane, paneWide, rail, detail, views, naming } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const project = useOwnProject();
   const changes = useStore((state) => (session ? state.changes[placeOf(session)] : undefined));
@@ -381,18 +381,6 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
         items={[
           ...(session
             ? [...sessionMenu(session), "line" as const]
-            : []),
-          ...(agents.length > 0
-            ? [
-                { heading: "Agents" },
-                ...agents.map(({ id, name, state }) => ({
-                  label: name,
-                  hint: state,
-                  checked: id === agent,
-                  onPick: () => openAgent(id === agent ? null : id),
-                })),
-                "line" as const,
-              ]
             : []),
           ...IN_MENU.filter(fits).map(([id, label, , Icon]) => ({ label, icon: <Icon size={15} />, onPick: () => pick(id) })),
           ...(isPhone ? ["line" as const] : []),

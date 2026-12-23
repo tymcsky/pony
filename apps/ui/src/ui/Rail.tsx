@@ -2,10 +2,10 @@ import { FolderInput, GitBranch, GitCommitHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
 import { latestReview, running, type SessionView } from "../session";
-import { bringBack, call, openFile, openLatestReview, placeOf, send, slashCommands, useStore } from "../store";
+import { bringBack, call, openFile, openLatestReview, placeOf, slashCommands, useStore } from "../store";
 import { AgentList, agentsOf, CommandList, TaskList } from "./Activity";
 import { LineCounts } from "./Diff";
-import { folderName, Meter, shortNumber } from "./parts";
+import { folderName } from "./parts";
 import { Pull } from "./Pull";
 import { leftText } from "./Review";
 
@@ -27,8 +27,8 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
   const added = changes?.files.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = changes?.files.reduce((sum, file) => sum + file.removed, 0) ?? 0;
   const count = (changes?.files.length ?? 0) + (changes?.omitted ?? 0);
-  const used = view.contextUsed || session.context_tokens;
-  const limit = session.context_limit;
+  // These would have to wait for the current work, so they only show up after it.
+  const isIdle = view.workingSince === null;
   const findings = latestReview(view.entries)?.findings ?? [];
   const showChanges = () => useStore.setState({ pane: "changes" });
   return (
@@ -49,9 +49,7 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
               </dd>
             </>
           )}
-          <dt>Runs</dt>
-          <dd>On this computer</dd>
-          {instructions !== undefined && (
+          {(instructions || (instructions === null && isIdle)) && (
             <>
               <dt>Instructions</dt>
               <dd>
@@ -64,7 +62,6 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
                     type="button"
                     className="link"
                     title="Pony looks at the project and writes an AGENTS.md"
-                    disabled={view.workingSince !== null}
                     onClick={() => slashCommands(id).find(({ name }) => name === "init")?.run("")}
                   >
                     Let Pony write them
@@ -73,10 +70,19 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
               </dd>
             </>
           )}
-          {project && (
+          {project && !project.sandboxed && (
             <>
               <dt>Sandbox</dt>
-              <dd className={project.sandboxed ? "" : "warn"}>{project.sandboxed ? "On" : "Off"}</dd>
+              <dd className="warn">Off</dd>
+            </>
+          )}
+          {view.costUsd > 0 && (
+            <>
+              <dt>Cost</dt>
+              <dd title={view.costKnown ? undefined : "Without models of unknown price"}>
+                ${view.costUsd.toFixed(2)}
+                {!view.costKnown && " or more"}
+              </dd>
             </>
           )}
         </dl>
@@ -105,55 +111,25 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
             <button type="button" className="rail-row" onClick={showChanges}>
               {count === 1 ? "1 file" : `${count} files`} <LineCounts added={added} removed={removed} />
             </button>
-            <button
-              type="button"
-              className="rail-action"
-              disabled={view.workingSince !== null}
-              onClick={() => slashCommands(id).find(({ name }) => name === "commit")?.run("")}
-            >
-              <GitCommitHorizontal size={14} /> Commit
-            </button>
+            {isIdle && (
+              <button type="button" className="rail-action" onClick={() => slashCommands(id).find(({ name }) => name === "commit")?.run("")}>
+                <GitCommitHorizontal size={14} /> Commit
+              </button>
+            )}
           </>
         )}
-        {session.copy && (
+        {session.copy && isIdle && (
           <button
             type="button"
             className="rail-action"
             title="Until then, nothing that this session does changes the project (/merge)"
-            disabled={view.workingSince !== null}
             onClick={() => bringBack(id)}
           >
             <FolderInput size={14} /> Bring into the project
           </button>
         )}
       </section>
-      <Pull session={session} busy={view.workingSince !== null} hasChanges={count > 0} />
-      <section>
-        <h2>Context</h2>
-        <div className="context-use">
-          {limit ? <Meter share={used / limit} /> : null}
-          <span>
-            {shortNumber(used)}
-            {limit ? ` of ${shortNumber(limit)}` : ""} tokens
-          </span>
-        </div>
-        {view.costUsd > 0 && (
-          <p>
-            ${view.costUsd.toFixed(2)} so far{view.costKnown ? "" : ", without models of unknown price"}
-          </p>
-        )}
-        <button type="button" className="rail-action" onClick={() => useStore.setState({ contextOpen: true })}>
-          What fills it
-        </button>
-        <button
-          type="button"
-          className="rail-action"
-          disabled={view.workingSince !== null || view.entries.length === 0}
-          onClick={() => void send(id, { type: "compact" })}
-        >
-          Summarize to make room
-        </button>
-      </section>
+      <Pull session={session} busy={!isIdle} hasChanges={count > 0} />
       {view.tasks.length > 0 && (
         <section>
           <h2>Pony's steps</h2>

@@ -244,9 +244,9 @@ try {
     await page.getByLabel("Message", { exact: true }).fill("Let an agent check them");
     await page.keyboard.press("Enter");
     await page.getByText("The agent agrees.").waitFor();
-    // The list beside the chat is hidden in a narrow window, but the menu is always there.
-    await page.getByRole("button", { name: "More", exact: true }).click();
-    await page.getByRole("menuitemradio", { name: /^checker/ }).click();
+    // The list beside the chat is hidden in a narrow window, but this button is always there.
+    await page.getByRole("button", { name: "Tasks and agents" }).click();
+    await page.locator(".activity").getByRole("button", { name: /^checker/ }).click();
     await page.getByText("All sums are right.").waitFor();
     await page.getByLabel("Message to checker").fill("Are you sure?");
     await page.keyboard.press("Enter");
