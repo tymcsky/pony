@@ -277,6 +277,9 @@ from the latest run of [Desktop app](https://github.com/tymcsky/pony/actions/wor
 `main`, under "Artifacts". It is not signed, so Windows warns about it: choose "More info" and "Run
 anyway". It brings its own `pony`, and uses the same settings and sessions as the one in the terminal.
 
+In a folder without Git, the changes are the edits of the session. Each file is listed once, with all that
+changed in it.
+
 Files also open in your own editor: with the button above a file, the one beside each changed file, a
 right click, or Ctrl+click on a file name or a line. Pony finds the usual editors, such as VS Code,
 Cursor, Zed, Notepad++ and those of JetBrains, and most of them go to the right line. The arrow beside
