@@ -26,7 +26,7 @@ import type {
 import { type Comment, commentsMessage } from "./diff";
 import { chosenEditor } from "./editors";
 import { isPhone } from "./platform";
-import { projectOf } from "./projects";
+import { projectIn, projectOf } from "./projects";
 import { closeProjects, loadProjects, openProjects } from "./projectStore";
 import { type Finding, fixMessage, isOpen, keyOf, placeText } from "./review";
 import { applyEvents, emptyView, firstMessage, latestReview, localAddresses, type SessionView, type Turn } from "./session";
@@ -59,6 +59,8 @@ interface Preferences {
   theme: Theme;
   detail: Detail;
   grouping: Grouping;
+  /** The projects and folders whose sessions are folded away in the list. */
+  folded: string[];
   sidebar: boolean;
   sidebarWidth: number;
   rail: boolean;
@@ -149,6 +151,7 @@ const defaults: Preferences = {
   theme: "system",
   detail: "normal",
   grouping: "project",
+  folded: [],
   sidebar: true,
   sidebarWidth: 264,
   rail: true,
@@ -273,8 +276,10 @@ async function refresh() {
       connectionError: null,
     });
     const latest = sessions.toSorted((a, b) => b.updated_ms - a.updated_ms)[0];
-    if (!get().folder && latest) set({ folder: latest.cwd });
+    const isFirst = !get().folder && !!latest;
+    if (isFirst) set({ folder: latest.cwd });
     await loadProjects();
+    if (isFirst) startIn(latest.cwd, projectOf(latest, get().projectList));
     if (!isPhone) set({ terminals: await call("terminal/list", {}) });
   } catch (error) {
     set({ connection: "lost", connectionError: describeError(error) });
@@ -699,7 +704,12 @@ export async function archive(id: string, archived: boolean) {
 
 export async function pickFolder() {
   const cwd = await attempt(() => call("app/pick_folder", {}));
-  if (cwd) chooseFolder(cwd);
+  if (cwd) startIn(cwd);
+}
+/** Makes the next new session one of this folder, or of the project that the folder has. */
+function startIn(cwd: string, project = projectIn(cwd, get().projectList)) {
+  if (project) chooseProject(project.id);
+  else chooseFolder(cwd);
 }
 export function chooseFolder(cwd: string) {
   set({ folder: cwd, project: null, ...noChoice });

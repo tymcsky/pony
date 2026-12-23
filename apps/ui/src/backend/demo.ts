@@ -286,6 +286,7 @@ export function demo(): Backend {
       session("s1", WEB, "Fix the NaN route distance", { project: "trailmap-1", github: PULL, state: "needs_you", updated_ms: minutes(1), agents: [], background: [{ id: 1, title: "npm run dev" }] }),
       session("s2", WEB, "Offline tiles for saved routes", { project: "trailmap-1", state: "working", updated_ms: minutes(4), agents }),
       session("s3", WEB, "Move the map to vector tiles", { project: "trailmap-1", updated_ms: minutes(60 * 26) }),
+      ...["Show the height of a route", "Share a route as a link", "Write the notes for version 2", "Show the weather along a route", "Print a route on one page"].map((name, at) => session(`o${at}`, WEB, name, { project: "trailmap-1", updated_ms: minutes(60 * 24 * (at + 2)) })),
       session("s4", API, "Import bank statements from CSV", { updated_ms: minutes(60 * 3) }),
       session("s5", API, "Round amounts to cents", { updated_ms: minutes(60 * 24 * 6), loaded: false }),
     ].map((info) => [info.session_id, info]),

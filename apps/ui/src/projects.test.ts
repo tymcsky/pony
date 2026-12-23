@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Project, SessionInfo } from "./api";
-import { canOpen, fileSize, groupByProject, looseSessions } from "./projects";
+import { canOpen, fileSize, groupByProject, latestAnd, looseSessions, projectIn } from "./projects";
 import { groupRows, type ToolEntry } from "./session";
 
 const project = (id: string, created_ms: number): Project => ({ id, name: id, cwd: "/work", created_ms, folder: `/pony/${id}`, files: [] });
@@ -17,6 +17,21 @@ test("sessions are in their project, and the others in their folder", () => {
   expect(shown(true)[0]).toEqual(["empty", []]);
   expect(looseSessions(sessions, "/work", list).map((one) => one.session_id)).toEqual(["2", "1"]);
   expect(looseSessions(sessions, "/other", list)).toEqual([]);
+});
+
+test("a long list shows its latest sessions, and those that need the user", () => {
+  const sessions = [5, 4, 3, 2, 1].map((at) => session(String(at), at));
+  const shown = (max: number, needed: string) => latestAnd(sessions, max, ({ session_id }) => session_id === needed).map((one) => one.session_id);
+  expect(shown(2, "1")).toEqual(["5", "4", "1"]);
+  // A button that shows one more takes as much room as the session itself.
+  expect(shown(4, "")).toHaveLength(5);
+  expect(shown(9, "")).toHaveLength(5);
+});
+
+test("a folder leads to its project, unless it has several", () => {
+  expect(projectIn("/work", { a: project("a", 1) })?.id).toBe("a");
+  expect(projectIn("/work", { a: project("a", 1), b: project("b", 2) })).toBeUndefined();
+  expect(projectIn("/other", { a: project("a", 1) })).toBeUndefined();
 });
 
 test("a saved artifact stands on its own in the chat", () => {

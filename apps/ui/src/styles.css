@@ -192,10 +192,22 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height:
 .search:focus-within { outline: 2px solid var(--ribbon); }
 .search input { width: 100%; padding: 5px 0; border: 0; outline: 0; background: none; color: var(--ink); }
 .session-list { flex: 1; overflow-y: auto; padding: 0 6px 12px; }
+.sidebar-find { display: flex; align-items: center; gap: 2px; }
 .group-heading { display: flex; align-items: center; height: 32px; margin-top: 6px; padding-left: 10px; }
-.group-heading h2 { flex: 1; overflow: hidden; color: var(--ink-3); font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.group-heading:has(.fold) { padding-left: 0; }
+.group-heading h2 { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; overflow: hidden; color: var(--ink-3); font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .on-hover { opacity: 0; }
 :is(.group-heading, .session):is(:hover, :focus-within) .on-hover, .on-hover[aria-expanded="true"] { opacity: 1; }
+.fold { flex: none; padding: 4px; border: 0; background: none; color: var(--ink-3); }
+.fold svg { transition: transform .12s; }
+.fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.group-inside { display: flex; align-items: center; gap: 7px; padding: 0 6px; color: var(--ink-3); font-size: 12px; }
+.group-more { margin-left: 32px; padding: 3px 8px; border: 0; background: none; color: var(--ink-3); font-size: 13px; }
+.group-more:hover { color: var(--ink); }
+.of-project .session-open { padding-left: 24px; }
+.of-project .session-agents { margin-left: 27px; }
+.of-project .session-agents .session-open { padding-left: 10px; }
+.of-project .group-empty { padding-left: 40px; }
 .session { position: relative; display: flex; align-items: center; border-radius: 7px; }
 .session:hover { background: var(--hover); }
 .session.active { background: var(--selected); }

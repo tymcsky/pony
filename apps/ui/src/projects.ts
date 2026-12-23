@@ -39,6 +39,19 @@ export function groupByProject(sessions: SessionInfo[], list: ProjectList, withE
   return [...groups.values()].sort((a, b) => latest(b) - latest(a));
 }
 
+/** The first sessions of a list, and later ones that must stay in view. A single one is not worth hiding. */
+export function latestAnd(sessions: SessionInfo[], max: number, isNeeded: (session: SessionInfo) => boolean): SessionInfo[] {
+  const shown = sessions.filter((session, at) => at < max || isNeeded(session));
+  return shown.length + 1 >= sessions.length ? sessions : shown;
+}
+
+/** Where a new session in a folder belongs if nobody says it: to its project, as in the terminal. */
+export function projectIn(cwd: string, list: ProjectList): Project | undefined {
+  const own = Object.values(list).filter((project) => project.cwd === cwd);
+  // Between several, only the user can choose.
+  return own.length === 1 ? own[0] : undefined;
+}
+
 /** The sessions of a folder that are in no project yet. */
 export function looseSessions(sessions: SessionInfo[], cwd: string, list: ProjectList): SessionInfo[] {
   return sessions.filter((session) => session.cwd === cwd && !projectOf(session, list));
