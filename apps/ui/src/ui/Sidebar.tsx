@@ -4,6 +4,7 @@ import {
   Bell,
   CircleStop,
   BellOff,
+  CalendarClock,
   Copy,
   Ellipsis,
   FolderOpen,
@@ -59,7 +60,8 @@ function groups(sessions: SessionInfo[], grouping: string): [string, string, Ses
 
 export function Sidebar() {
   const { sessions, active, grouping, showArchived, theme, notify, computer, connection } = useStore();
-  const settingsOpen = useStore((state) => state.settingsPage !== null);
+  const settingsPage = useStore((state) => state.settingsPage);
+  const settingsOpen = settingsPage !== null;
   const [query, setQuery] = useState("");
   // The ages of the sessions go on without events.
   const [, tick] = useState(0);
@@ -88,6 +90,11 @@ export function Sidebar() {
         >
           <Plus size={16} /> New session
         </button>
+        {!isPhone && (
+          <button type="button" className={`new ${settingsPage === "schedule" ? "active" : ""}`} onClick={() => openSettings("schedule")}>
+            <CalendarClock size={16} /> Scheduled
+          </button>
+        )}
         <label className="search">
           <Search size={14} />
           <input

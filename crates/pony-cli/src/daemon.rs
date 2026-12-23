@@ -1,5 +1,8 @@
 //! The background process: it holds sessions for all clients, so that they outlive a terminal.
 
+mod schedule;
+mod times;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -37,6 +40,9 @@ use crate::{
     setup::{self, Folders, Lanes, Session},
 };
 
+pub use schedule::has_tasks;
+pub use times::describe as describe_time;
+
 /// How long the process stays when nobody uses it.
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
@@ -69,6 +75,7 @@ pub async fn run(folders: &Folders, action: &Action) -> anyhow::Result<ExitCode>
                 // Finding the way into the network must not hold up the clients here.
                 let phones = service.clone();
                 tokio::spawn(async move { phones.phones.start(ForPhones::of(&phones)).await });
+                tokio::spawn(schedule::run(Arc::downgrade(&service)));
                 serve(listener, service, IDLE).await?;
             }
         }
@@ -116,6 +123,7 @@ pub struct Daemon {
     /// Held while the settings file is changed.
     changing_settings: Mutex<()>,
     phones: Host,
+    schedule: schedule::Schedule,
     /// Itself, for the phones that connect later.
     own: OnceLock<Weak<Daemon>>,
 }
@@ -175,6 +183,7 @@ impl Daemon {
         Ok(Daemon {
             store: Store::new(home.join("sessions")),
             phones: phones::host(&home),
+            schedule: schedule::Schedule::new(&home),
             own: OnceLock::new(),
             home,
             build: build_of(&program),
@@ -698,6 +707,11 @@ impl Service for Daemon {
             | Request::EnablePhones { .. }
             | Request::PairPhone {}
             | Request::RemovePhone { .. } => self.phones_call(request).await?,
+            Request::Schedule {}
+            | Request::SaveTask { .. }
+            | Request::EnableTask { .. }
+            | Request::RunTask { .. }
+            | Request::DeleteTask { .. } => self.schedule_call(request).await?,
             Request::Changes { .. }
             | Request::ListFolder { .. }
             | Request::ReadFile { .. }
@@ -733,7 +747,7 @@ impl Service for Daemon {
 
     fn stays(&self) -> bool {
         let follows = |loaded: &Arc<Loaded>| loaded.pulls.get().is_some_and(Pulls::is_active);
-        self.phones.is_enabled() || self.all().iter().any(follows)
+        self.phones.is_enabled() || self.schedule.is_active() || self.all().iter().any(follows)
     }
 
     async fn close(&self) {

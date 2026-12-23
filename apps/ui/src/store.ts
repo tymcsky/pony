@@ -27,7 +27,7 @@ export type Pane = "tasks" | "aside" | "changes" | "terminal" | "browser" | "fil
 export type Detail = "normal" | "thinking" | "verbose";
 export type Theme = "system" | "light" | "dark";
 export type Grouping = "project" | "state" | "none";
-export type SettingsPage = "general" | "models" | "agents" | "mcp" | "safety" | "hooks" | "phone" | "file";
+export type SettingsPage = "general" | "models" | "agents" | "mcp" | "safety" | "hooks" | "phone" | "schedule" | "file";
 
 export interface Draft {
   text: string;
@@ -227,10 +227,26 @@ async function refresh() {
     set({ connection: "lost", connectionError: describeError(error) });
     return;
   }
+  // The terminal can have added some, and cannot make Pony start with the computer.
+  if (!isPhone) void startWithComputer(false);
   // Only what happened since the connection was lost.
   for (const id of Object.keys(get().views)) await attempt(() => subscribe(id));
   if (wanted) openSession(wanted);
   wanted = null;
+}
+
+/**
+ * Lets the background process start with the computer if phones or scheduled tasks need it. Only
+ * after a change by the user does it also stop that.
+ */
+export async function startWithComputer(canStop = true) {
+  try {
+    const phones = await call("phones/status", {});
+    const enabled = phones.enabled || (await call("schedule/list", {})).some((task) => task.enabled);
+    if (enabled || canStop) await call("app/start_at_login", { enabled });
+  } catch {
+    // Without the desktop app, there is nothing that could do this.
+  }
 }
 
 /** A session from a notification of the phone, until there is a connection. */
@@ -739,6 +755,7 @@ const settingsCommands: SlashCommand[] = [
   { name: "config", description: "Open the settings", run: () => openSettings() },
   { name: "models", description: "Set up models, and start the ones on this computer", run: () => openSettings("models") },
   { name: "mcp", description: "Set up MCP servers", run: () => openSettings("mcp") },
+  { name: "schedule", description: "Tasks that start a session at set times", run: () => openSettings("schedule") },
 ];
 
 /** What `/` offers in the prompt box. */

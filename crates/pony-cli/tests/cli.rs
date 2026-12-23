@@ -14,7 +14,10 @@ use std::{
 use pony_daemon::{Client, Incoming, Program};
 use pony_protocol::{
     Command as SessionCommand, Decision, Event, EventEnvelope,
-    daemon::{Notification, Request, SessionInfo, SessionState, SettingChange, SettingsInfo},
+    daemon::{
+        Notification, Request, ScheduledTask, SessionInfo, SessionState, SettingChange,
+        SettingsInfo,
+    },
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -31,7 +34,12 @@ struct Server {
 
 impl Server {
     fn start(replies: Vec<Value>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::at("127.0.0.1:0", None, replies)
+    }
+
+    /// `props` is what a llama-server says about itself.
+    fn at(address: &str, props: Option<Value>, replies: Vec<Value>) -> Self {
+        let listener = TcpListener::bind(address).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
@@ -40,7 +48,7 @@ impl Server {
                 // A question about the server itself does not count as a request.
                 let request = loop {
                     let (stream, _) = listener.accept().unwrap();
-                    if let Some(request) = answer(stream, &reply) {
+                    if let Some(request) = answer(stream, &reply, props.as_ref()) {
                         break request;
                     }
                 };
@@ -55,7 +63,7 @@ impl Server {
     }
 }
 
-fn answer(stream: TcpStream, content: &Value) -> Option<Value> {
+fn answer(stream: TcpStream, content: &Value, props: Option<&Value>) -> Option<Value> {
     let mut reader = BufReader::new(stream);
     let mut length = 0;
     let mut had_key = false;
@@ -75,7 +83,16 @@ fn answer(stream: TcpStream, content: &Value) -> Option<Value> {
         }
     }
     if get {
-        let answer = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let body = props.map(Value::to_string).unwrap_or_default();
+        let status = if props.is_some() {
+            "200 OK"
+        } else {
+            "404 Not Found"
+        };
+        let answer = format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
         reader.into_inner().write_all(answer.as_bytes()).unwrap();
         return None;
     }
@@ -886,6 +903,121 @@ async fn a_failed_check_of_a_pull_request_is_fixed() {
         !session
             .github
             .is_some_and(|status| status.fix || status.merge)
+    );
+    client.shutdown().await.unwrap();
+    assert!(process.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn a_scheduled_task_waits_until_its_model_runs() {
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    let project = Project::new();
+    let home = project.home();
+    fs::create_dir(&home).unwrap();
+    let settings = format!(
+        "model = 'swift'\n[models.swift]\nbase_url = 'http://{address}'\n\
+         [models.swift.server]\nprogram = 'no-such-server'\nargs = ['-m', 'a.gguf']\n"
+    );
+    fs::write(home.join("config.toml"), settings).unwrap();
+    // The computer was off for some of its times.
+    let hours = |count: u64| pony_protocol::now_ms() - count * 3_600_000;
+    let saved = json!([{
+        "id": "look", "enabled": true, "start_ms": hours(30), "handled_ms": hours(30),
+        "task": {
+            "name": "Morning look", "prompt": "Look around", "cwd": project.path(""),
+            "when": {"type": "every", "minutes": 120},
+        },
+    }]);
+    fs::write(home.join("schedule.json"), saved.to_string()).unwrap();
+    let nobody = Server::start(Vec::new());
+    let mut process = project
+        .command(&nobody, &["daemon", "run"])
+        .spawn()
+        .unwrap();
+    let client = loop {
+        if let Ok((client, _, _)) = Client::connect_running(&home, "test").await {
+            break client;
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    let call = async |request: Request| client.call::<Vec<ScheduledTask>>(&request).await;
+    let until = async |done: &dyn Fn(&ScheduledTask) -> bool| {
+        let search = async {
+            loop {
+                let task = call(Request::Schedule {}).await.unwrap().remove(0);
+                if done(&task) {
+                    return task;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let found = timeout(Duration::from_secs(60), search).await;
+        found.expect("it did not happen")
+    };
+
+    let task = until(&|task| task.waits.is_some()).await;
+    assert_eq!(task.waits.unwrap(), "The model swift does not run.");
+    let run = || Request::RunTask { id: "look".into() };
+    let refused = call(run()).await.unwrap_err();
+    assert_eq!(refused, "The model swift does not run.");
+    // Only with the user's permission does it try to start the model.
+    let save = |start_model| {
+        let mut task = task.task.clone();
+        task.start_model = start_model;
+        let id = Some("look".into());
+        Request::SaveTask { id, task }
+    };
+    call(save(true)).await.unwrap();
+    call(run()).await.unwrap();
+    let tried = until(&|task| task.waits.is_some()).await;
+    let why = tried.waits.unwrap();
+    assert!(why.contains("There is no program"), "{why}");
+    call(save(false)).await.unwrap();
+    assert!(client.list(None).await.unwrap().is_empty());
+
+    // The user starts it. All the times that were missed are one run.
+    let props = json!({"model_path": "a.gguf"});
+    let server = Server::at(&address, Some(props), vec![say("All is well.")]);
+    let task = until(&|task| !task.runs.is_empty()).await;
+    assert!(task.waits.is_none() && task.next_ms.unwrap() > pony_protocol::now_ms());
+    let id = task.runs[0].session_id.clone().unwrap();
+    let ended = async {
+        while server.requests().is_empty()
+            || client.list(None).await.unwrap()[0].state != SessionState::Idle
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), ended).await.unwrap();
+    let sessions = client.list(None).await.unwrap();
+    assert_eq!((sessions.len(), &sessions[0].session_id), (1, &id));
+    assert_eq!(sessions[0].name.as_deref(), Some("Morning look"));
+    assert_eq!(sessions[0].preview, "Look around");
+
+    let pony = |args: &[&str]| stdout(&project.pony(&nobody, args, ""));
+    let shown = pony(&["schedule"]);
+    assert!(
+        shown.contains("(every 2h)") && shown.contains("done."),
+        "{shown}"
+    );
+    let add = [
+        "schedule",
+        "add",
+        "--mode",
+        "plan",
+        "weekdays",
+        "9:00",
+        "Plan the day",
+    ];
+    assert!(pony(&add).contains("Added Plan the day."));
+    pony(&["schedule", "pause", "1"]);
+    pony(&["schedule", "remove", "Plan the day"]);
+    let shown = pony(&["schedule"]);
+    assert!(
+        shown.contains("paused") && !shown.contains("Plan"),
+        "{shown}"
     );
     client.shutdown().await.unwrap();
     assert!(process.wait().unwrap().success());

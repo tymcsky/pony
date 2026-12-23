@@ -33,6 +33,7 @@ const types = {
   PhoneStatus: schemas.phone_status,
   PhoneLink: schemas.phone_link,
   PullStatus: schemas.pull_status,
+  ScheduledTask: schemas.scheduled_task,
 };
 const $defs = Object.assign({}, ...Object.values(types).map((schema) => schema.$defs));
 for (const [name, schema] of Object.entries(types)) {

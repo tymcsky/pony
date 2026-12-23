@@ -1,7 +1,7 @@
 import { Smartphone } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { PhoneLink, PhoneStatus } from "../../api";
-import { attempt, call, copy } from "../../store";
+import { attempt, call, copy, startWithComputer } from "../../store";
 import { age } from "../parts";
 import { Confirm, Row, Section, Toggle } from "./fields";
 
@@ -24,7 +24,7 @@ export function PhonesPage() {
     const next = await attempt(() => call("phones/enable", { enabled }));
     if (next) setStatus(next);
     // Without this, a phone finds nobody after the computer was started again.
-    await call("app/start_at_login", { enabled }).catch(() => {});
+    await startWithComputer();
     setBusy(false);
   };
   const pair = async () => {

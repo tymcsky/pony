@@ -46,6 +46,7 @@ htmd = "0.8"
 http = "1"
 ignore = "0.4"
 iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
+jiff = "1.1"
 keyring = "4"
 nix = { version = "0.32", features = ["signal", "user"] }
 png = "0.18"

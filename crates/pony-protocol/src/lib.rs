@@ -501,6 +501,7 @@ pub fn schema() -> Value {
         "phone_status": schemars::schema_for!(daemon::PhoneStatus),
         "pull_status": schemars::schema_for!(daemon::PullStatus),
         "phone_link": schemars::schema_for!(daemon::PhoneLink),
+        "scheduled_task": schemars::schema_for!(daemon::ScheduledTask),
         "server_command": schemars::schema_for!(daemon::ServerCommand),
     })
 }

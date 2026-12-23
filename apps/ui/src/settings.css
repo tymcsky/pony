@@ -79,6 +79,18 @@ button.danger { border-color: var(--removed); color: var(--removed); }
 .settings-file { display: flex; flex-direction: column; height: calc(100% - 64px); min-height: 320px; }
 .settings-file .editor { flex: 1; padding: 12px 14px; background: var(--sunken); font: 12.5px/1.6 var(--mono); resize: none; }
 
+/* Scheduled tasks */
+.card-text > p.task-waits { color: var(--ink); font-weight: 500; }
+.task-runs { display: grid; gap: 1px; margin-top: 6px; color: var(--ink-3); font-size: 13px; }
+.task-runs li { display: flex; flex-wrap: wrap; gap: 0 10px; overflow-wrap: anywhere; }
+.task-runs .link { padding: 0; border: 0; background: none; color: var(--ribbon); font-size: inherit; }
+.task-runs .link:hover { text-decoration: underline; }
+.task-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.task-days button { padding: 4px 9px; font-size: 13px; }
+.task-days [aria-pressed="true"] { border-color: var(--ribbon); background: var(--selected); color: var(--ribbon); font-weight: 600; }
+.setting-control > .task-count { width: 80px; }
+.setting-control > .task-count + select { width: 110px; }
+
 /* In the chat, if the model of the session does not run */
 .local-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-bottom: 8px; padding: 7px 9px 7px 14px; border-radius: 10px; background: var(--straw-soft); font-size: 13.5px; }
 .local-bar > span:first-of-type { flex: 1; min-width: 160px; overflow-wrap: anywhere; }

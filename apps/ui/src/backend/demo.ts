@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, PullStatus, SessionInfo } from "../api";
+import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, PullStatus, ScheduledTask, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -186,6 +186,28 @@ let phones: PhoneStatus = {
   problem: null,
   phones: [{ id: "a1", name: "Pixel 9", paired_ms: Date.now() - 9e7, seen_ms: Date.now() - 4e6, connected: false }],
 };
+
+let tasks: ScheduledTask[] = [
+  {
+    id: "t1",
+    task: { name: "Look for outdated packages", prompt: "Look for packages that have a newer version, and say which updates are safe.", cwd: WEB, when: { type: "daily", time: "09:00", days: ["mon", "tue", "wed", "thu", "fri"] }, model: null, effort: null, mode: "ask", copy: false, start_model: false },
+    enabled: true,
+    next_ms: Date.now() + 5e7,
+    waits: null,
+    runs: [
+      { at_ms: Date.now() - 1e7, session_id: "s3", problem: null },
+      { at_ms: Date.now() - 1e8, session_id: null, problem: "there is no folder C:\\Users\\sam\\projects\\trailmap" },
+    ],
+  },
+  {
+    id: "t2",
+    task: { name: "Review the last changes", prompt: "Review what changed since yesterday.", cwd: API, when: { type: "every", minutes: 720 }, model: "kestrel", effort: null, mode: "auto", copy: true, start_model: false },
+    enabled: true,
+    next_ms: Date.now() + 2e7,
+    waits: "The model kestrel does not run.",
+    runs: [],
+  },
+];
 
 export function demo(): Backend {
   let handler: (notification: Notification) => void = () => {};
@@ -437,6 +459,15 @@ export function demo(): Backend {
     "phones/enable": ({ enabled }) => (phones = { ...phones, enabled, reachable: enabled }),
     "phones/pair": () => ({ link: "pony://pair/demo", code: Array.from({ length: 41 }, (_, y) => Array.from({ length: 41 }, (_, x) => ((x * 7 + y * 13 + x * y) % 3 ? "0" : "1")).join("")), expires_ms: Date.now() + 300_000 }),
     "phones/remove": ({ id }) => (phones = { ...phones, phones: phones.phones.filter((phone) => phone.id !== id) }),
+    "schedule/list": () => tasks,
+    "schedule/save": ({ id, task }) => {
+      const before = tasks.find((one) => one.id === id);
+      const saved = { id: id ?? `t${Math.random()}`, enabled: true, next_ms: Date.now() + 5e7, waits: null, runs: before?.runs ?? [], task };
+      return (tasks = before ? tasks.map((one) => (one.id === id ? saved : one)) : [...tasks, saved]);
+    },
+    "schedule/enable": ({ id, enabled }) => (tasks = tasks.map((one) => (one.id === id ? { ...one, enabled, next_ms: enabled ? Date.now() + 5e7 : null, waits: null } : one))),
+    "schedule/run": ({ id }) => (tasks = tasks.map((one) => (one.id === id ? { ...one, waits: null, runs: [{ at_ms: Date.now(), session_id: "s2", problem: null }, ...one.runs] } : one))),
+    "schedule/delete": ({ id }) => (tasks = tasks.filter((one) => one.id !== id)),
     "project/trust": () => null,
     "daemon/retry": () => null,
     "daemon/restart": () => null,

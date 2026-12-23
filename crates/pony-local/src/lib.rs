@@ -285,6 +285,11 @@ impl LocalServers {
         models.iter().map(describe).collect()
     }
 
+    /// Whether a server can be used now. One that is not on this computer always counts as such.
+    pub async fn is_ready(&self, url: &str) -> bool {
+        port(url).is_err() || matches!(self.ask(url).await, Answer::Ready(_))
+    }
+
     /// Starts the server of a model, in place of the one that is at its address. Returns once the
     /// program runs. Loading the model takes longer, which [`LocalServers::status`] shows. If the
     /// model is loading already, that goes on. The server does not see the variables in `hidden`.
