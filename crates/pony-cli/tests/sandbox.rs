@@ -387,6 +387,51 @@ fn windows_keeps_the_users_folder_private() {
     assert_eq!(project.works("Get-Content public.txt"), "new");
 }
 
+/// Many programs, such as the Godot game engine, do not start if they cannot save their settings.
+#[cfg(windows)]
+#[test]
+fn windows_programs_can_save_their_data() {
+    let Some(project) = Project::new() else {
+        return;
+    };
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    // Stands for an installed tool, because its folder is in `PATH`.
+    let tool = tempfile::Builder::new()
+        .prefix("pony-tool-")
+        .tempdir_in(&local);
+    let tool = tool.unwrap();
+    fs::write(tool.path().join("there.txt"), "installed").unwrap();
+    let name = tool.path().file_name().unwrap().to_str().unwrap();
+    let mut folders = vec![tool.path().to_owned()];
+    folders.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(folders).unwrap();
+    let run = |command: &str| {
+        let mut pony = Command::new(env!("CARGO_BIN_EXE_pony"));
+        pony.args(["sandbox", "--", command]).env("PATH", &path);
+        pony.current_dir(project.path("work"));
+        pony.env("PONY_HOME", project.path("home"));
+        pony.output().unwrap()
+    };
+    let output = run(&format!(
+        "$ErrorActionPreference = 'Stop'; foreach ($d in $env:APPDATA, $env:LOCALAPPDATA) {{ \
+         mkdir \"$d/pony-test\" | Out-Null; Set-Content \"$d/pony-test/x\" x; $d }}; \
+         Get-Content \"$env:LOCALAPPDATA/{name}/there.txt\""
+    ));
+    let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    assert!(output.status.success(), "{output:?}");
+    assert!(text.trim_end().ends_with("installed"), "{text}");
+    assert!(!local.join("pony-test").exists());
+    // The link to a tool must not make it writable, and must not lead to its end.
+    run(&format!(
+        "Set-Content \"$env:LOCALAPPDATA/{name}/there.txt\" x; \
+         Set-Content \"$env:LOCALAPPDATA/{name}/new.txt\" x; \
+         Remove-Item -Recurse -Force \"$env:LOCALAPPDATA/{name}\""
+    ));
+    let text = fs::read_to_string(tool.path().join("there.txt")).unwrap();
+    assert_eq!(text, "installed");
+    assert!(!tool.path().join("new.txt").exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_services_do_not_start_programs_outside() {

@@ -23,13 +23,13 @@ impl System {
         match *self {}
     }
 
+    pub fn closed_path(&self, _: &Options, _: &Path, _: &str) -> Option<String> {
+        match *self {}
+    }
+
     pub fn command(&self, _: &Options, _: &Path, _: &[PathBuf]) -> Command {
         match *self {}
     }
-}
-
-pub fn temp_inside(temp: &Path) -> &Path {
-    temp
 }
 
 pub fn run_helper(_: impl Iterator<Item = OsString>) -> io::Result<i32> {

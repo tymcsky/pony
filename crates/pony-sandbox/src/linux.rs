@@ -39,6 +39,10 @@ impl System {
         Ok(())
     }
 
+    pub fn closed_path(&self, _: &Options, _: &Path, _: &str) -> Option<String> {
+        None
+    }
+
     pub fn command(&self, options: &Options, temp: &Path, protected: &[PathBuf]) -> Command {
         let mut command = Command::new(&self.bwrap);
         // Without a terminal of its own, a command could type into Pony's.
@@ -53,7 +57,10 @@ impl System {
         if !options.network {
             command.arg("--unshare-net");
         }
+        // Some programs always use `/tmp`. The folder keeps its own path too, because commands
+        // outside know it by that.
         command.arg("--bind").arg(temp).arg("/tmp");
+        command.arg("--bind").arg(temp).arg(temp);
         for path in options.write.iter().chain([&options.root]) {
             command.arg("--bind-try").arg(path).arg(path);
         }
@@ -70,11 +77,6 @@ impl System {
         command.env_remove("WSL_INTEROP");
         command
     }
-}
-
-/// The temporary folder takes the place of `/tmp`.
-pub fn temp_inside(_: &Path) -> &Path {
-    Path::new("/tmp")
 }
 
 fn find() -> Option<PathBuf> {

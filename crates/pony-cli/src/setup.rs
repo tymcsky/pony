@@ -647,7 +647,7 @@ pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
         for folder in &settings.sandbox.write {
             println!("  {}", folder.display());
         }
-        println!("  a temporary folder of their own");
+        println!("  a temporary folder, which commands outside the sandbox share");
         if sandbox.limits_reading() {
             println!("In your own folder, they can read only the project and development tools.");
         }
