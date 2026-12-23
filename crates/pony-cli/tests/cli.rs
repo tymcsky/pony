@@ -895,6 +895,8 @@ async fn sessions_of_a_project_share_its_instructions_and_files() {
     for request in [&requests[0], &requests[2]] {
         assert!(request.to_string().contains("Always count twice."));
     }
+    let tools = requests[2]["tools"].to_string();
+    assert!(tools.contains("save_artifact"), "{tools}");
     let last = requests[2]["messages"].to_string();
     assert!(last.contains("With @plan.md the person means"), "{last}");
 

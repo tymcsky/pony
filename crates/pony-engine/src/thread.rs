@@ -378,7 +378,7 @@ impl Thread {
 
     fn spawn(
         config: ThreadConfig,
-        meta: SessionMeta,
+        mut meta: SessionMeta,
         messages: Vec<Message>,
         opening: Option<String>,
         hub: Hub,
@@ -467,6 +467,14 @@ impl Thread {
         }
         let closing = CancellationToken::new();
         let asker = Arc::new(Asker::new(&config));
+        // The tools of a session stay the same, except for this one: a session that joined a project
+        // later saves its artifacts there too.
+        let mut offered = config.tools.iter().map(|tool| tool.spec());
+        if let Some(spec) = offered.find(|spec| spec.name == SAVE_ARTIFACT)
+            && !meta.tools.iter().any(|known| known.name == SAVE_ARTIFACT)
+        {
+            meta.tools.push(spec);
+        }
         let aside = Arc::new(SideChat::new(
             asker.clone(),
             meta.id.clone(),
@@ -476,7 +484,6 @@ impl Thread {
         let tools = offered_tools(&config.tools, &meta.tools);
         let mut notes = Vec::new();
         if moved && opening.is_none() {
-            // It still has the tools from its start.
             let offered: Vec<_> = tools.values().cloned().collect();
             let about = config.about_project(&offered);
             notes.push(match about.is_empty() {

@@ -4,7 +4,7 @@
 //   node run.mjs --bridge path/to/bridge path/to/pony      a browser, while `npm run dev` runs in apps/ui
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,6 +79,10 @@ const model = await startModel([
   }),
   say("I looked at everything."),
   say("I corrected the sum."),
+  // The project.
+  call("save_artifact", { name: "sum-plan.md", content: "# Sums\n\nAdd **carefully**.\n" }),
+  say("The plan is saved."),
+  say("I know the plan."),
 ], ["NEXT: Add a harder sum\nTASK: Name the file better | Rename sums.txt to addition.txt."]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -534,6 +538,53 @@ try {
     await page.locator(".review-card .sent").waitFor();
     await page.locator(".review-card .dismissed").waitFor();
     await shot("14-handled");
+  });
+  await step("a project keeps instructions and artifacts, and leaves the folder when it is deleted", async () => {
+    const prompt = page.getByLabel("Message", { exact: true });
+    const send = async (text) => {
+      await prompt.fill(text);
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Enter");
+    };
+    const before = await page.locator(".session-list .session").count();
+    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await page.getByRole("button", { name: "New project" }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Sum club");
+    await page.getByLabel("Instructions").fill("Always add twice.");
+    await page.getByRole("button", { name: "Make the project" }).click();
+    const heading = page.locator(".group-heading").getByRole("button", { name: "Sum club", exact: true });
+    await heading.waitFor();
+    // All sessions of the folder came along.
+    assert.equal(await page.locator(".session-list .session").count(), before);
+    assert.equal(await page.locator(".group-heading").count(), 1);
+    await page.locator('.drop input[type="file"]').setInputFiles({ name: "brief.md", mimeType: "text/markdown", buffer: Buffer.from("Be exact.") });
+    await page.getByRole("button", { name: /brief\.md/ }).waitFor();
+    await shot("15-project");
+
+    await page.locator(".settings-page").getByRole("button", { name: "New session" }).click();
+    await page.getByText("What's next in Sum club?").waitFor();
+    await send("Plan the sums");
+    await page.getByText("The plan is saved.").waitFor();
+    const asked = JSON.stringify(model.requests.at(-1));
+    assert.match(asked, /Always add twice\./);
+    assert.match(asked, /files\/brief\.md/);
+    await page.locator(".artifact", { hasText: "sum-plan.md" }).getByRole("button", { name: "Open" }).click();
+    await page.locator("dialog strong", { hasText: "carefully" }).waitFor();
+    await shot("15-artifact");
+    await page.getByRole("button", { name: "Use in a new session" }).click();
+    assert.equal(await prompt.inputValue(), "@sum-plan.md ");
+    await send("Follow @sum-plan.md");
+    await page.getByText("I know the plan.").waitFor();
+    assert.match(JSON.stringify(model.requests.at(-1)), /With @sum-plan\.md the person means/);
+
+    await page.locator(".group-heading").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete the project" }).click();
+    await shot("15-delete");
+    await page.getByRole("dialog").getByRole("button", { name: "Delete the project" }).click();
+    await page.locator(".group-heading h2", { hasText: "sums" }).waitFor();
+    assert.equal(await page.locator(".session-list .session").count(), before + 2);
+    assert.ok(existsSync(join(project, "sums.txt")));
+    assert.deepEqual(readdirSync(join(home, "projects")), []);
   });
   assert.deepEqual(errors, []);
 } catch (error) {
