@@ -518,9 +518,8 @@ impl Action for Run {
         if self.in_background {
             return match context.background.start(command, self.title, guard) {
                 Ok(id) => ToolOutput::ok(format!(
-                    "Started as background command {id}. While you work, you are told when it ends. To \
-                     wait for its end, use background_output with wait_seconds. If you end your \
-                     turn, nothing goes on until the person writes."
+                    "Started as background command {id}. {}",
+                    context.background.how_to_wait()
                 )),
                 Err(message) => ToolOutput::error(message),
             };
@@ -555,9 +554,9 @@ impl Action for Run {
                     end_line(&mut text);
                     return ToolOutput::ok(format!(
                         "{text}[It still runs after {seconds} seconds, so it goes on as background \
-                         command {id}. If you need its result, wait for its end with \
-                         background_output and wait_seconds before you end your turn. If it hangs \
-                         or is no longer needed, use stop_background.]{changes}"
+                         command {id}. {} If it hangs or is no longer needed, use \
+                         stop_background.]{changes}",
+                        jobs.how_to_wait()
                     ));
                 }
                 format!("[stopped after {seconds} seconds]")

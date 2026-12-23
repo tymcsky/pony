@@ -56,7 +56,8 @@ impl Worker {
             && config.parent.is_none()
             && !self.messages.is_empty()
             && !self.shared.is_busy(config.agents.as_ref())
-            && !self.has_news();
+            && !self.has_news()
+            && !self.goes_on();
         if !wanted {
             return None;
         }
