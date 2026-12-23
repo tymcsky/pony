@@ -1186,6 +1186,40 @@ async fn open_tasks_survive_a_summary() {
 }
 
 #[tokio::test]
+async fn a_review_ends_with_its_list() {
+    let finding = json!({"title": "Off by one", "detail": "x", "severity": "high"});
+    let f = Fixture::new(vec![
+        Step::Say("a.txt is off by one."),
+        Step::Call(vec![("report_findings", json!({"findings": [finding]}))]),
+        Step::Say("One finding."),
+    ]);
+    let mut client = f.start();
+    client.say("Review a.txt, and use report_findings.");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let asked = texts(f.requests()[1].last().unwrap()).concat();
+    assert!(asked.contains("have not called report_findings"), "{asked}");
+    let title = events.iter().find_map(|event| match event {
+        Event::ItemCompleted { item } => match &item.kind {
+            ItemKind::ToolCall { title, .. } => Some(title.as_str()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(title, Some("Review: 1 finding"));
+
+    client.thread.send(Command::MarkFinding {
+        item_id: "i".into(),
+        index: 0,
+        mark: pony_protocol::FindingMark::Sent,
+    });
+    let (events, _) = client.thread.subscribe(0);
+    let last = &events.last().unwrap().event;
+    assert!(matches!(last, Event::FindingMarked { index: 0, .. }));
+    assert!(last.is_durable());
+}
+
+#[tokio::test]
 async fn a_question_gets_an_answer() {
     let question = || {
         let choices = json!([{"label": "Red", "explanation": "It is warm"}, {"label": "Blue"}]);

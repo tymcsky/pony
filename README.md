@@ -53,7 +53,8 @@ conversation, but the work goes on without hearing of it. In the app, Ctrl+; ope
 
 `/help` lists the commands, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
-there without changing anything.
+there without changing anything. In the app, what it finds is a list that you go through: let Pony fix
+a finding, dismiss it, or ask about it.
 `pony --continue` goes on with the latest session of the folder, and `pony --resume` lets you
 choose one.
 

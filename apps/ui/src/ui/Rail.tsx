@@ -1,12 +1,13 @@
 import { FolderInput, GitBranch, GitCommitHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
-import { running, type SessionView } from "../session";
-import { bringBack, call, openFile, placeOf, send, slashCommands, useStore } from "../store";
+import { latestReview, running, type SessionView } from "../session";
+import { bringBack, call, openFile, openLatestReview, placeOf, send, slashCommands, useStore } from "../store";
 import { AgentList, agentsOf, CommandList, TaskList } from "./Activity";
 import { LineCounts } from "./Diff";
 import { folderName, Meter, shortNumber } from "./parts";
 import { Pull } from "./Pull";
+import { leftText } from "./Review";
 
 /** Cards beside the chat: where the session runs, what it changed and what it is doing. */
 export function Rail({ session, view }: { session: SessionInfo; view: SessionView }) {
@@ -28,6 +29,7 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
   const count = (changes?.files.length ?? 0) + (changes?.omitted ?? 0);
   const used = view.contextUsed || session.context_tokens;
   const limit = session.context_limit;
+  const findings = latestReview(view.entries)?.findings ?? [];
   const showChanges = () => useStore.setState({ pane: "changes" });
   return (
     <aside className="rail" aria-label="Session details">
@@ -84,6 +86,14 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
           </p>
         ))}
       </section>
+      {findings.length > 0 && (
+        <section>
+          <h2>Review</h2>
+          <button type="button" className="rail-row" onClick={openLatestReview}>
+            {findings.length === 1 ? "1 finding" : `${findings.length} findings`} <small>{leftText(findings)}</small>
+          </button>
+        </section>
+      )}
       <section>
         <h2>Changes</h2>
         {!changes?.repository ? (

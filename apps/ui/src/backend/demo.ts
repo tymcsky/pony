@@ -158,6 +158,33 @@ const history: Event[] = [
   { type: "item_completed", item: { id: "10", kind: "tool_call", tool: "write_file", title: "Create src/map/route.test.ts", input: { path: "src/map/route.test.ts" }, status: "succeeded", output: "", diff: TEST } },
   { type: "usage_updated", model: "local", usage: { input: 18_200, output: 640, cache_read: 0, cache_write: 0 }, cost_usd: null },
 ];
+const REVIEWED: Event[] = [
+  { type: "thread_started", cwd: WEB, model: "local", effort: "medium", resumed: false },
+  { type: "turn_started", turn_id: "1" },
+  { type: "item_completed", item: { id: "1", kind: "user_message", images: 0, text: "Review the code for routes." } },
+  { type: "item_completed", item: { id: "2", kind: "tool_call", tool: "read_file", title: "Read src/map/route.ts", input: { path: "src/map/route.ts" }, status: "succeeded", output: "" } },
+  {
+    type: "item_completed",
+    item: {
+      id: "3",
+      kind: "tool_call",
+      tool: "report_findings",
+      title: "Review: 4 findings",
+      status: "succeeded",
+      output: "",
+      input: {
+        findings: [
+          { title: "The distance leaves out the way back of a loop", detail: "For a route that `isLoop` accepts, the last and the first point can be 30 meters apart. The sum ends at the last point, so the length is too short.\n\nAdd the distance from the last point to the first one.", severity: "high", path: "src/map/route.ts", line: 9, code: "export function distance(points: Point[]): number {" },
+          { title: "A route with thousands of points blocks the page", detail: "The sum is computed again each time the map moves. Keep it with the route.", severity: "medium", path: "src/map/route.ts", line: 11, code: "for (let i = 0; i < points.length - 1; i++) {" },
+          { title: "A route without a name shows as an empty line", detail: "`name` can be an empty string after an import. Show the date in that case.", severity: "low", path: "src/map/route.ts", line: 4, code: "name: string | null;" },
+          { title: "The import has no test for a broken file", detail: "A file that ends in the middle of a point throws, and the page stays empty.", severity: "medium", path: "src/import/gpx.ts", line: 48 },
+        ],
+      },
+    },
+  },
+  { type: "item_completed", item: { id: "4", kind: "agent_message", text: "The most serious one makes loops too short. I did not look at the files for the map tiles." } },
+  { type: "turn_completed", turn_id: "1", status: { type: "completed" }, usage, cost_usd: null },
+];
 const approval: Approval = {
   id: "a1",
   item_id: "11",
@@ -230,6 +257,7 @@ export function demo(): Backend {
   };
   for (const event of history) emit("s1", event, false);
   emit("s1", { type: "approval_requested", approval }, false);
+  for (const event of REVIEWED) emit("s3", event, false);
   const change = (id: string, part: Partial<SessionInfo>) => {
     const info = { ...sessions.get(id)!, ...part, updated_ms: Date.now() };
     sessions.set(id, info);
@@ -321,6 +349,9 @@ export function demo(): Backend {
         case "rename":
           emit(id, { type: "thread_renamed", name: command.name });
           change(id, { name: command.name });
+          break;
+        case "mark_finding":
+          emit(id, { ...command, type: "finding_marked" });
           break;
         case "interrupt":
           emit(id, { type: "turn_completed", turn_id: "1", status: { type: "interrupted" }, usage, cost_usd: null });

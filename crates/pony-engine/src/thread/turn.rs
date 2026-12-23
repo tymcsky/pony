@@ -28,7 +28,7 @@ use super::{
     asker::Asker,
     auto::Checked,
     pictures,
-    steer::{Course, Steer},
+    steer::{Course, REPORT, Steer},
 };
 use crate::{
     agents::TOOL_NAMES,
@@ -565,6 +565,7 @@ impl Worker {
         let mut hook_rounds = 0;
         let mut results = Vec::new();
         self.steer.start_turn(self.config.agents.is_some());
+        self.steer.can_report = self.tools.contains_key(REPORT);
         // Agents have only their part, so what they did is checked as a whole later.
         let can_open = self.tools.contains_key(APP_TOOLS[0]) && self.config.parent.is_none();
         if self.messages.is_empty() {

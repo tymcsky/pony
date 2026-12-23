@@ -38,6 +38,7 @@ import { openUrl } from "./Markdown";
 import { EditorButton, EditorIcon } from "./Editor";
 import { Empty, IconButton, Menu, PaneHeader } from "./parts";
 import { Pull } from "./Pull";
+import { ReviewPane } from "./Review";
 import { SideChat } from "./SideChat";
 import { TerminalView } from "./TerminalView";
 
@@ -56,6 +57,7 @@ export function SidePanel({ pane }: { pane: Pane }) {
         <TasksPane />
       </>
     );
+  if (pane === "review") return <ReviewPane onClose={close} key={active} />;
   if (!cwd)
     return (
       <>

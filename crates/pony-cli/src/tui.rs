@@ -538,6 +538,7 @@ impl App {
             Event::ThreadStarted { .. }
             | Event::ModeChanged { .. }
             | Event::ThreadRenamed { .. }
+            | Event::FindingMarked { .. }
             | Event::ThreadArchived { .. }
             | Event::ThreadConfigured { .. } => {}
         }
