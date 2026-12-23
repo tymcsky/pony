@@ -41,11 +41,8 @@ pub async fn listening(port: u16) -> Result<Option<Owner>, String> {
         let Some(pid) = read_netstat(&table, port) else {
             return Ok(None);
         };
-        let filter = format!("PID eq {pid}");
-        let list = output("tasklist", &["/FI", &filter, "/FO", "CSV", "/NH"]).await?;
-        let name = list.trim_start().strip_prefix('"');
-        let name = name.and_then(|rest| rest.split_once('"'));
-        let name = name.map_or_else(|| format!("process {pid}"), |(name, _)| name.into());
+        let name = read_tasklist(&task(&pid.to_string()).await?);
+        let name = name.unwrap_or_else(|| format!("process {pid}"));
         return Ok(Some(Owner { pid, name }));
     }
     let only = format!("-iTCP:{port}");
@@ -74,16 +71,30 @@ fn read_lsof(list: &str) -> Option<Owner> {
     })
 }
 
-pub async fn is_alive(pid: u32) -> bool {
+/// The program that runs as this process, or `None` if there is none.
+pub async fn program_of(pid: u32) -> Option<String> {
     let pid = pid.to_string();
     if cfg!(windows) {
-        let filter = format!("PID eq {pid}");
-        let list = output("tasklist", &["/FI", &filter, "/FO", "CSV", "/NH"]).await;
-        return list.is_ok_and(|list| list.contains(&format!("\"{pid}\"")));
+        return read_tasklist(&task(&pid).await.ok()?);
     }
-    let list = output("ps", &["-o", "stat=", "-p", &pid]).await;
-    // One that has ended, but whose end nobody has noticed, is not alive.
-    list.is_ok_and(|list| !list.trim().is_empty() && !list.trim().starts_with('Z'))
+    let list = output("ps", &["-o", "stat=,comm=", "-p", &pid])
+        .await
+        .ok()?;
+    let (state, path) = list.trim().split_once(char::is_whitespace)?;
+    // One that has ended, but whose end nobody has noticed, does not run.
+    let name = path.trim().rsplit('/').next()?;
+    (!state.starts_with('Z')).then(|| name.to_owned())
+}
+
+async fn task(pid: &str) -> Result<String, String> {
+    let filter = format!("PID eq {pid}");
+    output("tasklist", &["/FI", &filter, "/FO", "CSV", "/NH"]).await
+}
+
+/// Without such a process, there is a sentence instead of a line with quotes.
+fn read_tasklist(list: &str) -> Option<String> {
+    let (name, _) = list.trim_start().strip_prefix('"')?.split_once('"')?;
+    Some(name.into())
 }
 
 /// Ends a process and the ones that it started.
@@ -114,5 +125,8 @@ mod tests {
         let owner = read_lsof("p12\ncllama-server\nf3\n").unwrap();
         assert_eq!((owner.pid, owner.name.as_str()), (12, "llama-server"));
         assert_eq!(read_lsof(""), None);
+        let list = "\r\n\"llama-server.exe\",\"4242\",\"Console\",\"1\",\"900,000 K\"\r\n";
+        assert_eq!(read_tasklist(list).as_deref(), Some("llama-server.exe"));
+        assert_eq!(read_tasklist("INFO: No tasks are running."), None);
     }
 }
