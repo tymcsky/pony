@@ -119,7 +119,8 @@ pushes, publishes, changes something outside the project, could send data away, 
 asked for, and also if the check gives no clear answer. Your `ask` and `deny` rules, files that
 usually hold secrets, and `.git` and `.pony` are never left to it. It is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
-request. `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
+request. On a local server it takes the place of a conversation for a moment, so give the server
+[room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
 
 ```toml
 [auto]
@@ -619,6 +620,16 @@ args = ["-m", "small.gguf", "--jinja", "-c", "65536", "--parallel", "2", "--port
 llama-server shares its context between the conversations that it works on at once. With `-c 65536`
 and `--parallel 2`, each one has 32K tokens. More sub-agents than `--parallel` allows only wait, so a
 higher `agents.max_running` does not make them faster.
+
+#### How many conversations a local server keeps
+
+llama-server keeps only as many conversations ready as `--parallel` says. The main conversation, each
+agent and the checks of `auto` mode take turns there. The others wait in normal memory, up to
+`--cache-ram` (in MiB, 8192 if you do not set it). If that is too small, the server drops the oldest
+one, and has to read all of it again later, which can take many seconds. Its log then says `making
+room for prompt cache entry` with the size of what it dropped. Give it room for the main conversation
+and all agents that work at once, for example `--cache-ram 8192` if each one takes 2 GB, as long as
+the computer has that much memory free. This does not use graphics memory.
 
 A model that can see also needs its file for pictures, which is often called `mmproj-….gguf`. Choose
 it in the settings of the model, or add `--mmproj <file>` to the command. The file takes graphics
