@@ -280,10 +280,15 @@ fn chat_copy(project: &Path) -> String {
 pub fn chat_conflicts(files: &[String]) -> String {
     format!(
         "The project changed in the same places as this chat. Your copy now has both versions in \
-         these files:\n- {}\n\nIn text files, they are between lines that begin with <<<<<<<, \
-         ======= and >>>>>>>. Put them together so that the purpose of both changes is kept, and \
-         remove these lines. Any other file here was removed in the project, or cannot be merged, \
-         and is in your version now. Then check that everything works.",
+         these files:\n- {}\n\nIn text files, the project's version is between the lines \
+         <<<<<<< and =======, and yours is between ======= and >>>>>>>. Settle each of these \
+         places, and remove these lines:\n- If both changes can be there together, keep both.\n\
+         - If only one can stay, such as two values for the same setting or two texts for the same \
+         line, do not choose, and do not mix them into something new. Ask the person which one to \
+         keep, and name both in the choices. If you cannot ask, keep the project's version.\n\n\
+         Any other file here was removed in the project, or cannot be merged, and is in your \
+         version now. Ask about it too. At the end, say for each place what you kept and what is \
+         gone.",
         files.join("\n- ")
     )
 }
