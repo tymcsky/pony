@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // The room behind the buttons has the color of the page.
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         root = FrameLayout(this)
         root.setBackgroundColor(getColor(R.color.stable))
         // The page gets the room between the bars, and above the keyboard.
