@@ -346,17 +346,17 @@ impl System {
             None => command.env_remove(KEPT),
         };
         command.arg(HELPER);
+        // Windows' own TLS does not work with a restricted token.
+        let mut settings = vec![("http.sslBackend", "openssl")];
         if self.account.is_ok() {
             command.arg("--as-user");
             // Git refuses to work in a folder that belongs to another user.
-            let mut settings = vec![("safe.directory", "*")];
+            settings.push(("safe.directory", "*"));
             if let Some(proxy) = &self.proxy {
                 command.envs(proxy.variables());
-                // Windows' own TLS does not work with a restricted token.
-                settings.push(("http.sslBackend", "openssl"));
             }
-            set_git(&mut command, &settings);
         }
+        set_git(&mut command, &settings);
         command.arg(&self.identity);
         command
     }
