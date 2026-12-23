@@ -105,12 +105,15 @@ exit 1
         }
         /// The agent answers, and its turn ends.
         fn end(&self, answer: &str) {
+            self.end_as(answer, TurnStatus::Completed);
+        }
+        fn end_as(&self, answer: &str, status: TurnStatus) {
             let text = answer.into();
             self.emit(ItemKind::AgentMessage { text });
             self.busy.store(false, Ordering::Relaxed);
             self.tell(Event::TurnCompleted {
                 turn_id: "1".into(),
-                status: TurnStatus::Completed,
+                status,
                 usage: Default::default(),
                 cost_usd: None,
             });
@@ -406,6 +409,18 @@ exit 1
             .until("ended", |w| w.said("still has conflicts"))
             .await;
         assert_eq!(world.remote_log(), "More\nStart");
+        assert!(world.said("git merge --abort"));
+
+        // If the model is not there, everything is as before.
+        git(&map, &["merge", "--abort"]);
+        world.pulls.follow(Some(true), None).await.unwrap();
+        world.until("asked", |w| w.chat.messages().len() == 2).await;
+        let message = "No connection".into();
+        world.chat.end_as("", TurnStatus::Failed { message });
+        world
+            .until("ended", |w| w.said("took the merge back"))
+            .await;
+        assert_eq!(git(&map, &["status", "--porcelain"]), "");
     }
 
     #[tokio::test]

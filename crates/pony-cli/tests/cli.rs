@@ -580,7 +580,7 @@ async fn the_background_process_holds_sessions_for_all_clients() {
             matches!(envelope.event, Event::TurnCompleted { .. }).then_some(())
         }
         Notification::SessionChanged(info) => {
-            session = info;
+            session = *info;
             None
         }
     })

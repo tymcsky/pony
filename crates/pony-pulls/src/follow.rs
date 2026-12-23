@@ -190,6 +190,8 @@ struct Fixing {
     answer: String,
     branch: String,
     head: String,
+    /// Whether the turn ended with an error.
+    broken: bool,
     /// The files with conflicts, if a merge is under way.
     conflicts: Option<Vec<String>>,
 }
@@ -572,6 +574,7 @@ impl Worker {
             message,
             received: false,
             mixed: false,
+            broken: false,
             answer: String::new(),
             branch: self.branch(),
             head: snapshot.head.clone(),
@@ -670,7 +673,10 @@ impl Worker {
                     }
                     TurnStatus::Completed => Ok(()),
                     TurnStatus::Interrupted => Err("The fix was stopped".into()),
-                    _ => Err("The fix failed".into()),
+                    _ => {
+                        fixing.broken = true;
+                        Err("The fix failed".into())
+                    }
                 };
                 return self.fixing.take().map(|fixing| (fixing, result));
             }
@@ -686,9 +692,23 @@ impl Worker {
         };
         let result = match result {
             Ok(()) => self.push(&fixing).await,
+            // Without an agent, a project full of conflicts helps nobody.
+            Err(why)
+                if fixing.broken
+                    && fixing.conflicts.is_some()
+                    && self.local.abort_merge().await.is_ok() =>
+            {
+                Err(format!("{why}, so Pony took the merge back."))
+            }
             Err(why) => Err(format!(
                 "{why}, so Pony has pushed nothing. The changes are still here."
             )),
+        };
+        let result = match (result, self.local.is_merging().await) {
+            (Err(problem), true) => Err(format!(
+                "{problem} The merge is not finished. `git merge --abort` takes it back."
+            )),
+            (result, _) => result,
         };
         match result {
             Ok(title) => self.news(format!("Pushed: {title}"), false),

@@ -251,7 +251,7 @@ pub enum Notification {
     Event(EventEnvelope),
     /// A session was loaded, changed or unloaded. Every client gets this for every session.
     #[serde(rename = "sessions/changed")]
-    SessionChanged(SessionInfo),
+    SessionChanged(Box<SessionInfo>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

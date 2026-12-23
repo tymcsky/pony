@@ -241,7 +241,7 @@ impl Connected<'_> {
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(broadcast::error::RecvError::Closed) => return,
                     };
-                    let text = notification(&Notification::SessionChanged(info));
+                    let text = notification(&Notification::SessionChanged(info.into()));
                     if sender.send(text).is_err() {
                         return;
                     }
