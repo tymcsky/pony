@@ -729,6 +729,30 @@ fn settings_can_be_changed_in_the_terminal() {
         assert!(shown.contains(line), "{line} is not in\n{shown}");
     }
     assert!(stdout(&pony(&["models"])).contains("small  http://127.0.0.1:8099  stopped"));
+    // Any other server works too, and is reached in its own way.
+    let added = stdout(&pony(&[
+        "models",
+        "add",
+        "qwen",
+        "--",
+        "ollama",
+        "run",
+        "qwen3:14b",
+    ]));
+    assert!(added.contains("OLLAMA_CONTEXT_LENGTH"), "{added}");
+    let shell = "source venv/bin/activate && vllm serve a/b --port 8098";
+    stdout(&pony(&["models", "add", "big", "--", shell]));
+    let shown = stdout(&pony(&["config"]));
+    for line in [
+        "models.qwen.base_url = \"http://127.0.0.1:11434/v1\"",
+        "models.qwen.provider = \"openai\"",
+        "models.qwen.model = \"qwen3:14b\"",
+        "models.qwen.server.args = [\"serve\"]",
+        "models.big.base_url = \"http://127.0.0.1:8098/v1\"",
+        "models.big.model = \"a/b\"",
+    ] {
+        assert!(shown.contains(line), "{line} is not in\n{shown}");
+    }
     let wrong = pony(&["config", "set", "agents.max_running", "some"]);
     assert!(!wrong.status.success());
 }

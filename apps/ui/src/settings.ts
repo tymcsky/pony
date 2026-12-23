@@ -13,12 +13,18 @@ export const OPTIONS = {
   cacheK: ["-ctk", "--cache-type-k"],
   cacheV: ["-ctv", "--cache-type-v"],
   draft: ["-md", "--model-draft"],
+  vision: ["-mm", "--mmproj"],
   port: ["--port"],
 } as const;
 export type Option = keyof typeof OPTIONS;
 
 /** Options that mean nothing without a draft model. */
 const ABOUT_DRAFT = ["-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "-ctkd", "--cache-type-k-draft", "-ctvd", "--cache-type-v-draft", "--spec-type", "--spec-draft-n-max", "--spec-draft-n-min", "--draft-max", "--draft-min"];
+
+/** Keeps the file for pictures out of the graphics memory. */
+const VISION_ON_PROCESSOR = "--no-mmproj-offload";
+/** Options that mean nothing without a file for pictures. */
+const ABOUT_VISION = [VISION_ON_PROCESSOR, "--mmproj-offload", "-mmdev", "--mmproj-device", "--image-min-tokens", "--image-max-tokens"];
 
 /** Whether an entry is the value of the option before it. Values can be negative numbers. */
 const isValue = (arg: string | undefined) => arg !== undefined && (!arg.startsWith("-") || /^-\d/.test(arg));
@@ -40,7 +46,9 @@ function without(args: string[], names: readonly string[]): string[] {
 /** Sets an option where it was, or at the end. An empty value takes it out. */
 export function writeOption(args: string[], option: Option, value: string | undefined): string[] {
   const names = OPTIONS[option] as readonly string[];
-  if (!value) return without(args, option === "draft" ? [...names, ...ABOUT_DRAFT] : names);
+  // The file for pictures can also come from an address, which is an option without a field.
+  const hadVision = option === "vision" && args.some((arg) => names.includes(arg));
+  if (!value) return without(args, [...names, ...(option === "draft" ? ABOUT_DRAFT : hadVision ? ABOUT_VISION : [])]);
   const at = args.findLastIndex((arg) => names.includes(arg));
   if (at < 0) return [...args, names.at(-1)!, value];
   return [...args.slice(0, at + 1), value, ...args.slice(at + (isValue(args[at + 1]) ? 2 : 1))];
@@ -48,7 +56,7 @@ export function writeOption(args: string[], option: Option, value: string | unde
 
 /** The options without a field of their own. */
 export function otherOptions(args: string[]): string[] {
-  return without(args, Object.values(OPTIONS).flat());
+  return without(args, [...Object.values(OPTIONS).flat(), ...(readOption(args, "vision") ? [VISION_ON_PROCESSOR] : [])]);
 }
 
 /** Splits a line at spaces outside of quotes. Backslashes are part of paths. */
@@ -102,6 +110,10 @@ export interface ModelForm {
   draft: string;
   /** Lines such as `NAME=value`. */
   env: string;
+  /** The file with which the model sees pictures. */
+  vision: string;
+  /** Whether the processor reads pictures, and not the graphics card. */
+  visionOnProcessor: boolean;
   port: string;
   more: string;
   effort: string;
@@ -161,6 +173,8 @@ export function modelForm(name: string, table: Table): ModelForm {
     cache: sameCache ? cacheK : "",
     draft: readOption(args, "draft") ?? "",
     env: writePairs(table.server?.env, "="),
+    vision: readOption(args, "vision") ?? "",
+    visionOnProcessor: args.includes(VISION_ON_PROCESSOR),
     port: readOption(args, "port") ?? portOf(table.base_url) ?? "",
     more: joinWords(more),
     effort: table.effort ?? "",
@@ -279,6 +293,10 @@ function serverArgs(form: ModelForm, server: Table, port: string): string[] {
     args = writeOption(writeOption(args, "cacheK", form.cache), "cacheV", form.cache);
   }
   args = writeOption(args, "draft", form.draft.trim());
+  args = writeOption(args, "vision", form.vision.trim());
+  if (form.vision.trim() && form.visionOnProcessor !== args.includes(VISION_ON_PROCESSOR)) {
+    args = form.visionOnProcessor ? [...args, VISION_ON_PROCESSOR] : without(args, [VISION_ON_PROCESSOR]);
+  }
   return writeOption(args, "port", port);
 }
 

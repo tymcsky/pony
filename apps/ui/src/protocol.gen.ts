@@ -803,7 +803,7 @@ export interface LocalModel {
   /**
    * The names that its server has, if it runs but has no model with the name in the settings.
    */
-  offers: string[];
+  offers?: string[] | null;
 }
 export interface Gpu {
   name: string;

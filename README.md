@@ -301,7 +301,7 @@ Everything is in `~/.pony/config.toml`. You can change it in three ways, which a
 
   ```
   pony config keys                                   # every setting, and what it means
-  pony config set model glimmer                      # the main agent
+  pony config set model big                          # the main agent
   pony config set agents.model small                 # the sub-agents
   pony config set agents.max_running 2               # how many of them work at once
   pony config add permissions.allow "shell(cargo test *)"
@@ -535,8 +535,9 @@ also send data to an allowed site, so think twice about sites where anyone can u
 
 ## Local models
 
-Pony works with servers that speak the Anthropic API, such as llama.cpp's `llama-server`. Start it
-with a model that can call tools:
+Pony works with any model that can call tools, and with any server that has the API of Anthropic or
+OpenAI. This is llama.cpp's `llama-server`, which `winget install llama.cpp` installs on Windows and
+`brew install llama.cpp` on macOS and Linux:
 
 ```
 llama-server -m model.gguf --jinja -c 32768
@@ -553,15 +554,33 @@ Pony can also start the server for you, and switch between models that do not fi
 memory together. Give it the command, or the script that you use now:
 
 ```
-pony models add glimmer --script C:\llama\start-glimmer.cmd
+pony models add big --script C:\llama\start-big.cmd
 pony models add small -- llama-server -m small.gguf --jinja -c 65536 --parallel 2
 pony models start small       # stops the model that has the same address
 pony models use small         # for new sessions
 pony models                   # what runs
 ```
 
-The desktop app has this under Models in the settings, with a field for each important option. In the
-file it looks like this:
+The command can be for any server. Pony knows the port, the API and the way to stop of llama-server,
+Ollama, LM Studio, vLLM, SGLang, KoboldCpp, MLX, LocalAI and containers of them. For another one, it
+takes the port from `--port`:
+
+```
+pony models add qwen -- ollama run qwen3:14b
+pony models add studio -- lms server start
+pony models add big -- "source venv/bin/activate && vllm serve Qwen/Qwen3-8B --port 8000"
+pony models add boxed -- docker run --gpus all -p 8000:8000 vllm/vllm-openai --model Qwen/Qwen3-8B
+```
+
+A server such as Ollama has many models at one address. They run together, and if Ollama runs already,
+Pony uses it as it is. Its default context of 4096 tokens on most cards is too small for an agent, so
+Pony starts it with `OLLAMA_CONTEXT_LENGTH`. Set the context length to the same in Ollama's own
+settings if its app starts it. If a server has no model with the name in the settings, `pony models`
+and the app show the names that it has. vLLM needs `--enable-auto-tool-choice` and a
+`--tool-call-parser` that fits the model.
+
+The desktop app has this under Models in the settings. "Add a model file" is for llama-server, with a
+field for each important option. "From a command" is for all of them. In the file it looks like this:
 
 ```toml
 [models.small]
@@ -570,21 +589,24 @@ base_url = "http://127.0.0.1:8080"
 [models.small.server]
 program = "llama-server"
 args = ["-m", "small.gguf", "--jinja", "-c", "65536", "--parallel", "2", "--port", "8080"]
+# env = { CUDA_VISIBLE_DEVICES = "0" }
+# folder = "/srv/models"               # where it runs
+# stop = ["docker", "stop", "small"]   # if it goes on without the program that started it
 ```
 
 llama-server shares its context between the conversations that it works on at once. With `-c 65536`
 and `--parallel 2`, each one has 32K tokens. More sub-agents than `--parallel` allows only wait, so a
 higher `agents.max_running` does not make them faster.
 
-A model that can see also needs its file for pictures, which is often called `mmproj-….gguf`. Add
-`--mmproj <file>` to the command. The file takes graphics memory too, unless you also add
-`--no-mmproj-offload`. Then the processor reads the pictures, which is slower. A lower
-`--image-max-tokens` makes that faster, but small details get lost. Pony notices with the next
-message whether the server takes pictures. If it does not, or refuses one, the conversation goes on
-without them.
+A model that can see also needs its file for pictures, which is often called `mmproj-….gguf`. Choose
+it in the settings of the model, or add `--mmproj <file>` to the command. The file takes graphics
+memory too, unless you also add `--no-mmproj-offload`. Then the processor reads the pictures, which
+is slower. A lower `--image-max-tokens` makes that faster, but small details get lost. Pony notices
+with the next message whether the server takes pictures. If it does not, or refuses one, the
+conversation goes on without them.
 
-A server that Pony started goes on when Pony ends. Pony only stops servers that it started itself, or
-that are a llama-server.
+A server that Pony started goes on when Pony ends. Pony only stops servers that it started itself, that
+are a llama-server, or that you stop yourself with `pony models stop`.
 
 ### Other providers
 
