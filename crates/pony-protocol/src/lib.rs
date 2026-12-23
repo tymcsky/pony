@@ -297,6 +297,16 @@ pub enum Event {
         id: String,
         text: String,
     },
+    /// What the user could do after the last turn. It comes a moment after the end of the turn, and
+    /// not after each one.
+    Suggested {
+        /// What they could write next in this session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        /// Other work, which can start in a session of its own.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tasks: Vec<FollowUp>,
+    },
     Notice {
         level: NoticeLevel,
         message: String,
@@ -330,6 +340,14 @@ impl Event {
                 | Event::AsideDelta { .. }
         )
     }
+}
+
+/// Work that the agent came across and that was not part of the request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FollowUp {
+    pub title: String,
+    /// The first message of a session that does it. It does not need the conversation.
+    pub prompt: String,
 }
 
 /// A question in the side chat.

@@ -181,6 +181,58 @@ impl Lane {
             }
         }
     }
+
+    /// Waits until nobody uses the server or wants to, for a request that nobody waits for. Whoever
+    /// makes it should end it as soon as the server is [`needed`](Lane::needed).
+    pub async fn enter_idle(self: &Arc<Self>, thread: &str) -> Permit {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let until = {
+                let mut state = self.state();
+                let now = Instant::now();
+                state.kept.retain(|kept| kept.until > now);
+                let counted = state.limit.is_some();
+                let busy = state.running + state.waiting.len() + state.kept.len() > 0;
+                if !counted || !busy {
+                    state.running += usize::from(counted);
+                    return Permit {
+                        lane: self.clone(),
+                        thread: thread.into(),
+                        in_a_row: 1,
+                        counted,
+                    };
+                }
+                state.kept.iter().map(|kept| kept.until).min()
+            };
+            match until {
+                None => changed.await,
+                Some(until) => tokio::select! {
+                    () = changed => {}
+                    () = tokio::time::sleep_until(until) => {}
+                },
+            }
+        }
+    }
+
+    /// Waits until somebody uses the server besides the one that asks, or wants to. This also counts
+    /// if there is a place for both, because they would slow each other down. It never happens with
+    /// a server that has no limit.
+    pub async fn needed(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.state();
+                if state.limit.is_some() && (state.running > 1 || !state.waiting.is_empty()) {
+                    return;
+                }
+            }
+            changed.await;
+        }
+    }
 }
 
 impl State {
@@ -349,6 +401,33 @@ mod tests {
         let again = ask(&lane, &[("a", false)]).await;
         assert_eq!(others.recv().await.unwrap().0, "b");
         drop(again);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_nobody_waits_for_gives_way() {
+        let lane = Arc::new(Lane::new(Some(2)));
+        let start = Instant::now();
+        let busy = lane.enter("a", true, || {}).await;
+        let idle = lane.enter_idle("b");
+        tokio::pin!(idle);
+        // There is a place, but the two would slow each other down.
+        assert!(tokio::time::timeout(KEEP, &mut idle).await.is_err());
+        busy.keep();
+        let idle = idle.await;
+        assert!(start.elapsed() >= KEEP * 2);
+        assert!(tokio::time::timeout(KEEP, lane.needed()).await.is_err());
+        let now = Instant::now();
+        let _a = lane.enter("a", true, || panic!("there is a place")).await;
+        lane.needed().await;
+        drop(idle);
+        assert_eq!(now.elapsed(), Duration::ZERO);
+
+        let lane = Arc::new(Lane::new(Some(1)));
+        let idle = lane.enter_idle("b").await;
+        let mut next = ask(&lane, &[("a", false)]).await;
+        lane.needed().await;
+        drop(idle);
+        assert_eq!(next.recv().await.unwrap().0, "a");
     }
 
     #[tokio::test(start_paused = true)]

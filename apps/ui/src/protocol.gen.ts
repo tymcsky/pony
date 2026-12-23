@@ -235,6 +235,17 @@ export type Event =
       text: string;
     }
   | {
+      type: "suggested";
+      /**
+       * What they could write next in this session.
+       */
+      next?: string | null;
+      /**
+       * Other work, which can start in a session of its own.
+       */
+      tasks?: FollowUp[];
+    }
+  | {
       type: "notice";
       level: NoticeLevel;
       message: string;
@@ -495,6 +506,16 @@ export interface Aside {
    */
   answer: string;
   state: AsideState;
+}
+/**
+ * Work that the agent came across and that was not part of the request.
+ */
+export interface FollowUp {
+  title: string;
+  /**
+   * The first message of a session that does it. It does not need the conversation.
+   */
+  prompt: string;
 }
 /**
  * A session, as a list shows it.

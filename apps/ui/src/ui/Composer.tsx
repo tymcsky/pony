@@ -66,6 +66,12 @@ export function Composer({ view }: { view?: SessionView }) {
   const { text, images, files } = draft;
   const attached = images.length + files.length;
   const working = !!view?.workingSince;
+  // What Pony suggests to write, as long as nothing else is there.
+  const next = !working && !text && attached === 0 && !view?.queued.length && !view?.approvals.length ? view?.next : null;
+  const takeNext = () => {
+    if (next) setDraft(key, { text: next });
+    field.current?.focus();
+  };
   // What the user wrote before, the latest first.
   const recalled = useRef(-1);
   const recall = (by: number): boolean => {
@@ -82,7 +88,7 @@ export function Composer({ view }: { view?: SessionView }) {
     const area = field.current!;
     area.style.height = "0";
     area.style.height = `${Math.min(area.scrollHeight, window.innerHeight * 0.4)}px`;
-  }, [text]);
+  }, [text, next]);
   useEffect(() => {
     // On a phone, the keyboard would cover what the user wants to read.
     if (!isPhone) field.current?.focus();
@@ -256,7 +262,7 @@ export function Composer({ view }: { view?: SessionView }) {
           aria-controls="suggestions"
           aria-activedescendant={suggestions.length > 0 ? `suggestion-${chosen}` : undefined}
           placeholder={
-            working ? "Add something while Pony works" : active ? "Reply" : "What should Pony do? Write / for commands, @ for files"
+            working ? "Add something while Pony works" : next ? next : active ? "Reply" : "What should Pony do? Write / for commands, @ for files"
           }
           value={text}
           onChange={({ target }) => void update(target.value, target.selectionStart)}
@@ -287,6 +293,10 @@ export function Composer({ view }: { view?: SessionView }) {
             // The arrows still move in a text of several lines.
             const atEdge = selectionStart === selectionEnd && !value.slice(...(by === 1 ? [0, selectionStart] : [selectionEnd])).includes("\n");
             if (by && atEdge && recall(by)) return event.preventDefault();
+            if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && next) {
+              event.preventDefault();
+              return takeNext();
+            }
             if (event.key === "Tab" && event.shiftKey) {
               event.preventDefault();
               const modes = Object.keys(MODES) as Mode[];
@@ -328,6 +338,11 @@ export function Composer({ view }: { view?: SessionView }) {
             }}
           />
           <span className="space" />
+          {next && (
+            <button type="button" className="take-next" title="Put the suggested message into the box" onClick={takeNext}>
+              Use suggestion {!isPhone && <kbd>Tab</kbd>}
+            </button>
+          )}
           {working && !text.trim() && attached === 0 ? (
             <button
               type="button"

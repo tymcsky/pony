@@ -20,7 +20,7 @@ use futures_util::StreamExt;
 use pony_engine::{Approvals, Skill, Thread, settings};
 use pony_protocol::{
     AgentInfo, AgentState, Approval, Aside, AsideState, Command, Decision, Effort, Event,
-    EventEnvelope, Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
+    EventEnvelope, FollowUp, Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
 };
 use pony_providers::{MODELS, model_info};
 use pony_pulls::{News, Pulls};
@@ -50,6 +50,7 @@ const HELP: &str = "\
                  the files and the chat. /rewind <number> files or chat takes only one of both
 /redo            bring back the files that the last undo changed
 /merge           bring the changes into the project, if you started with pony --copy
+/follow-up       other work that Pony suggested. /follow-up <number> starts it in a new session
 /compact         replace the conversation with a summary, to make room
 /tasks           what goes on: the steps, the agents that work and the commands in the
                  background. /tasks <number> shows what a command printed, and
@@ -81,7 +82,7 @@ const HELP: &str = "\
 /new, /clear     start a new session
 /quit            leave
 
-Shift+Tab switches the mode. Enter sends, also while Pony works. Ctrl+J starts a new line, and so does \\ before Enter.
+Tab takes the message that Pony suggests. Shift+Tab switches the mode. Enter sends, also while Pony works. Ctrl+J starts a new line, and so does \\ before Enter.
 Esc stops the current work. Ctrl+C twice leaves.";
 
 // The desktop app offers the same.
@@ -132,6 +133,8 @@ pub async fn run(session: Session, attached: Attached) -> anyhow::Result<ExitCod
 enum Next {
     Go,
     NewSession,
+    /// Starts a session with this message.
+    FollowUp(String),
     /// Goes on in a copy, which may have a name.
     Branch(Option<String>),
     /// Shows, starts or stops models on this computer.
@@ -191,6 +194,10 @@ struct App {
     /// The turns in the conversation, and the identifier of the one that started last.
     turns: Vec<Turn>,
     turn_id: String,
+    /// What the user could write next, as Pony suggests it.
+    next: Option<String>,
+    /// Other work that Pony suggested in this session.
+    follow_ups: Vec<FollowUp>,
     /// The message that the user goes back to, so that they can change it.
     again: Option<String>,
     last_key: Instant,
@@ -226,6 +233,8 @@ impl App {
             context: 0,
             turns: Vec::new(),
             turn_id: String::new(),
+            next: None,
+            follow_ups: Vec::new(),
             again: None,
             last_key: Instant::now(),
             quit_asked: None,
@@ -292,7 +301,7 @@ impl App {
                                 }
                             }
                         }
-                        Next::NewSession => {
+                        next @ (Next::NewSession | Next::FollowUp(_)) => {
                             let (model, effort) = thread.model();
                             let mode = thread.mode();
                             thread.close().await;
@@ -300,6 +309,9 @@ impl App {
                             thread.send(Command::SetMode { mode });
                             self.reset();
                             events = self.open(&thread);
+                            if let Next::FollowUp(prompt) = next {
+                                self.say(&prompt, &thread);
+                            }
                         }
                     }
                 }
@@ -333,6 +345,8 @@ impl App {
         self.context = 0;
         self.turns.clear();
         self.again = None;
+        self.next = None;
+        self.follow_ups.clear();
         self.print(vec![Line::new("New session.", dim())]);
     }
 
@@ -414,6 +428,7 @@ impl App {
         match event {
             Event::TurnStarted { turn_id } => {
                 self.turn_id = turn_id;
+                self.next = None;
                 self.working_since = Some(Instant::now());
                 self.activity = "Thinking".into();
             }
@@ -462,6 +477,14 @@ impl App {
             Event::AsideDelta { id, text } => {
                 if let Some(aside) = self.aside.as_mut().filter(|aside| aside.id == id) {
                     aside.answer.push_str(&text);
+                }
+            }
+            Event::Suggested { next, tasks } => {
+                self.next = next;
+                if !tasks.is_empty() {
+                    let first = self.follow_ups.len() + 1;
+                    self.follow_ups.extend(tasks);
+                    self.list_follow_ups(first);
                 }
             }
             Event::Notice { level, message } => self.notice(level, &message),
@@ -544,6 +567,17 @@ impl App {
     }
 
     /// Shows a question of the side chat with its answer, once that is complete.
+    /// Shows the suggested work from this number on, with everything that a session would start with.
+    fn list_follow_ups(&mut self, first: usize) {
+        let tasks = self.follow_ups.iter().enumerate().skip(first - 1);
+        let tasks = tasks
+            .map(|(at, FollowUp { title, prompt })| format!("{}. {title}\n   {prompt}\n", at + 1));
+        let tasks: String = tasks.collect();
+        self.info(&format!(
+            "Other work that Pony came across:\n{tasks}/follow-up <number> starts it in a new session."
+        ));
+    }
+
     fn aside_changed(&mut self, aside: Aside) {
         self.aside = None;
         let end = match aside.state {
@@ -763,7 +797,14 @@ impl App {
         let cursor_line = below.len() + row - first;
         for (index, row) in rows.iter().enumerate().skip(first).take(visible) {
             let mark = if index == 0 { "> " } else { "  " };
-            below.push(Line::new(mark, color(Color::Cyan)).add(row, plain()));
+            let line = Line::new(mark, color(Color::Cyan)).add(row, plain());
+            below.push(match self.suggested() {
+                Some(next) => {
+                    let next = text::shorten(&text::printable(next), width.saturating_sub(14));
+                    line.add(next, dim()).add("  Tab takes it", dim())
+                }
+                None => line,
+            });
         }
         below.push(rule);
         below.push(self.footer(thread, width));
@@ -781,6 +822,15 @@ impl App {
             lines,
             cursor: (!asks).then_some((cursor, column + 2)),
         }
+    }
+
+    /// The suggested message, while it can be taken.
+    fn suggested(&self) -> Option<&str> {
+        let free = self.editor.text().is_empty()
+            && self.working_since.is_none()
+            && self.queued.is_empty()
+            && self.approvals.is_empty();
+        self.next.as_deref().filter(|_| free)
     }
 
     fn status(&self, width: usize) -> Vec<Line> {
@@ -1019,6 +1069,10 @@ impl App {
                 self.editor.insert("\n");
             }
             KeyCode::Enter => return self.submit(thread),
+            KeyCode::Tab if let Some(next) = self.suggested() => {
+                let next = next.to_owned();
+                self.editor.insert(&next);
+            }
             _ => {
                 self.editor.key(key);
             }
@@ -1154,6 +1208,18 @@ impl App {
             ("help", _) => self.info(HELP),
             ("quit" | "exit", _) => return Next::Quit,
             ("new" | "clear", _) => return Next::NewSession,
+            ("follow-up", "") => match self.follow_ups.is_empty() {
+                true => self.info("Pony has suggested no other work in this session."),
+                false => self.list_follow_ups(1),
+            },
+            ("follow-up", number) => {
+                let number = number.parse::<usize>().ok();
+                let task = number.and_then(|number| self.follow_ups.get(number.checked_sub(1)?));
+                match task {
+                    Some(task) => return Next::FollowUp(task.prompt.clone()),
+                    None => self.notice(NoticeLevel::Error, "There is no work with this number."),
+                }
+            }
             ("model", "") => {
                 let (current, _) = thread.model();
                 let models = MODELS.iter().map(|model| {

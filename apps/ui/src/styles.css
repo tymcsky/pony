@@ -290,6 +290,14 @@ button.icon.copy { flex: none; height: 24px; min-width: 24px; color: var(--ink-3
 .event { color: var(--ink-2); font-size: 14px; }
 .event summary { display: flex; align-items: center; gap: 7px; cursor: pointer; }
 .event > :not(summary) { margin: 8px 0 0 22px; }
+.follow-ups { padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.follow-ups h3 { color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.follow-ups li { display: flex; align-items: flex-start; gap: 14px; padding: 9px 0; }
+.follow-ups li + li { border-top: 1px solid var(--line); }
+.follow-ups li:last-child { padding-bottom: 0; }
+.follow-ups li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.follow-ups p { color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+.follow-ups button { flex: none; }
 .turn-end { display: flex; align-items: center; gap: 5px; color: var(--ink-3); font-size: 12.5px; }
 .working { display: flex; align-items: center; gap: 9px; color: var(--ink-2); font-size: 14px; }
 .working time { color: var(--ink-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
@@ -303,6 +311,7 @@ button.icon.copy { flex: none; height: 24px; min-width: 24px; color: var(--ink-3
 .composer:focus-within { border-color: var(--ribbon); }
 .composer textarea { display: block; width: 100%; min-height: 46px; padding: 12px 15px 4px; border: 0; outline: 0; background: none; font-size: 15px; line-height: 1.5; resize: none; }
 textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
+.take-next { margin-right: 8px; padding: 3px 9px; border-color: transparent; background: none; color: var(--ink-2); font-size: 13px; }
 .composer-row { display: flex; align-items: center; padding: 4px 7px 7px; }
 .send { justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 9px; background: var(--ribbon); color: var(--on-ribbon); }
 .send:disabled { background: var(--line-strong); }

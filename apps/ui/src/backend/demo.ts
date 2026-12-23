@@ -287,7 +287,7 @@ export function demo(): Backend {
     "sessions/send": ({ session_id: id, command }) => {
       switch (command.type) {
         case "send_message":
-          if (!sessions.get(id)!.preview) change(id, { preview: command.text });
+          if (!sessions.get(id)!.preview) change(id, { preview: [...command.text].slice(0, 80).join("") });
           change(id, { state: "working" });
           emit(id, { type: "turn_started", turn_id: `t${Math.random()}` });
           emit(id, { type: "checkpoint_saved", checkpoint: { files: "b", messages: 2 } });
@@ -309,6 +309,15 @@ export function demo(): Backend {
             emit(id, { type: "item_completed", item: { ...call, status: "succeeded", output: " ✓ src/map/route.test.ts (2 tests) 4ms\n\n Tests  2 passed (2)\n Preview: http://localhost:5199/" } });
             await say(id, "Both tests pass. Routes show their distance again, and `isLoop` tells you whether a route ends within 30 meters of its start.");
             finish(id);
+            await wait(700);
+            emit(id, {
+              type: "suggested",
+              next: "Commit this and open a pull request",
+              tasks: [
+                { title: "Handle routes without points", prompt: "In src/map/geo.ts, bounds() reads points[0] without a check, so the map crashes for a route that has no points. Return null there, handle that in src/map/view.ts, and add a test." },
+                { title: "Correct the setup steps", prompt: "README.md says to start the app with npm start, but package.json only has a dev script. Correct the README." },
+              ],
+            });
           })();
           break;
         }

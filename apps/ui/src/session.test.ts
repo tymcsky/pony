@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import type { Aside, Event, EventEnvelope, Item } from "./api";
-import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, summarize, type ToolEntry, turnOf } from "./session";
+import type { Aside, Event, EventEnvelope, Item, SessionInfo } from "./api";
+import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, startedFor, summarize, type ToolEntry, turnOf } from "./session";
 
 let seq = 0;
 const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
@@ -175,4 +175,24 @@ test("the side chat keeps to itself", () => {
   expect([view.contextUsed, view.costUsd]).toEqual([0, 1]);
   // It was forgotten in the meantime.
   expect(run(aside("stopped")).asides).toEqual([]);
+});
+
+test("suggestions last until the next turn, and the work stays in the chat", () => {
+  const task = { title: "Fix the clock", prompt: `In clock.rs, ${"é".repeat(90)}` };
+  const events: Event[] = [{ type: "turn_started", turn_id: "1" }, checkpoint, user("a"), { type: "suggested", next: "Run the tests", tasks: [task] }];
+  const view = run(...events);
+  expect(view.next).toBe("Run the tests");
+  expect(view.entries.at(-1)).toMatchObject({ kind: "follow_ups", tasks: [task] });
+  const after = applyEvents(view, [envelope({ type: "turn_started", turn_id: "2" })]);
+  expect(after.next).toBeNull();
+  expect(after.entries).toHaveLength(2);
+  const undone = applyEvents(view, [envelope({ type: "files_restored", files: [], before: "", conversation: true, redo: false })]);
+  expect(undone.next).toBeNull();
+  expect(undone.entries).toMatchObject([{ kind: "restored" }]);
+  expect(run({ type: "suggested", next: "Go on" }).entries).toEqual([]);
+
+  const session = (cwd: string, preview: string) => ({ session_id: cwd + preview.length, cwd, preview }) as SessionInfo;
+  const own = session("/a", `In clock.rs, ${"é".repeat(67)}`);
+  expect(startedFor(task, "/a", [session("/b", own.preview), session("/a", "In"), own])).toBe(own);
+  expect(startedFor(task, "/c", [own])).toBeUndefined();
 });
