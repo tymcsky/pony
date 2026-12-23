@@ -117,6 +117,7 @@ button.icon.active { background: var(--selected); color: var(--ribbon); }
   z-index: 30;
   top: calc(100% + 4px);
   left: 0;
+  width: max-content;
   min-width: 210px;
   max-width: 340px;
   max-height: min(440px, 60vh);

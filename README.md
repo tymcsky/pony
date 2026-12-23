@@ -58,7 +58,7 @@ with it. Both come from one short request to the model of the session, which kno
 model only gets this request while nothing else needs it, and Pony ends it as soon as you or another
 session do. `suggestions = false` in the settings turns it off.
 
-`/help` lists the commands, such as `/model`, `/effort`, `/attach` and
+`/help` shows the most useful commands, and `/help all` every one, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
 there without changing anything. In the app, what it finds is a list that you go through: let Pony fix
 a finding, dismiss it, or ask about it.
