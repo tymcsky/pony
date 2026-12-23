@@ -62,15 +62,18 @@ enum Reply {
     Expired,
 }
 
+/// The user's choice: `off` leaves out the public services, and a URL is a relay of one's own.
+fn relay() -> Option<String> {
+    match cfg!(test) {
+        true => Some("off".into()),
+        false => env::var("PONY_RELAY").ok(),
+    }
+}
+
 /// The key comes from the credential store, or from the app's own folder on a phone.
 fn endpoint(key: SecretKey) -> Builder {
     let builder = Endpoint::builder(presets::N0).secret_key(key);
-    // Without the public services, for tests and for a relay of one's own.
-    let relay = match cfg!(test) {
-        true => Some("off".into()),
-        false => env::var("PONY_RELAY").ok(),
-    };
-    match relay.as_deref() {
+    match relay().as_deref() {
         None | Some("") => builder,
         Some("off") => builder
             .clear_address_lookup()

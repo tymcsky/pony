@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, task::JoinHandle, time::timeout};
 
 use crate::{
-    ALPN, Greeting, Link, MAX_GREETING, PATIENCE, Reply, endpoint, hex, key_from, link,
+    ALPN, Greeting, Link, MAX_GREETING, PATIENCE, Reply, endpoint, hex, key_from, link, relay,
     write_private,
 };
 
@@ -200,8 +200,9 @@ impl Host {
             let problem = self.shared.problem.lock().unwrap().clone();
             return Err(problem.unwrap_or_else(|| "Turn on access from phones first.".into()));
         };
-        // With a relay in it, the link also works from another network at once.
-        if !endpoint.home_relay_status().get().is_empty() {
+        // With a relay in it, the link also works from another network at once. Right after the start,
+        // the computer has not found one yet.
+        if relay().as_deref() != Some("off") {
             let _ = timeout(ONLINE_TIME, endpoint.online()).await;
         }
         let mut bytes = [0; 16];

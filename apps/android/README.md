@@ -27,6 +27,6 @@ opened in Chrome under `chrome://inspect`.
 
 ## Without a phone
 
-`npm run dev` in `apps/ui`, then `cargo run -p pony-phone --example bridge -- /tmp/phone` shows the
+`npm run dev` in `apps/ui`, then `cargo run -p pony-phone --example phone -- /tmp/phone` shows the
 phone's interface in a browser. It pairs with a real computer. A whole task runs this way in
 [`apps/desktop/e2e/phone.mjs`](../desktop/e2e/phone.mjs).

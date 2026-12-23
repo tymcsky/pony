@@ -2,8 +2,8 @@
 // connection and its interface in a browser, without Android.
 //
 //   npm run dev --prefix apps/ui
-//   cargo build -p pony-cli && cargo build -p pony-phone --example bridge
-//   node phone.mjs ../../../target/debug/pony ../../../target/debug/examples/bridge
+//   cargo build -p pony-cli && cargo build -p pony-phone --example phone
+//   node phone.mjs ../../../target/debug/pony ../../../target/debug/examples/phone
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -30,6 +30,8 @@ const model = await startModel([
 ]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 // Without the public services, only computers in the same network find each other.
+// With a relay in PONY_RELAY, the phone has to find the computer through that one.
+const relay = process.env.PONY_RELAY?.startsWith("http");
 const env = { PONY_RELAY: "off", ...process.env, PONY_HOME: home, ANTHROPIC_API_KEY: "none" };
 // The model runs in this process, so nothing here may wait without letting it answer.
 const run = async (...args) => {
@@ -69,7 +71,13 @@ try {
 
   await step("a new phone is paired with a link", async () => {
     await page.getByText("Connect to your computer").waitFor();
-    const link = (await run("phone", "pair")).split("\n").find((line) => line.startsWith("pony://"));
+    let link = (await run("phone", "pair")).split("\n").find((line) => line.startsWith("pony://"));
+    if (relay) {
+      const [address, query] = link.split("?");
+      const relays = query.split("&").filter((part) => decodeURIComponent(part).startsWith("at=http"));
+      assert.ok(relays.length > 0, link);
+      link = `${address}?${relays.join("&")}`;
+    }
     await page.getByText("Paste a link instead").tap();
     await page.getByLabel("Link").fill(link);
     await page.getByRole("button", { name: "Connect" }).tap();

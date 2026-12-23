@@ -2,7 +2,7 @@
 //! interface and for testing it without a phone.
 //!
 //! ```text
-//! cargo run -p pony-phone --example bridge -- /tmp/phone
+//! cargo run -p pony-phone --example phone -- /tmp/phone
 //! ```
 //!
 //! It prints the address to open while `npm run dev` runs in `apps/ui`. The folder is where the
