@@ -5,6 +5,8 @@
 //! the permission gate then asks the user. New commands, options and methods may only be added if
 //! they cannot write, start a program, use the network or read anything that is not reported.
 
+mod user_folder;
+
 use std::collections::HashMap;
 
 /// Something that a script reads. Paths use `/` and are relative to the project, if they are not
@@ -310,14 +312,16 @@ const METHODS: &[&str] = &[
 
 const MAX_DEPTH: usize = 40;
 
-/// Everything the script reads, or `None` if it could do more than that.
-pub fn reads(script: &str) -> Option<Vec<Read>> {
+/// Everything the script reads, or `None` if it could do more than that. `user_folder` is what
+/// `$env:USERPROFILE` and `~` stand for. Without it, scripts that use them are not understood.
+pub fn reads(script: &str, user_folder: Option<&str>) -> Option<Vec<Read>> {
     let script = script.replace("\r\n", "\n");
     if script.contains(|c: char| c.is_control() && c != '\n' && c != '\t') {
         return None;
     }
     let mut parser = Parser {
         rest: &script,
+        user_folder,
         item: Value::Other,
         block_item: Value::Other,
         variables: HashMap::new(),
@@ -332,6 +336,7 @@ pub fn reads(script: &str) -> Option<Vec<Read>> {
 
 struct Parser<'a> {
     rest: &'a str,
+    user_folder: Option<&'a str>,
     /// What `$_` is.
     item: Value,
     /// What `$_` is in the script blocks of the current command.
@@ -722,6 +727,9 @@ impl<'a> Parser<'a> {
     }
 
     fn variable(&mut self) -> Option<Value> {
+        if let Some(folder) = self.user_folder() {
+            return Some(Value::Known(vec![folder.into()]));
+        }
         self.expect("$")?;
         let name = self.name()?;
         // `$env:NAME` can hold a secret, and `$x++` changes something.
@@ -834,6 +842,8 @@ impl<'a> Parser<'a> {
                 self.eat("$(");
                 self.statements(Some(")"))?;
                 is_known = false;
+            } else if let Some(folder) = self.user_folder() {
+                text.push_str(folder);
             } else if self.rest.starts_with('$') {
                 self.variable()?;
                 is_known = false;
@@ -869,6 +879,7 @@ impl<'a> Parser<'a> {
                 self.with_block_item(Self::table)?;
                 Value::Table
             }
+            '$' if let Some(path) = self.path_in_user_folder(is_git) => Value::Known(vec![path]),
             '\'' | '"' | '$' | '(' | '@' => {
                 let primary = self.primary()?;
                 self.members(primary)?
@@ -896,10 +907,12 @@ impl<'a> Parser<'a> {
     }
 
     fn bare_word(&mut self, is_git: bool) -> Option<String> {
+        let tilde = if !is_git && self.eat("~") { "~" } else { "" };
         let word = self.take(|c| {
             c.is_ascii_alphanumeric() || "_-./\\:*?+=^%!".contains(c) || (is_git && c == '~')
         });
-        (!word.is_empty() && !word.contains("--%")).then(|| word.to_owned())
+        let word = format!("{tilde}{word}");
+        (!word.is_empty() && !word.contains("--%")).then_some(word)
     }
 
     /// The inside of `@{Name='x'; Expression={...}}`.
@@ -1088,7 +1101,7 @@ impl<'a> Parser<'a> {
                 };
                 let mut found = Vec::new();
                 for path in paths {
-                    let mut files = files(&path)?;
+                    let mut files = self.files(&path)?;
                     self.reads.push(Read::Path(files.base.clone()));
                     if name == "get-childitem" {
                         // A wildcard also finds folders, and then the files in them are listed.
@@ -1107,7 +1120,7 @@ impl<'a> Parser<'a> {
                     return None;
                 }
                 for path in known_path(&mut options, false)? {
-                    self.reads.push(Read::Path(files(&path)?.base));
+                    self.reads.push(Read::Path(self.files(&path)?.base));
                 }
                 Some(Value::Other)
             }
@@ -1116,7 +1129,7 @@ impl<'a> Parser<'a> {
                 let [path] = paths.as_slice() else {
                     return None;
                 };
-                let files = files(path)?;
+                let files = self.files(path)?;
                 if input.is_some() || files.names.is_some() {
                     return None;
                 }
@@ -1180,7 +1193,7 @@ impl<'a> Parser<'a> {
         match value {
             Value::Known(paths) => {
                 for path in paths {
-                    let files = files(&path)?;
+                    let files = self.files(&path)?;
                     self.reads.push(match files.names {
                         Some(_) => Read::Contents(files),
                         None => Read::Path(files.base),
@@ -1278,6 +1291,10 @@ fn is_double_quote(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reads(script: &str) -> Option<Vec<Read>> {
+        super::reads(script, None)
+    }
 
     fn path(path: &str) -> Read {
         Read::Path(path.into())

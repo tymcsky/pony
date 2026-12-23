@@ -324,7 +324,9 @@ impl Session {
         let rules = self.settings.rules.clone();
         let contained = sandbox.is_some_and(Sandbox::keeps_in_project);
         let gate = Gate::new(self.folders.root.clone(), home.clone(), shell.kind, rules);
-        let gate = gate.with_contained(contained);
+        let gate = gate
+            .with_contained(contained)
+            .with_user_folder(shell.user_folder());
         let skills = self.skills.all.iter();
         let shared = self.project.iter().map(|project| project.folder.clone());
         let readable = skills.map(|skill| skill.folder.clone()).chain(shared);

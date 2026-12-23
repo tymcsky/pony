@@ -472,10 +472,13 @@ price Pony does not know, such as local ones, do not count.
 - Pony can load web pages, and asks once for each site. `fetch(*.rust-lang.org)` allows sites in
   advance.
 - A command is only allowed if every program in it is. Commands with variables, substitutions,
-  wildcards or redirections always ask, unless `shell` is allowed as a whole.
+  wildcards or redirections always ask, unless `shell` is allowed as a whole. Only `~` and `$HOME` are
+  fine in a command that just reads.
 - In PowerShell, pipelines that only read run without asking, such as
   `Get-ChildItem -Recurse | Where-Object { $_.Length -gt 1MB }`. Pony looks inside the script blocks,
   and asks if a command could reach files outside the project or files that usually hold secrets.
+- Agents may list and read the files of their own Pony project without asking, also as
+  `~/.pony/projects/...` or `$env:USERPROFILE\.pony\projects\...`. Everything else in `~/.pony` asks.
 - Edits to `.git` and `.pony` always ask.
 - A project can have its own `.pony/config.toml`, and a private `.pony/config.local.toml`. Until
   you run `pony trust` in the folder, only their `ask` and `deny` rules count.
