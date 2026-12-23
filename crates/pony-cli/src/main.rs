@@ -9,6 +9,7 @@ mod headless;
 mod hint;
 mod models;
 mod phones;
+mod pulls;
 mod schedule;
 mod secrets;
 mod setup;

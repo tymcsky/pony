@@ -24,6 +24,7 @@ import {
   type Detail,
   dismissToast,
   loadProject,
+  lookAtPull,
   openAgent,
   openSession,
   openSettings,
@@ -213,7 +214,10 @@ function Main() {
     if (!cwd || !project || connection !== "ready") return;
     void refreshChanges(cwd);
     void loadProject(project);
-    const back = () => void refreshChanges(cwd);
+    const back = () => {
+      void refreshChanges(cwd);
+      lookAtPull();
+    };
     window.addEventListener("focus", back);
     return () => window.removeEventListener("focus", back);
   }, [cwd, project, connection]);

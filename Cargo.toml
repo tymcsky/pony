@@ -27,6 +27,7 @@ pony-local = { path = "crates/pony-local" }
 pony-engine = { path = "crates/pony-engine" }
 pony-app = { path = "crates/pony-app" }
 pony-daemon = { path = "crates/pony-daemon" }
+pony-pulls = { path = "crates/pony-pulls" }
 pony-phone = { path = "crates/pony-phone" }
 
 anthropic = "0.4"

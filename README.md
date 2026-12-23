@@ -236,6 +236,32 @@ anyway". It brings its own `pony`, and uses the same settings and sessions as th
 
 Ctrl+/ shows the keyboard shortcuts. [apps/desktop](apps/desktop) says how to build it.
 
+## Pull requests
+
+If the project is on GitHub, Pony shows the pull request of the branch with its checks: in the app under
+"Pull request" beside the chat and above the changes, in the terminal with `/pr` and in the last line. This needs
+the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
+
+| In the app | In the terminal | |
+|---|---|---|
+| Open a pull request | `/pr open` | the agent commits, pushes and writes the text |
+| Fix problems and push | `/pr fix` | failed checks, review comments and conflicts |
+| Merge when ready | `/pr merge` | merges once all checks have passed and nothing else is missing |
+
+- **Fixes.** Once all checks are done, the agent gets the logs of the failed ones, and works on them in the session
+  with its permissions. In `ask` mode it waits for you at each change, so `accept-edits` or `auto` fit better.
+  Pony then commits and pushes to the branch of the pull request itself, without running Git hooks, and never
+  with force. If the branch lacks the latest state of the other one, Pony merges that in.
+- **When Pony does not start or push.** It only starts a fix if everything is committed and pushed. It pushes nothing
+  if you asked for something else in the same turn, if the turn was stopped, if conflicts are left, or if a file
+  looks like it holds secrets. After three tries without success it stops.
+- **Comments** only count if they are from people with access to the repository. The agent never sees others.
+- **Merging** waits for running checks, asked changes and the rules of the repository. It only merges the
+  commit that you have here too. It uses a merge commit if the repository allows that, or else a squash.
+  A pull request without any checks is ready after about a minute.
+- Both only go on while the session is open in the terminal, or while Pony's background process runs. They end
+  with the merge, and when you archive the session.
+
 ## Phone
 
 The Android app shows the sessions of your computer. You can start one in a folder that already has a

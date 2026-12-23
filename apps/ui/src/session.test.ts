@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Aside, Event, EventEnvelope, Item } from "./api";
-import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitQuestion, summarize, type ToolEntry, turnOf } from "./session";
+import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, summarize, type ToolEntry, turnOf } from "./session";
 
 let seq = 0;
 const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
@@ -34,6 +34,14 @@ test("streamed text is replaced by its final form", () => {
   const after = applyEvents(view, [envelope(done({ ...item, text: "Hello." }))]);
   expect(after.entries).toMatchObject([{ text: "Hello.", streaming: false }]);
   expect(view.entries).toMatchObject([{ text: "Hello" }]);
+});
+
+test("text from GitHub is told apart", () => {
+  expect(splitGithub("Fix it.\n\n<github>\nlog <b>\n</github>")).toEqual([
+    { text: "Fix it.", github: false },
+    { text: "log <b>", github: true },
+  ]);
+  expect(splitGithub("plain")).toEqual([{ text: "plain", github: false }]);
 });
 
 test("events that were seen already are skipped", () => {

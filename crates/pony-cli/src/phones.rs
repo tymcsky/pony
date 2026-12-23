@@ -225,6 +225,8 @@ impl ForPhones {
             | Request::Context { .. }
             | Request::Branch { .. }
             | Request::Archive { .. }
+            | Request::LookAtPull { .. }
+            | Request::FollowPull { .. }
             | Request::LocalStatus {}
             | Request::LocalStart { .. }
             | Request::LocalStop { .. } => return Ok(()),

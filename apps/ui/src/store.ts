@@ -1,6 +1,7 @@
 import COMMIT from "../../../crates/pony-cli/prompts/commit.md?raw";
 import COORDINATE from "../../../crates/pony-cli/prompts/coordinate.md?raw";
 import INIT from "../../../crates/pony-cli/prompts/init.md?raw";
+import PULL from "../../../crates/pony-cli/prompts/pull.md?raw";
 import REVIEW from "../../../crates/pony-cli/prompts/review.md?raw";
 import { create } from "zustand";
 import type {
@@ -307,6 +308,13 @@ function sessionChanged(session: SessionInfo) {
   set({ sessions: { ...sessions, [id]: session } });
   const away = id !== active || !document.hasFocus();
   if (session.state === "idle" && outdated.has(id) && !get().settingsPage) void renew(id);
+  const did = before?.github;
+  const now = session.github;
+  // Pony has ended this by itself, because it is done or because it needs the user.
+  if ((did?.fix || did?.merge) && now?.note && !now.fix && !now.merge) {
+    if (away) tell(`${sessionTitle(session)}: ${now.note}`);
+    else toast(now.note);
+  }
   if (!before || before.state === session.state || !away) return;
   if (session.state === "needs_you") notify(session, "needs your answer");
   if (session.state === "idle" && before.state === "working") {
@@ -316,9 +324,12 @@ function sessionChanged(session: SessionInfo) {
 }
 
 function notify(session: SessionInfo, what: string) {
+  tell(`${sessionTitle(session)} ${what}.`);
+}
+
+function tell(body: string) {
   // A phone does that by itself, also while the interface sleeps.
   if (isPhone || !get().notify) return;
-  const body = `${sessionTitle(session)} ${what}.`;
   // Without a desktop there is nothing to show it on.
   call("app/notify", { title: "Pony", body }).catch(() => {});
 }
@@ -394,7 +405,18 @@ export function openSession(id: string | null) {
     void refreshChanges(placeOf(session));
     void loadProject(session.cwd);
   }
-  if (!get().views[id]) void attempt(() => subscribe(id));
+  if (get().views[id]) lookAtPull();
+  else void attempt(() => subscribe(id)).then(lookAtPull);
+}
+
+/** Looks at the pull request of the open session. What is new comes with the session. */
+export function lookAtPull() {
+  const { active, sessions } = get();
+  if (active && sessions[active]?.loaded) call("pulls/look", { session_id: active }).catch(() => {});
+}
+
+export function followPull(id: string, change: { fix?: boolean; merge?: boolean }) {
+  return attempt(() => call("pulls/follow", { session_id: id, ...change }));
 }
 
 export function openSettings(settingsPage: SettingsPage = "general") {
@@ -837,6 +859,18 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       description: "Commit the changes",
       takesText: true,
       run: (more) => prompt(COMMIT, more),
+    },
+    {
+      name: "pr",
+      description: "Open a pull request, or show the one of this branch. /pr fix and /pr merge follow it",
+      takesText: true,
+      run: (text) => {
+        const [word, off] = text.trim().split(/\s+/);
+        const pull = active && get().sessions[active]?.github?.pull;
+        if (active && (word === "fix" || word === "merge")) void followPull(active, { [word]: off !== "off" });
+        else if (pull && !word) set({ pane: "changes" });
+        else prompt(PULL, text.trim().replace(/^open\b/, ""));
+      },
     },
     {
       name: "review",

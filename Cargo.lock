@@ -3478,6 +3478,7 @@ dependencies = [
  "pony-phone",
  "pony-protocol",
  "pony-providers",
+ "pony-pulls",
  "pony-sandbox",
  "pony-store",
  "pony-tools",
@@ -3605,6 +3606,17 @@ dependencies = [
  "reqwest",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "pony-pulls"
+version = "0.1.0"
+dependencies = [
+ "pony-protocol",
+ "pony-tools",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 

@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use crossterm::style::{Color, Stylize};
-use pony_protocol::{AgentInfo, AgentState, Approval, NoticeLevel, ToolStatus, daemon::ContextUse};
+use pony_protocol::{
+    AgentInfo, AgentState, Approval, NoticeLevel, ToolStatus, daemon::ContextUse, replace_github,
+};
 use pony_tools::JobOutput;
 
 use super::{
@@ -24,7 +26,12 @@ pub fn wrap_all(lines: Vec<Line>, width: usize, indent: &str) -> Vec<Line> {
 }
 
 pub fn user(message: &str, images: usize, files: &[String], width: usize) -> Vec<Line> {
-    let mut lines: Vec<_> = text::printable(message)
+    // The agent gets all of it, and the user can look on GitHub.
+    let message = replace_github(message, |text| {
+        let title = text.lines().next().unwrap_or_default();
+        format!("[from GitHub: {title}, {} lines]", text.lines().count())
+    });
+    let mut lines: Vec<_> = text::printable(&message)
         .split('\n')
         .enumerate()
         .map(|(index, line)| {

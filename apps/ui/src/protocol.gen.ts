@@ -298,6 +298,15 @@ export type TurnStatus =
       message: string;
     };
 export type SessionState = ("idle" | "working") | "needs_you";
+export type PullState =
+  | ("merged" | "closed" | "draft" | "changes_requested" | "ready")
+  | "conflicts"
+  | "failing"
+  | "checking"
+  | "behind"
+  | "blocked"
+  | "unknown";
+export type CheckState = "waiting" | "passed" | "failed";
 export type LocalState = ("stopped" | "running") | "starting";
 /**
  * When a task runs, in the time of this computer.
@@ -344,6 +353,7 @@ export interface Protocol {
   ServerCommand: ServerCommand;
   PhoneStatus: PhoneStatus;
   PhoneLink: PhoneLink;
+  PullStatus: PullStatus;
   ScheduledTask: ScheduledTask;
 }
 export interface ImageData {
@@ -535,6 +545,10 @@ export interface SessionInfo {
    * Empty if the session is not loaded, because such commands end with it.
    */
   background: BackgroundCommand[];
+  /**
+   * `None` if the project is not on GitHub, or as long as that is not known.
+   */
+  github?: PullStatus | null;
 }
 export interface BackgroundCommand {
   id: number;
@@ -543,6 +557,52 @@ export interface BackgroundCommand {
    * How it ended. `None` while it runs.
    */
   end?: string | null;
+}
+/**
+ * What is known about the pull request of a session's branch.
+ */
+export interface PullStatus {
+  /**
+   * Whether the main branch is checked out, which has no pull request.
+   */
+  on_main: boolean;
+  pull?: PullRequest | null;
+  /**
+   * Why Pony could not look, as a message for the user.
+   */
+  problem?: string | null;
+  /**
+   * What Pony last did about the pull request, or why it waits.
+   */
+  note?: string | null;
+  /**
+   * Whether the agent fixes failed checks, review comments and conflicts.
+   */
+  fix: boolean;
+  /**
+   * Whether Pony merges once everything is ready.
+   */
+  merge: boolean;
+  /**
+   * Whether the agent works on such a fix now.
+   */
+  fixing: boolean;
+}
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  /**
+   * The branch that it goes into.
+   */
+  base: string;
+  state: PullState;
+  checks: Check[];
+}
+export interface Check {
+  name: string;
+  state: CheckState;
+  url?: string | null;
 }
 export interface ProjectInfo {
   cwd: string;

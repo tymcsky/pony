@@ -36,6 +36,7 @@ import { Diff, LineCounts } from "./Diff";
 import { highlightLines, languageOf } from "./highlight";
 import { openUrl } from "./Markdown";
 import { Empty, IconButton, Menu, PaneHeader } from "./parts";
+import { Pull } from "./Pull";
 import { SideChat } from "./SideChat";
 import { TerminalView } from "./TerminalView";
 
@@ -155,6 +156,7 @@ function ChangesPane({ cwd }: { cwd: string }) {
         </IconButton>
       </PaneHeader>
       <div className="pane-body" ref={list}>
+        {session && <Pull session={session} busy={session.state !== "idle"} hasChanges={files.length > 0} />}
         {!changes ? null : files.length === 0 ? (
           <Empty title="No changes">
             {scope === "branch" ? "This branch has nothing that the main one lacks." : "Changes appear here as Pony makes them."}

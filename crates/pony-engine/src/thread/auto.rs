@@ -6,6 +6,7 @@ use std::{sync::Weak, time::Duration};
 use pony_protocol::{
     Effort, Event, ItemKind,
     model::{Block, Message},
+    replace_github,
 };
 use pony_tools::{Access, Prepared, clip};
 use tokio_util::sync::CancellationToken;
@@ -139,7 +140,9 @@ fn said(shared: &Shared) -> String {
         if let Event::ItemCompleted { item } = event
             && let ItemKind::UserMessage { text, .. } = &item.kind
         {
-            all.push(clip(text, MESSAGE_BYTES));
+            // Pony writes such messages for the person, but not what is in there.
+            let text = replace_github(text, |_| "[text from GitHub]".into());
+            all.push(clip(&text, MESSAGE_BYTES));
         }
     });
     if all.len() > MESSAGES {
