@@ -175,6 +175,34 @@ pub enum Request {
         #[serde(default)]
         text: String,
     },
+    /// Whether phones can reach this computer, and which ones. The answer is a [`PhoneStatus`].
+    #[serde(rename = "phones/status")]
+    Phones {},
+    /// Lets paired phones reach this computer, or stops that. The answer is the new
+    /// [`PhoneStatus`].
+    #[serde(rename = "phones/enable")]
+    EnablePhones { enabled: bool },
+    /// Makes a link that pairs one phone. It takes the place of an earlier one. The answer is a
+    /// [`PhoneLink`].
+    #[serde(rename = "phones/pair")]
+    PairPhone {},
+    /// Forgets a phone. The answer is the new [`PhoneStatus`].
+    #[serde(rename = "phones/remove")]
+    RemovePhone { id: String },
+    /// The changes in a project. A client on this computer looks at the files by itself, so these
+    /// are for the others.
+    #[serde(rename = "workspace/changes")]
+    Changes {
+        cwd: PathBuf,
+        /// `uncommitted` or `branch`.
+        scope: String,
+    },
+    #[serde(rename = "workspace/list")]
+    ListFolder { cwd: PathBuf, path: String },
+    #[serde(rename = "workspace/read")]
+    ReadFile { cwd: PathBuf, path: String },
+    #[serde(rename = "workspace/find")]
+    FindFiles { cwd: PathBuf, query: String },
     /// Stops all sessions and ends the process.
     #[serde(rename = "shutdown")]
     Shutdown {},
@@ -421,4 +449,35 @@ pub struct ModelFile {
 pub struct ServerCommand {
     pub program: String,
     pub args: Vec<String>,
+}
+
+/// The phones that can use Pony on this computer.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PhoneStatus {
+    pub enabled: bool,
+    /// Whether phones in other networks find this computer.
+    pub reachable: bool,
+    /// Why phones cannot connect, although that is on.
+    pub problem: Option<String>,
+    pub phones: Vec<PhoneInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PhoneInfo {
+    pub id: String,
+    pub name: String,
+    pub paired_ms: u64,
+    /// When it was connected last.
+    pub seen_ms: u64,
+    pub connected: bool,
+}
+
+/// What a phone scans to be paired.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PhoneLink {
+    pub link: String,
+    /// The link as a QR code: one text for each row, with `1` for each dark square.
+    pub code: Vec<String>,
+    /// It works once, and only until then.
+    pub expires_ms: u64,
 }

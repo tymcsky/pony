@@ -1,4 +1,4 @@
-import { Bot, Boxes, FileCog, Plug, ShieldCheck, SlidersHorizontal, Webhook, X } from "lucide-react";
+import { Bot, Boxes, FileCog, Plug, ShieldCheck, SlidersHorizontal, Smartphone, Webhook, X } from "lucide-react";
 import { type ComponentType, useEffect } from "react";
 import { loadSettings, useSetting, useSettings } from "../../settingsStore";
 import { closeSettings, type Detail, type Grouping, openSettings, type SettingsPage, type Theme, useStore } from "../../store";
@@ -10,6 +10,7 @@ import { FilePage } from "./File";
 import { HooksPage } from "./Hooks";
 import { McpPage } from "./Mcp";
 import { ModelsPage } from "./Models";
+import { PhonesPage } from "./Phones";
 import { SafetyPage } from "./Safety";
 
 const PAGES: [SettingsPage, string, typeof Bot, ComponentType][] = [
@@ -19,6 +20,7 @@ const PAGES: [SettingsPage, string, typeof Bot, ComponentType][] = [
   ["mcp", "MCP servers", Plug, McpPage],
   ["safety", "Permissions", ShieldCheck, SafetyPage],
   ["hooks", "Hooks", Webhook, HooksPage],
+  ["phone", "Phone", Smartphone, PhonesPage],
   ["file", "Settings file", FileCog, FilePage],
 ];
 

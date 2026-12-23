@@ -289,6 +289,8 @@ export interface Protocol {
   LocalStatus: LocalStatus;
   ModelFile: ModelFile;
   ServerCommand: ServerCommand;
+  PhoneStatus: PhoneStatus;
+  PhoneLink: PhoneLink;
 }
 export interface ImageData {
   media_type: string;
@@ -641,4 +643,43 @@ export interface ModelFile {
 export interface ServerCommand {
   program: string;
   args: string[];
+}
+/**
+ * The phones that can use Pony on this computer.
+ */
+export interface PhoneStatus {
+  enabled: boolean;
+  /**
+   * Whether phones in other networks find this computer.
+   */
+  reachable: boolean;
+  /**
+   * Why phones cannot connect, although that is on.
+   */
+  problem?: string | null;
+  phones: PhoneInfo[];
+}
+export interface PhoneInfo {
+  id: string;
+  name: string;
+  paired_ms: number;
+  /**
+   * When it was connected last.
+   */
+  seen_ms: number;
+  connected: boolean;
+}
+/**
+ * What a phone scans to be paired.
+ */
+export interface PhoneLink {
+  link: string;
+  /**
+   * The link as a QR code: one text for each row, with `1` for each dark square.
+   */
+  code: string[];
+  /**
+   * It works once, and only until then.
+   */
+  expires_ms: number;
 }

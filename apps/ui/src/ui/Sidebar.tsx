@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
+import { isPhone } from "../platform";
 import { isActive } from "../session";
 import {
   archive,
@@ -57,7 +58,7 @@ function groups(sessions: SessionInfo[], grouping: string): [string, string, Ses
 }
 
 export function Sidebar() {
-  const { sessions, active, grouping, showArchived, theme, notify } = useStore();
+  const { sessions, active, grouping, showArchived, theme, notify, computer, connection } = useStore();
   const settingsOpen = useStore((state) => state.settingsPage !== null);
   const [query, setQuery] = useState("");
   // The ages of the sessions go on without events.
@@ -131,11 +132,12 @@ export function Sidebar() {
       </div>
       <div className="sidebar-bottom">
         <img src="/icon.svg" alt="" width={22} height={22} />
-        <strong>Pony</strong>
+        <strong>{computer ?? "Pony"}</strong>
+        {isPhone && <span className={`dot ${connection === "ready" ? "on" : ""}`} role="img" aria-label={connection === "ready" ? "Connected" : "Not connected"} />}
         <IconButton label="Settings" keys="Ctrl+," active={settingsOpen} onClick={() => (settingsOpen ? closeSettings() : openSettings())}>
           <Settings size={16} />
         </IconButton>
-        <Menu
+        {!isPhone && <Menu
           up
           end
           label="Theme and notifications"
@@ -156,7 +158,7 @@ export function Sidebar() {
               onPick: () => useStore.setState({ notify: !notify }),
             },
           ]}
-        />
+        />}
       </div>
     </nav>
   );
@@ -265,11 +267,15 @@ export function sessionMenu(session: SessionInfo) {
       },
     },
     { label: "Continue in a copy", icon: <Copy size={15} />, onPick: () => void branch(id) },
-    {
-      label: "Show the folder",
-      icon: <FolderOpen size={15} />,
-      onPick: () => void attempt(() => call("app/reveal", { cwd: placeOf(session), path: "" })),
-    },
+    ...(isPhone
+      ? []
+      : [
+          {
+            label: "Show the folder",
+            icon: <FolderOpen size={15} />,
+            onPick: () => void attempt(() => call("app/reveal", { cwd: placeOf(session), path: "" })),
+          },
+        ]),
     {
       label: session.archived ? "Take out of the archive" : "Archive",
       icon: session.archived ? <ArchiveRestore size={15} /> : <Archive size={15} />,

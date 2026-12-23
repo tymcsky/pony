@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, SessionInfo } from "../api";
+import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -157,6 +157,14 @@ const agents: AgentInfo[] = (["tile-cache", "settings-page", "sync-tests"] as co
   cost_usd: 0,
   cost_incomplete: true,
 }));
+
+let computer: string | null = new URLSearchParams(location.hash.slice(1)).get("phone") === "new" ? null : "STUDIO-PC";
+let phones: PhoneStatus = {
+  enabled: true,
+  reachable: true,
+  problem: null,
+  phones: [{ id: "a1", name: "Pixel 9", paired_ms: Date.now() - 9e7, seen_ms: Date.now() - 4e6, connected: false }],
+};
 
 export function demo(): Backend {
   let handler: (notification: Notification) => void = () => {};
@@ -382,6 +390,21 @@ export function demo(): Backend {
     "app/open_url": ({ url }) => window.open(url),
     "app/reveal": () => null,
     "app/notify": () => null,
+    "app/start_at_login": () => null,
+    "app/state": () => ({ connected: true, computer }),
+    "app/pair": () => wait(600).then(() => ({ connected: true, computer: (computer = "STUDIO-PC") })),
+    "app/unpair": () => ({ connected: false, computer: (computer = null) }),
+    "app/scan": () => "pony://pair/demo",
+    "app/allow_notifications": () => null,
+    "app/notification_settings": () => null,
+    "app/copy": ({ text }) => navigator.clipboard.writeText(text),
+    "app/theme": () => null,
+    "app/background": () => false,
+    "app/allow_background": () => null,
+    "phones/status": () => phones,
+    "phones/enable": ({ enabled }) => (phones = { ...phones, enabled, reachable: enabled }),
+    "phones/pair": () => ({ link: "pony://pair/demo", code: Array.from({ length: 41 }, (_, y) => Array.from({ length: 41 }, (_, x) => ((x * 7 + y * 13 + x * y) % 3 ? "0" : "1")).join("")), expires_ms: Date.now() + 300_000 }),
+    "phones/remove": ({ id }) => (phones = { ...phones, phones: phones.phones.filter((phone) => phone.id !== id) }),
     "project/trust": () => null,
     "daemon/retry": () => null,
     "daemon/restart": () => null,

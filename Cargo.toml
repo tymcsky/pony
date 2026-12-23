@@ -27,6 +27,7 @@ pony-local = { path = "crates/pony-local" }
 pony-engine = { path = "crates/pony-engine" }
 pony-app = { path = "crates/pony-app" }
 pony-daemon = { path = "crates/pony-daemon" }
+pony-phone = { path = "crates/pony-phone" }
 
 anthropic = "0.4"
 anyhow = "1"
@@ -43,11 +44,13 @@ grep-searcher = "0.1"
 htmd = "0.8"
 http = "1"
 ignore = "0.4"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
 keyring = "4"
 nix = { version = "0.32", features = ["signal", "user"] }
 png = "0.18"
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 ratatui = "0.30"
 reqwest = { version = "0.13", default-features = false, features = ["gzip", "http2", "rustls", "system-proxy"] }
 rmcp = { version = "3.16", default-features = false, features = [

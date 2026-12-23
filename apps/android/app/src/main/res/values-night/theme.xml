@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="stable">#191d25</color>
+    <style name="Pony" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/stable</item>
+        <item name="android:colorAccent">#2b55c4</item>
+    </style>
+</resources>

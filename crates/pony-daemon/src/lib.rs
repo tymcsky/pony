@@ -13,8 +13,8 @@ mod server;
 mod socket;
 
 pub use client::{Client, ConnectError, Incoming, Program};
-pub use server::{Service, serve};
-pub use socket::Listener;
+pub use server::{Service, serve, talk};
+pub use socket::{Listener, Stream};
 
 use std::{fs, path::Path, time::UNIX_EPOCH};
 

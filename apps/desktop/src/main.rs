@@ -14,6 +14,7 @@ use tauri::{
     AppHandle, Emitter, Manager, State, Url, UserAttentionType, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, async_runtime,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -91,6 +92,18 @@ async fn own(
             shown.map_err(|error| error.to_string())?;
             Ok(Value::Null)
         }
+        "start_at_login" => {
+            let start = handle.autolaunch();
+            let is_on = start.is_enabled().unwrap_or(false);
+            let changed = match params["enabled"].as_bool() {
+                Some(true) => start.enable(),
+                // Without an entry, there is nothing to remove.
+                Some(false) if is_on => start.disable(),
+                _ => Ok(()),
+            };
+            changed.map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
         _ => Err(format!("The app does not know {method}.")),
     }
 }
@@ -143,13 +156,26 @@ fn pony() -> PathBuf {
     beside.filter(|path| path.is_file()).unwrap_or(name.into())
 }
 
+/// Given when the user signs in to the computer. There is no window then.
+const BACKGROUND: &str = "--background";
+
 fn main() {
+    if std::env::args().any(|arg| arg == BACKGROUND) {
+        if let Err(error) = async_runtime::block_on(pony_app::start_background(pony())) {
+            eprintln!("{error:#}");
+        }
+        return;
+    }
     tauri::Builder::default()
         // This has to come first: a second start only shows the window of the first one.
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
             show(handle);
         }))
         .plugin(tauri_plugin_window_state::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![BACKGROUND]),
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())

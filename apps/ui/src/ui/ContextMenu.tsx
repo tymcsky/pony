@@ -1,5 +1,6 @@
 import { ClipboardPaste, Copy, ExternalLink, FileText, FolderOpen, Link, MessageSquarePlus, Scissors, TextSelect } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
+import { isPhone } from "../platform";
 import { create } from "zustand";
 import { attempt, call, copy, emptyDraft, NEW, openFile, setDraft, shownFolder, toast, useStore } from "../store";
 import { openUrl } from "./Markdown";
@@ -18,6 +19,8 @@ export function showMenu(event: MouseEvent | ReactMouseEvent, items: MenuItem[])
 export function ContextMenu() {
   const { at } = useMenu();
   useEffect(() => {
+    // A phone has its own way to select and copy.
+    if (isPhone) return;
     const show = (event: MouseEvent) => {
       if (!event.defaultPrevented) showMenu(event, itemsFor(event.target as Element));
     };

@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   Ellipsis,
   FileDiff,
   FolderTree,
@@ -14,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { isPhone } from "../platform";
 import { emptyView, running } from "../session";
 import {
   attempt,
@@ -46,6 +48,7 @@ import { ContextMenu } from "./ContextMenu";
 import { LineCounts } from "./Diff";
 import { SidePanel } from "./Panes";
 import { Divider, folderName, IconButton, Menu } from "./parts";
+import { PairPage, PhoneSettings } from "./Phone";
 import { Rail } from "./Rail";
 import { Settings } from "./settings/Settings";
 import { sessionMenu, Sidebar } from "./Sidebar";
@@ -88,6 +91,9 @@ const PANES: [Pane, string, string, typeof Globe][] = [
   ["browser", "Browser", "Ctrl+Shift+B", Globe],
   ["files", "Files", "Ctrl+Shift+F", FolderTree],
 ];
+/** These need the computer itself, or are in the menu because there is little room. */
+const BUTTONS = isPhone ? PANES.filter(([id]) => ["tasks", "changes"].includes(id)) : PANES;
+const IN_MENU = isPhone ? PANES.filter(([id]) => ["aside", "files"].includes(id)) : [];
 
 const isNarrow = () => window.innerWidth < 760;
 
@@ -164,18 +170,34 @@ function useKeys(showKeys: () => void) {
 
 function useTheme() {
   const theme = useStore((state) => state.theme);
+  // Before that, nothing takes a request.
+  const connected = useStore((state) => state.computer !== undefined);
   useEffect(() => {
     const dark = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => {
-      document.documentElement.dataset.theme = theme === "system" ? (dark.matches ? "dark" : "light") : theme;
+      const isDark = theme === "system" ? dark.matches : theme === "dark";
+      document.documentElement.dataset.theme = isDark ? "dark" : "light";
+      if (isPhone && connected) void call("app/theme", { dark: isDark }).catch(() => {});
     };
     apply();
     dark.addEventListener("change", apply);
     return () => dark.removeEventListener("change", apply);
-  }, [theme]);
+  }, [theme, connected]);
 }
 
 export function App() {
+  const computer = useStore((state) => state.computer);
+  useTheme();
+  if (!isPhone || computer) return <Main />;
+  return (
+    <>
+      {computer === null && <PairPage />}
+      <Toasts />
+    </>
+  );
+}
+
+function Main() {
   const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection, settingsPage } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const view = useStore((state) => (active ? (state.views[active] ?? emptyView) : undefined));
@@ -184,7 +206,6 @@ export function App() {
   const keys = useRef<HTMLDialogElement>(null);
   const showKeys = () => keys.current?.showModal();
   useKeys(showKeys);
-  useTheme();
   // The user may have changed files elsewhere.
   useEffect(() => {
     if (!cwd || !project || connection !== "ready") return;
@@ -221,7 +242,7 @@ export function App() {
       <div className="stage">
         {!settingsPage && <TitleBar title={title} showKeys={showKeys} />}
         {connection === "lost" && <Lost />}
-        {settingsPage && <Settings page={settingsPage} />}
+        {settingsPage && (isPhone ? <PhoneSettings /> : <Settings page={settingsPage} />)}
         <div hidden={!!settingsPage} className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
           <main>
             {session && agent ? (
@@ -291,7 +312,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
   return (
     <header className="title-bar">
       <IconButton label="Sessions" keys="Ctrl+B" onClick={toggleSidebar}>
-        <PanelLeft size={17} />
+        {isPhone ? <ArrowLeft size={20} /> : <PanelLeft size={17} />}
       </IconButton>
       {naming && session ? (
         <input
@@ -335,6 +356,8 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
                 "line" as const,
               ]
             : []),
+          ...IN_MENU.map(([id, label, , Icon]) => ({ label, icon: <Icon size={15} />, onPick: () => togglePane(id) })),
+          ...(isPhone ? ["line" as const] : []),
           { heading: "Show" },
           ...(Object.keys(DETAILS) as Detail[]).map((value) => ({
             label: DETAILS[value][0],
@@ -342,12 +365,11 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
             checked: detail === value,
             onPick: () => useStore.setState({ detail: value }),
           })),
-          "line",
-          { label: "Keyboard shortcuts", icon: <Keyboard size={15} />, onPick: showKeys },
+          ...(isPhone ? [] : ["line" as const, { label: "Keyboard shortcuts", icon: <Keyboard size={15} />, onPick: showKeys }]),
         ]}
       />
       <span className="space" />
-      {PANES.map(([id, label, keys, Icon]) => (
+      {BUTTONS.map(([id, label, keys, Icon]) => (
         <IconButton key={id} label={label} keys={keys} active={pane === id} onClick={() => togglePane(id)}>
           <Icon size={17} />
           {id === "tasks" && atWork > 0 && <span className="count">{atWork}</span>}
@@ -382,7 +404,7 @@ function NewSession() {
         <h2>
           {connection === "connecting" ? (
             <>
-              <Shoe size={26} /> Starting Pony
+              <Shoe size={26} /> {isPhone ? "Connecting" : "Starting Pony"}
             </>
           ) : folder ? (
             `What's next in ${folderName(folder)}?`

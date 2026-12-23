@@ -10,6 +10,8 @@ import type {
   Missed,
   Mode,
   ModelFile,
+  PhoneLink,
+  PhoneStatus,
   ProjectInfo,
   ServerCommand,
   ServerInfo,
@@ -131,6 +133,11 @@ export interface Methods {
   "local/files": [Record<string, never>, ModelFile[]];
   "local/read_command": [{ script?: string; text?: string }, ServerCommand];
 
+  "phones/status": [Record<string, never>, PhoneStatus];
+  "phones/enable": [{ enabled: boolean }, PhoneStatus];
+  "phones/pair": [Record<string, never>, PhoneLink];
+  "phones/remove": [{ id: string }, PhoneStatus];
+
   "workspace/changes": [{ cwd: string; scope: Scope }, Changes];
   "workspace/list": [{ cwd: string; path: string }, FileEntry[]];
   "workspace/read": [{ cwd: string; path: string }, FileContent];
@@ -162,19 +169,40 @@ export interface Methods {
   "app/open_url": [{ url: string }, unknown];
   "app/notify": [{ title: string; body: string }, unknown];
   "app/reveal": [{ cwd: string; path: string }, unknown];
+  /** Whether Pony's background process starts when the user signs in to the computer. */
+  "app/start_at_login": [{ enabled: boolean }, unknown];
+
+  // Only on a phone.
+  "app/state": [Record<string, never>, Connection];
+  "app/pair": [{ link: string }, Connection];
+  "app/unpair": [Record<string, never>, Connection];
+  /** The text of a code, or `null` if the user went back. */
+  "app/scan": [Record<string, never>, string | null];
+  "app/allow_notifications": [Record<string, never>, unknown];
+  "app/notification_settings": [Record<string, never>, unknown];
+  "app/copy": [{ text: string }, unknown];
+  /** The bars of the phone take the color of the page. */
+  "app/theme": [{ dark: boolean }, unknown];
+  /** Whether Android lets the app work in the background. */
+  "app/background": [Record<string, never>, boolean];
+  "app/allow_background": [Record<string, never>, unknown];
 }
 
 export interface Connection {
   connected: boolean;
-  error?: string;
+  error?: string | null;
   /** Whether a background process of another version runs. */
   other_version?: boolean;
+  /** The computer that a phone is paired with. */
+  computer?: string | null;
 }
 
 export type Notification =
   | { method: "event"; params: EventEnvelope }
   | { method: "sessions/changed"; params: SessionInfo }
   | { method: "connection"; params: Connection }
+  /** The user picked a notification of the phone. */
+  | { method: "open"; params: { session_id: string } }
   | {
       method: "terminal";
       params:

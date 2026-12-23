@@ -97,3 +97,45 @@ button.danger { border-color: var(--removed); color: var(--removed); }
   .setting-control > :is(input, select) { flex: 1; width: auto; }
   .memory { flex-wrap: wrap; }
 }
+
+/* The code that a phone scans. It stays black on white, because some scanners need that. */
+.pair-code { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 24px; margin-top: 14px; }
+.pair-code svg { width: 240px; border-radius: 10px; }
+.pair-code > div { display: grid; flex: 1 1 220px; justify-items: start; gap: 9px; color: var(--ink-2); }
+
+/* A phone without a computer */
+.pair { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 18px; height: 100%; padding: 24px; overflow-y: auto; background: var(--surface); }
+.pair h1 { font-size: 24px; font-weight: 700; letter-spacing: -.01em; text-align: center; }
+.pair p, .pair ol { max-width: 340px; }
+.pair ol { display: grid; gap: 8px; margin: 0; padding-left: 22px; color: var(--ink-2); }
+.pair > button.primary { padding: 12px 26px; border-radius: 12px; font-size: 16px; }
+.pair details { width: min(340px, 100%); color: var(--ink-2); }
+.pair summary { padding: 10px; text-align: center; cursor: pointer; }
+.pair form { display: flex; gap: 8px; }
+.pair input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--raised); }
+
+/* Fingers need more room than a pointer, and 16px keeps the page from zooming into a field. */
+.phone { -webkit-tap-highlight-color: transparent; }
+.phone body { font-size: 15.5px; overscroll-behavior: none; }
+.phone :is(input, textarea, select) { font-size: 16px !important; }
+.phone button.icon, .phone .menu-button.icon { min-width: 42px; height: 42px; }
+.phone .menu button { padding: 11px 10px; }
+.phone .title-bar { height: 54px; padding: 0 4px; }
+.phone .title-bar .menu { position: fixed; top: 52px; right: 6px; left: auto; }
+.phone .sidebar .new.active { background: var(--raised); }
+.phone .card { gap: 10px; }
+.phone .sidebar-place { width: 100% !important; }
+.phone .drawer .sidebar-place { box-shadow: none; }
+.phone .sidebar .new, .phone .sidebar .search { min-height: 46px; font-size: 16px; }
+.phone .session-open { min-height: 52px; }
+.phone .session-title { font-size: 16px; }
+.phone .session-age { margin-right: 42px; }
+.phone .sidebar-bottom { padding: 6px 8px 6px 16px; }
+.phone .control { min-height: 38px; }
+.phone .send { width: 42px; height: 42px; }
+.phone .approval button, .phone .choices button { min-height: 46px; }
+.phone .approval .detail { max-height: 38vh; }
+.phone .switch { width: 46px; height: 28px; border-radius: 14px; }
+.phone .switch::after { top: 4px; left: 4px; width: 20px; height: 20px; }
+.phone .switch[aria-checked="true"]::after { transform: translateX(18px); }
+.phone .toasts { bottom: 90px; }
