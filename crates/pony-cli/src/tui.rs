@@ -3,6 +3,7 @@
 mod editor;
 mod help;
 mod markdown;
+mod paste;
 mod screen;
 mod view;
 
@@ -26,10 +27,7 @@ use pony_protocol::{
 use pony_providers::{MODELS, model_info};
 use pony_pulls::{News, Pulls};
 use pony_tools::{Attached, JobSummary};
-use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    time::timeout,
-};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
     config, export, models, pulls, schedule,
@@ -62,8 +60,6 @@ auto          like accept-edits, but the model first checks what would ask, and 
 const SETTLE: Duration = Duration::from_millis(500);
 /// How soon Ctrl+C has to be pressed again.
 const QUIT_WINDOW: Duration = Duration::from_secs(2);
-/// Keys that arrive faster than this were pasted.
-const PASTE_GAP: Duration = Duration::from_millis(8);
 
 pub async fn run(session: Session, attached: Attached) -> anyhow::Result<ExitCode> {
     let thread = session.start(Approvals::Ask)?;
@@ -248,6 +244,10 @@ impl App {
                                     thread = self.session.resume(Approvals::Ask, &id)?;
                                     thread.send(Command::SetMode { mode });
                                     events = thread.subscribe(0).1;
+                                    // They ended together with the session before.
+                                    self.agents.clear();
+                                    self.approvals.clear();
+                                    self.declining = false;
                                     self.follow_pull(&thread);
                                     self.info(&format!(
                                         "This is a copy now. The session before is {old}."
@@ -297,6 +297,7 @@ impl App {
         self.declining = false;
         self.working_since = None;
         self.context = 0;
+        self.tasks.clear();
         self.turns.clear();
         self.again = None;
         self.next = None;
@@ -522,7 +523,6 @@ impl App {
         }
     }
 
-    /// Shows a question of the side chat with its answer, once that is complete.
     /// Shows the suggested work from this number on, with everything that a session would start with.
     fn list_follow_ups(&mut self, first: usize) {
         let tasks = self.follow_ups.iter().enumerate().skip(first - 1);
@@ -534,6 +534,7 @@ impl App {
         ));
     }
 
+    /// Shows a question of the side chat with its answer, once that is complete.
     fn aside_changed(&mut self, aside: Aside) {
         self.aside = None;
         let end = match aside.state {
@@ -908,19 +909,13 @@ impl App {
                 }
             }
             Input::Key(key) if key.kind != KeyEventKind::Release => {
-                // Windows sends pasted text as key presses. An Enter that is directly followed by
-                // another key belongs to a paste, and must not send half of it.
-                if cfg!(windows) && key.code == KeyCode::Enter && self.approvals.is_empty() {
-                    while let Ok(Some(next)) = timeout(PASTE_GAP, stream.next()).await {
-                        match next? {
-                            Input::Key(next) if next.kind == KeyEventKind::Release => {}
-                            Input::Key(next) => {
-                                self.editor.insert("\n");
-                                return self.key(next, thread);
-                            }
-                            _ => break,
-                        }
-                    }
+                if cfg!(windows)
+                    && key.code == KeyCode::Enter
+                    && self.approvals.is_empty()
+                    && let Some((lines, next)) = paste::after_enter(stream).await?
+                {
+                    self.editor.insert(&"\n".repeat(lines));
+                    return self.key(next, thread);
                 }
                 return self.key(key, thread);
             }
