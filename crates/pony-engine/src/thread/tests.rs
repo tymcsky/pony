@@ -766,6 +766,12 @@ async fn a_full_conversation_is_summarized() {
     assert_eq!(requests[3].len(), 1);
     let text = requests[3][0].text();
     assert!(text.contains("They read a file.") && text.contains("read it"));
+    // It also keeps its last steps, with what they gave.
+    let steps = text.split_once("<recent>").unwrap().1;
+    assert!(
+        steps.contains("You called read_file") && steps.contains("1\tone"),
+        "{steps}"
+    );
     assert!(text.contains("<environment>"));
 
     let id = client.thread.id().to_owned();
