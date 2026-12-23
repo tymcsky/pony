@@ -557,6 +557,10 @@ try {
     // All sessions of the folder come along, a moment after the project is there.
     await page.waitForFunction(() => document.querySelectorAll(".group-heading").length === 1);
     assert.equal(await page.locator(".session-list .session").count(), before);
+    const fold = page.getByRole("button", { name: "Sessions of Sum club" });
+    await fold.click();
+    assert.equal(await page.locator(".session-list .session").count(), 0);
+    await fold.click();
     await page.locator('.drop input[type="file"]').setInputFiles({ name: "brief.md", mimeType: "text/markdown", buffer: Buffer.from("Be exact.") });
     await page.getByRole("button", { name: /brief\.md/ }).waitFor();
     await shot("15-project");

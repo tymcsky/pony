@@ -224,7 +224,8 @@ pony project delete "Trail map"
 - When Pony makes something worth keeping, such as a plan or a report, it saves that as an artifact of
   the project. Later sessions can read it, and you name one with `@release-plan.md` in a message.
 - The app groups sessions by project. Those without one stay under the name of their folder, and you can
-  move them into a project and out again. A session that you move gets the instructions with its next
+  move them into a project and out again. The list shows the latest five of each, and those that work or
+  need you. The arrow beside a name folds its sessions away. A session that you move gets the instructions with its next
   message.
 - Deleting a project removes its instructions and all files in it for good. The folder that you work in is not
   touched. The sessions stay, or go to the archive if you choose that, and its scheduled tasks pause.

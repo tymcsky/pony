@@ -156,6 +156,8 @@ button.danger { border-color: var(--removed); color: var(--removed); }
 .phone .sidebar .new, .phone .sidebar .search { min-height: 46px; font-size: 16px; }
 .phone .session-open { min-height: 52px; }
 .phone .session-title { font-size: 16px; }
+.phone .group-heading, .phone .group-more { min-height: 44px; }
+.phone .fold { align-self: stretch; padding: 0 8px; }
 .phone .session-age { margin-right: 42px; }
 .phone .sidebar-bottom { padding: 6px 8px 6px 16px; }
 .phone .control { min-height: 38px; }

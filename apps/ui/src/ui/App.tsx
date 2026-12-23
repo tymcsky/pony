@@ -60,7 +60,8 @@ import { PairPage, PhoneSettings } from "./Phone";
 import { DeleteDialog, MoveDialog, Projects } from "./Projects";
 import { Rail } from "./Rail";
 import { Settings } from "./settings/Settings";
-import { sessionMenu, Sidebar } from "./Sidebar";
+import { sessionMenu } from "./SessionRow";
+import { Sidebar } from "./Sidebar";
 
 const DETAILS: Record<Detail, [string, string]> = {
   normal: ["Normal", "Tool calls in one line each time"],
