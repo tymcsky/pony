@@ -24,8 +24,8 @@ use pony_phone::Host;
 use pony_protocol::{
     Effort, Event, EventEnvelope,
     daemon::{
-        BackgroundCommand, CommandOutput, ModelChoice, PROTOCOL, ProjectInfo, Request, SessionInfo,
-        SessionState, SkillChoice, Welcome,
+        BackgroundCommand, CommandOutput, ModelChoice, PROTOCOL, Project, ProjectInfo, Request,
+        SessionInfo, SessionState, SkillChoice, Welcome,
     },
 };
 use pony_providers::MODELS;
@@ -77,6 +77,10 @@ pub async fn run(folders: &Folders, action: &Action) -> anyhow::Result<ExitCode>
                 // Finding the way into the network must not hold up the clients here.
                 let phones = service.clone();
                 tokio::spawn(async move { phones.phones.start(ForPhones::of(&phones)).await });
+                let old = service.clone();
+                // Those that cannot be moved, such as one that is open in a terminal, stay in the
+                // list under their folder until the next start.
+                tokio::spawn(async move { old.bring_home().await });
                 tokio::spawn(schedule::run(Arc::downgrade(&service)));
                 serve(listener, service, IDLE).await?;
             }
@@ -305,11 +309,13 @@ impl Daemon {
         Ok(info)
     }
 
-    /// Whether a session is in another project now than when it was loaded.
+    /// Whether a session is in another project now than when it was loaded. That can also be a new
+    /// one that took the place of the one that Pony had made.
     fn has_moved(&self, loaded: &Loaded) -> bool {
         let now = loaded.info().project;
-        let now = now.filter(|id| Projects::new(&self.home).find(id).is_ok());
-        now.as_ref() != loaded.session.project.as_ref().map(|project| &project.id)
+        let now = now.and_then(|id| Projects::new(&self.home).find(&id).ok());
+        let mark = |project: &Project| (project.id.clone(), project.created_ms);
+        now.as_ref().map(mark) != loaded.session.project.as_ref().map(mark)
     }
 
     /// Looks at the pull request of a session, and changes what Pony does about it.
@@ -728,7 +734,13 @@ impl Service for Daemon {
             Request::Archive {
                 session_id,
                 archived,
-            } => json!(self.archive(&session_id, archived).await?),
+            } => {
+                self.archive(&session_id, archived).await?;
+                if !archived {
+                    self.bring_home().await?;
+                }
+                Value::Null
+            }
             Request::LookAtPull { session_id } => self.pull(&session_id, None).await?,
             Request::FollowPull {
                 session_id,

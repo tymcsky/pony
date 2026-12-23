@@ -26,6 +26,7 @@ import type {
 import { type Comment, commentsMessage } from "./diff";
 import { chosenEditor } from "./editors";
 import { isPhone } from "./platform";
+import { Incoming } from "./incoming";
 import { projectIn, projectOf } from "./projects";
 import { closeProjects, loadProjects, openProjects } from "./projectStore";
 import { type Finding, fixMessage, isOpen, keyOf, placeText } from "./review";
@@ -107,7 +108,6 @@ interface State extends Preferences {
   /** The projects cover it too: all of them, the form for a new one, or the one with this identifier. */
   projectPage: string | null;
   /** The folder that the form for a new project starts with. */
-  newProjectFolder: string | null;
   /** The path of the project's file that is shown. */
   projectFile: string | null;
   /** The sessions that the user is moving to a project. */
@@ -193,7 +193,6 @@ export const useStore = create<State>(() => ({
   newCopy: null,
   settingsPage: null,
   projectPage: null,
-  newProjectFolder: null,
   projectFile: null,
   moving: null,
   deleting: null,
@@ -333,7 +332,7 @@ function receive(notification: Notification) {
       sessionChanged(notification.params);
       break;
     case "event":
-      waiting.push(notification.params);
+      incoming.add(notification.params);
       schedule();
       break;
     case "terminal": {
@@ -359,6 +358,8 @@ function sessionChanged(session: SessionInfo) {
   const id = session.session_id;
   const before = sessions[id];
   set({ sessions: { ...sessions, [id]: session } });
+  // Pony makes a project for each new folder.
+  if (session.project !== before?.project && session.project && !get().projectList[session.project]) void loadProjects();
   // Another client had it loaded again, such as for new settings. Its events come from there now.
   if (session.loaded && before?.loaded === false && views[id]) void followAgain(id);
   const away = id !== active || !document.hasFocus();
@@ -390,7 +391,7 @@ function tell(body: string) {
 }
 
 // Text arrives in many small pieces. Drawing once per frame is enough.
-let waiting: import("./api").EventEnvelope[] = [];
+const incoming = new Incoming();
 let scheduled = false;
 function schedule() {
   if (scheduled) return;
@@ -401,8 +402,7 @@ function schedule() {
 }
 function flush() {
   scheduled = false;
-  const events = waiting;
-  waiting = [];
+  const events = incoming.take();
   const views = { ...get().views };
   for (const id of new Set(events.map((event) => event.thread_id))) {
     const view = views[id];
@@ -444,10 +444,11 @@ async function subscribe(id: string) {
 
 async function follow(id: string) {
   const after = get().views[id]?.lastSeq ?? 0;
-  const { events } = await call("sessions/subscribe", { session_id: id, after });
-  // Newer events may have arrived before this answer.
-  waiting = [...events, ...waiting.filter((event) => event.thread_id !== id || event.seq > (events.at(-1)?.seq ?? after))];
-  flush();
+  try {
+    await incoming.catchUp(id, after, async () => (await call("sessions/subscribe", { session_id: id, after })).events);
+  } finally {
+    flush();
+  }
 }
 
 /** Goes on with what is shown after a session was loaded again, also for its agents. */
@@ -613,6 +614,7 @@ export async function sendMessage(text: string, attached: Partial<Omit<Draft, "t
       sessions: { ...state.sessions, [session.session_id]: session },
       ...noChoice,
     }));
+    if (!project) void loadProjects();
     openSession(id);
   }
   return sendTo(id, text, attached);
@@ -719,14 +721,13 @@ export async function pickFolder() {
   const cwd = await attempt(() => call("app/pick_folder", {}));
   if (cwd) startIn(cwd);
 }
-/** Makes the next new session one of this folder, or of the project that the folder has. */
+/** Makes the next new session one of the project that the folder has. A new folder gets its own with the first session. */
 function startIn(cwd: string, project = projectIn(cwd, get().projectList)) {
   if (project) chooseProject(project.id);
-  else chooseFolder(cwd);
-}
-export function chooseFolder(cwd: string) {
-  set({ folder: cwd, project: null, ...noChoice });
-  void loadProject(cwd);
+  else {
+    set({ folder: cwd, project: null, ...noChoice });
+    void loadProject(cwd);
+  }
 }
 
 const noChoice = { newModel: null, newEffort: null, newMode: null, newCopy: null };

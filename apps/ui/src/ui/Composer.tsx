@@ -2,12 +2,11 @@ import { ArrowUp, ChevronDown, Copy, FileText, Folder, FolderKanban, Paperclip, 
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Effort, Mode } from "../api";
 import { isPhone } from "../platform";
-import { matching } from "../projects";
+import { latestProjects, matching } from "../projects";
 import type { SessionView } from "../session";
 import { openProjects } from "../projectStore";
 import {
   call,
-  chooseFolder,
   chooseProject,
   configure,
   emptyDraft,
@@ -408,6 +407,9 @@ function useModel(view: SessionView | undefined, folder: string | null): string 
   });
 }
 
+/** The menu shows those that were used last. The page of the projects has the others. */
+const SHOWN_PROJECTS = 10;
+
 function Controls({ view, folder }: { view?: SessionView; folder: string | null }) {
   const state = useStore();
   const { active, sessions, projects, projectList, newEffort } = state;
@@ -423,13 +425,8 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
   const efforts = models.find(({ id }) => id === model)?.efforts;
   const shownEfforts = efforts?.length ? efforts : (Object.keys(EFFORTS) as Effort[]);
 
-  const folders = [...new Set(Object.values(sessions).toSorted((a, b) => b.updated_ms - a.updated_ms).map(({ cwd }) => cwd))];
-  if (folder && !folders.includes(folder)) folders.unshift(folder);
-  // Those of a project are in the list with its name.
-  const loose = folders.filter((cwd) => (!own && cwd === folder) || !Object.values(projectList).some((project) => project.cwd === cwd));
-  const latest = Object.values(projectList).sort((a, b) => a.name.localeCompare(b.name));
+  const latest = latestProjects(projectList, Object.values(sessions)).filter((one, at) => at < SHOWN_PROJECTS || one.id === own?.id);
   const folderItems: MenuItem[] = [
-    ...(latest.length > 0 ? [{ heading: "Projects" }] : []),
     ...latest.map(({ id, name, cwd }) => ({
       label: name,
       hint: cwd,
@@ -437,20 +434,9 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
       checked: id === own?.id,
       onPick: () => chooseProject(id),
     })),
-    ...(latest.length > 0 && loose.length > 0 ? [{ heading: "Folders" }] : []),
-    ...loose.slice(0, 10).map((cwd) => ({
-      label: folderName(cwd),
-      hint: cwd,
-      checked: !own && cwd === folder,
-      onPick: () => chooseFolder(cwd),
-    })),
-    ...(latest.length + loose.length > 0 && !isPhone ? ["line" as const] : []),
-    ...(isPhone
-      ? []
-      : [
-          { label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() },
-          { label: "New project", icon: <FolderKanban size={15} />, onPick: () => openProjects("new") },
-        ]),
+    ...(latest.length > 0 && !isPhone ? ["line" as const] : []),
+    ...(isPhone ? [] : [{ label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() }]),
+    { label: "All projects", icon: <FolderKanban size={15} />, onPick: () => openProjects() },
     ...(folder && project && !isPhone
       ? [
           {

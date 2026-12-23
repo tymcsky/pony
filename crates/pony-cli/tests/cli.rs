@@ -997,6 +997,58 @@ fn projects_can_be_managed_in_the_terminal() {
     stdout(&pony(&["project", "delete", "sums", "--yes"]));
     assert!(stdout(&pony(&["project"])).contains("no projects"));
     assert!(project.path("bug.txt").exists());
+    stdout(&pony(&["daemon", "stop"]));
+}
+
+#[tokio::test]
+async fn every_session_is_in_the_project_of_its_folder() {
+    let project = Project::new();
+    let server = Server::start(vec![say("Hello."), say("Hello.")]);
+    stdout(&project.pony(&server, &["-p", "first"], ""));
+    // As if the session came from a Pony that did not make projects by itself.
+    let home = project.home();
+    fs::remove_dir_all(home.join("projects")).unwrap();
+    let program = Program::new(env!("CARGO_BIN_EXE_pony"));
+    let (client, ..) = Client::connect(&home, &program, "test").await.unwrap();
+    // The one session, once it is in the one project. That can take a moment after the start.
+    let settled = async || {
+        for _ in 0..200 {
+            let projects: Vec<pony_protocol::daemon::Project> =
+                client.call(&Request::Projects {}).await.unwrap();
+            let sessions = client.list(None).await.unwrap();
+            if let ([own], [session]) = (&projects[..], &sessions[..])
+                && session.project.as_ref() == Some(&own.id)
+            {
+                return (own.clone(), session.clone());
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the session is in no project");
+    };
+    let (own, session) = settled().await;
+    assert_eq!(own.text.name, "work");
+
+    // A deleted project does not come back because of its sessions.
+    let delete = Request::DeleteProject { id: own.id.clone() };
+    client.call::<()>(&delete).await.unwrap();
+    let projects: Vec<pony_protocol::daemon::Project> =
+        client.call(&Request::Projects {}).await.unwrap();
+    assert!(projects.is_empty());
+    assert!(client.list(None).await.unwrap()[0].archived);
+    let back = Request::Archive {
+        session_id: session.session_id,
+        archived: false,
+    };
+    client.call::<()>(&back).await.unwrap();
+    let (new, session) = settled().await;
+    assert!(new.id != own.id && !session.archived);
+
+    // Resumed in a terminal, without the background process.
+    client.shutdown().await.unwrap();
+    fs::remove_dir_all(home.join("projects")).unwrap();
+    stdout(&project.pony(&server, &["-c", "-p", "second"], ""));
+    let listed = stdout(&project.pony(&server, &["project"], ""));
+    assert!(listed.contains("1 sessions"), "{listed}");
 }
 
 /// Stands in for the GitHub CLI, with one pull request whose only check has failed.

@@ -10,7 +10,7 @@ import {
 import { useEffect, useState } from "react";
 import type { SessionInfo } from "../api";
 import { isPhone } from "../platform";
-import { groupByProject, projectOf } from "../projects";
+import { groupByProject, isWanted, projectOf } from "../projects";
 import { openProjects } from "../projectStore";
 import { closeSettings, openSession, openSettings, sessionTitle, useStore } from "../store";
 import { folderName, IconButton, Menu } from "./parts";
@@ -41,6 +41,7 @@ export function Sidebar() {
     .filter((session) => !!session.archived === showArchived)
     .filter((s) => !wanted || `${sessionTitle(s)} ${s.cwd} ${projectOf(s, projectList)?.name ?? ""}`.toLowerCase().includes(wanted))
     .sort((a, b) => b.updated_ms - a.updated_ms);
+  const empty = wanted || showArchived ? [] : Object.values(projectList).filter((project) => isWanted(project, Object.values(sessions)));
   const groups: ShownGroup[] =
     grouping === "none"
       ? shown.length > 0
@@ -48,7 +49,7 @@ export function Sidebar() {
         : []
       : grouping === "state"
         ? byState(shown)
-        : groupByProject(shown, projectList, !wanted && !showArchived).map((group) => ({ ...group, title: group.project?.name ?? folderName(group.folder ?? "") }));
+        : groupByProject(shown, projectList, empty).map((group) => ({ ...group, title: group.project?.name ?? folderName(group.key) }));
   return (
     <nav className="sidebar" aria-label="Sessions">
       <div className="sidebar-top">

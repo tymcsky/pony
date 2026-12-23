@@ -49,7 +49,7 @@ pub enum Action {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Delete a project with its files. Its folder and its sessions stay
+    /// Delete a project with its files, and archive its sessions. Its folder stays
     Delete {
         project: String,
         /// Do not ask
@@ -109,11 +109,15 @@ pub async fn run(folders: &Folders, action: Action) -> anyhow::Result<String> {
                 copy,
             };
             let made = projects.save(None, text).map_err(anyhow::Error::msg)?;
-            format!(
-                "Made the project {}. New sessions in {} belong to it.",
-                made.text.name,
-                made.text.cwd.display()
-            )
+            let (name, cwd) = (&made.text.name, made.text.cwd.display());
+            let usual = projects.of_folder(&made.text.cwd);
+            match usual.map_err(anyhow::Error::msg)?.id == made.id {
+                true => format!("Made the project {name}. New sessions in {cwd} belong to it."),
+                false => format!(
+                    "Made the project {name}. The folder {cwd} has another one already, so start \
+                     sessions of this one with `pony --project \"{name}\"`."
+                ),
+            }
         }
         Action::Add { project, files } => {
             let project = find(&project)?;
@@ -137,7 +141,7 @@ pub async fn run(folders: &Folders, action: Action) -> anyhow::Result<String> {
                     bail!("nobody can confirm this here. Add --yes if you are sure");
                 }
                 print!(
-                    "Delete {} with its {} files for good? The folder {} and the sessions stay. [y/N] ",
+                    "Delete {} with its {} files for good? The folder {} stays, and the sessions go to the archive. [y/N] ",
                     text::printable(&project.text.name),
                     project.files.len(),
                     project.text.cwd.display()
@@ -149,7 +153,7 @@ pub async fn run(folders: &Folders, action: Action) -> anyhow::Result<String> {
                     return Ok("Nothing changed.".into());
                 }
             }
-            schedule::delete_project(folders, &projects, &project.id).await?;
+            schedule::delete_project(folders, &project.id).await?;
             format!("Deleted {}.", project.text.name)
         }
     })

@@ -175,7 +175,17 @@ let projects: Project[] = [
     folder: "C:\\Users\\sam\\.pony\\projects\\trailmap-1",
     files: [file("files/brief.md", 4_310, minutes(60 * 24 * 9)), file("files/map-style.png", 412_000, minutes(60 * 24 * 8)), file("artifacts/offline-tiles-plan.md", 2_140, minutes(52)), file("artifacts/route-lengths.csv", 880, minutes(60 * 27))],
   },
+  { id: "api-1", name: "ledger", cwd: API, created_ms: minutes(60 * 24 * 6), folder: "C:\\Users\\sam\\.pony\\projects\\api-1", files: [] },
 ];
+
+/** The project of a folder, as the background process makes one. */
+function ofFolder(cwd: string): string {
+  const known = projects.find((one) => one.cwd === cwd);
+  if (known) return known.id;
+  const id = `p${Math.random()}`;
+  projects = [...projects, { id, name: cwd.split(/[\\/]/).at(-1)!, cwd, created_ms: Date.now(), folder: `C:\\Users\\sam\\.pony\\projects\\${id}`, files: [] }];
+  return id;
+}
 
 const history: Event[] = [
   { type: "thread_started", cwd: WEB, model: "local", effort: "medium", resumed: false },
@@ -287,8 +297,8 @@ export function demo(): Backend {
       session("s2", WEB, "Offline tiles for saved routes", { project: "trailmap-1", state: "working", updated_ms: minutes(4), agents }),
       session("s3", WEB, "Move the map to vector tiles", { project: "trailmap-1", updated_ms: minutes(60 * 26) }),
       ...["Show the height of a route", "Share a route as a link", "Write the notes for version 2", "Show the weather along a route", "Print a route on one page"].map((name, at) => session(`o${at}`, WEB, name, { project: "trailmap-1", updated_ms: minutes(60 * 24 * (at + 2)) })),
-      session("s4", API, "Import bank statements from CSV", { updated_ms: minutes(60 * 3) }),
-      session("s5", API, "Round amounts to cents", { updated_ms: minutes(60 * 24 * 6), loaded: false }),
+      session("s4", API, "Import bank statements from CSV", { project: "api-1", updated_ms: minutes(60 * 3) }),
+      session("s5", API, "Round amounts to cents", { project: "api-1", updated_ms: minutes(60 * 24 * 6), loaded: false }),
     ].map((info) => [info.session_id, info]),
   );
   const logs = new Map<string, EventEnvelope[]>();
@@ -347,7 +357,7 @@ export function demo(): Backend {
   const methods: { [M in keyof Methods]: (params: Methods[M][0]) => Methods[M][1] | Promise<Methods[M][1]> } = {
     "sessions/list": () => [...sessions.values()],
     "sessions/start": ({ cwd, mode, project }) => {
-      const info = session(`n${sessions.size}`, cwd, "", { mode: mode ?? "ask", project, updated_ms: Date.now(), context_tokens: 0 });
+      const info = session(`n${sessions.size}`, cwd, "", { mode: mode ?? "ask", project: project ?? ofFolder(cwd), updated_ms: Date.now(), context_tokens: 0 });
       sessions.set(info.session_id, info);
       emit(info.session_id, { type: "thread_started", cwd, model: "local", effort: "medium", resumed: false });
       return info;
@@ -461,6 +471,7 @@ export function demo(): Backend {
     },
     "projects/delete": ({ id }) => {
       projects = projects.filter((one) => one.id !== id);
+      for (const [key, info] of sessions) if (info.project === id) sessions.set(key, { ...info, archived: true });
       return null;
     },
     "projects/add_file": ({ id, file: { name, data } }) => {

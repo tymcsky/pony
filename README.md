@@ -210,8 +210,9 @@ the session itself with `/model cloud`.
 
 ## Projects
 
-A project is a folder with its own instructions, files and defaults. In the app, choose **Projects** above
-the sessions. In the terminal:
+A project is a folder with its own instructions, files and defaults. Pony makes one for each folder when you
+start the first session there, with the name of the folder, and you add the rest whenever you want. In the app,
+choose **Projects** above the sessions, or the name of a project in the list. In the terminal:
 
 ```
 pony project new "Trail map" --instructions "Use meters. The app has to work offline."
@@ -223,14 +224,16 @@ pony project delete "Trail map"
 - Each new session of a project starts with its instructions, and with a list of its files. The model,
   the effort, the mode and whether the session gets its own copy are set there too. In the terminal, a new session
   belongs to the project of the current folder, or to the one after `--project`.
+- The first project that you make for a folder takes the place of the one that Pony made there, with its sessions.
+  A folder can have more of them. New sessions then belong to the oldest one, unless you choose another.
 - When Pony makes something worth keeping, such as a plan or a report, it saves that as an artifact of
   the project. Later sessions can read it, and you name one with `@release-plan.md` in a message.
-- The app groups sessions by project. Those without one stay under the name of their folder, and you can
-  move them into a project and out again. The list shows the latest five of each, and those that work or
+- The app groups sessions by project, and you can move a session into another one. The list shows the latest five of each, and those that work or
   need you. The arrow beside a name folds its sessions away. A session that you move gets the instructions with its next
   message.
 - Deleting a project removes its instructions and all files in it for good. The folder that you work in is not
-  touched. The sessions stay, or go to the archive if you choose that, and its scheduled tasks pause.
+  touched. The sessions go to the archive, and its scheduled tasks pause. A new session in the folder makes a new
+  project.
 
 Everything is in `~/.pony/projects`. A phone can start sessions in a project and read its files, but not
 change it.
