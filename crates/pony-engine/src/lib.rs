@@ -1,6 +1,7 @@
 //! The Pony engine. All agent work happens here, and clients only send commands and draw events.
 
 mod agents;
+mod attachments;
 mod checkpoints;
 mod command;
 pub mod hooks;

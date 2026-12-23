@@ -22,6 +22,8 @@ const types = {
   EventEnvelope: schemas.event,
   SessionInfo: schemas.session_info,
   ProjectInfo: schemas.project_info,
+  CommandOutput: schemas.command_output,
+  ContextUse: schemas.context_use,
   Missed: schemas.missed,
   SettingsInfo: schemas.settings_info,
   KeyInfo: schemas.key_info,

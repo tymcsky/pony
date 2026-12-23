@@ -1,6 +1,6 @@
-import { ArrowUp, ChevronDown, Copy, Folder, ImagePlus, Plus, Settings2, Slash, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Copy, FileText, Folder, Paperclip, Plus, Settings2, Slash, Square, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Effort, ImageData, Mode } from "../api";
+import type { Effort, Mode } from "../api";
 import { isPhone } from "../platform";
 import type { SessionView } from "../session";
 import {
@@ -40,6 +40,9 @@ export const EFFORTS: Record<Effort, string> = {
 };
 const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGE = 10 * 1024 * 1024;
+const MAX_FILE = 20 * 1024 * 1024;
+/** All files of a message have to fit into one request to the background process. */
+const MAX_ALL = 40 * 1024 * 1024;
 
 interface Suggestion {
   label: string;
@@ -56,11 +59,12 @@ export function Composer({ view }: { view?: SessionView }) {
   const project = useStore((state) => (projectFolder ? state.projects[projectFolder] : undefined));
   const connected = useStore((state) => state.connection === "ready");
   const field = useRef<HTMLTextAreaElement>(null);
-  const files = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [chosen, setChosen] = useState(0);
   const [sending, setSending] = useState(false);
-  const { text, images } = draft;
+  const { text, images, files } = draft;
+  const attached = images.length + files.length;
   const working = !!view?.workingSince;
   // What the user wrote before, the latest first.
   const recalled = useRef(-1);
@@ -131,38 +135,48 @@ export function Composer({ view }: { view?: SessionView }) {
 
   const submit = async () => {
     const message = text.trim();
-    if ((!message && images.length === 0) || sending || !connected) return;
+    if ((!message && attached === 0) || sending || !connected) return;
     setSuggestions([]);
     const command = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(message);
     if (command) {
       const known = slashCommands(active, project).find(({ name }) => name === command[1]);
       if (known) {
-        setDraft(key, emptyDraft);
+        setDraft(key, { text: "" });
         return known.run(command[2] ?? "");
       }
       return toast(`Pony has no command /${command[1]}. Type / to see all commands.`, true);
     }
     setSending(true);
     setDraft(key, emptyDraft);
-    const sent = await sendMessage(message, images);
+    const sent = await sendMessage(message, { images, files });
     // Nothing that the user wrote gets lost.
-    if (!sent) setDraft(key, { text: message, images });
+    if (!sent) setDraft(key, { text: message, images, files });
     setSending(false);
   };
 
   const attach = async (list: Iterable<File>) => {
     for (const file of list) {
-      if (!IMAGES.includes(file.type)) {
-        toast(`${file.name} is not a picture. Write @ to name a file of the project.`, true);
+      const isImage = IMAGES.includes(file.type);
+      const max = isImage ? MAX_IMAGE : MAX_FILE;
+      if (file.size > max) {
+        toast(`${file.name} is larger than ${max / 1024 / 1024} MB.`, true);
         continue;
       }
-      if (file.size > MAX_IMAGE) {
-        toast(`${file.name} is larger than 10 MB.`, true);
+      let data: string;
+      try {
+        data = await readData(file);
+      } catch {
+        toast(`${file.name} cannot be read. A folder cannot be attached.`, true);
         continue;
       }
-      const image = await readImage(file);
-      const now = useStore.getState().drafts[key]?.images ?? [];
-      setDraft(key, { images: [...now, image] });
+      const now = useStore.getState().drafts[key] ?? emptyDraft;
+      const size = [...now.images, ...now.files].reduce((sum, { data }) => sum + data.length * 0.75, file.size);
+      if (size > MAX_ALL) {
+        toast(`With ${file.name}, the files of this message would be larger than ${MAX_ALL / 1024 / 1024} MB.`, true);
+        continue;
+      }
+      if (isImage) setDraft(key, { images: [...now.images, { media_type: file.type, data }] });
+      else setDraft(key, { files: [...now.files, { name: file.name, data }] });
     }
   };
   const paste = (event: ClipboardEvent) => {
@@ -210,7 +224,7 @@ export function Composer({ view }: { view?: SessionView }) {
           void submit();
         }}
       >
-        {images.length > 0 && (
+        {attached > 0 && (
           <div className="attached">
             {images.map((image, index) => (
               <figure key={index}>
@@ -219,6 +233,15 @@ export function Composer({ view }: { view?: SessionView }) {
                   label="Remove the picture"
                   onClick={() => setDraft(key, { images: images.filter((_, at) => at !== index) })}
                 >
+                  <X size={12} />
+                </IconButton>
+              </figure>
+            ))}
+            {files.map((file, index) => (
+              <figure key={`file ${index}`} className="file" title={file.name}>
+                <FileText size={16} />
+                <span className="cut">{file.name}</span>
+                <IconButton label={`Remove ${file.name}`} onClick={() => setDraft(key, { files: files.filter((_, at) => at !== index) })}>
                   <X size={12} />
                 </IconButton>
               </figure>
@@ -283,7 +306,7 @@ export function Composer({ view }: { view?: SessionView }) {
             className="icon"
             button={<Plus size={18} />}
             items={[
-              { label: "Attach a picture", icon: <ImagePlus size={15} />, onPick: () => files.current?.click() },
+              { label: "Attach files", hint: "Pictures, PDFs, texts and others", icon: <Paperclip size={15} />, onPick: () => picker.current?.click() },
               {
                 label: "Commands and skills",
                 icon: <Slash size={15} />,
@@ -295,9 +318,8 @@ export function Composer({ view }: { view?: SessionView }) {
             ]}
           />
           <input
-            ref={files}
+            ref={picker}
             type="file"
-            accept={IMAGES.join()}
             multiple
             hidden
             onChange={({ target }) => {
@@ -306,7 +328,7 @@ export function Composer({ view }: { view?: SessionView }) {
             }}
           />
           <span className="space" />
-          {working && !text.trim() ? (
+          {working && !text.trim() && attached === 0 ? (
             <button
               type="button"
               className="send stop"
@@ -322,7 +344,7 @@ export function Composer({ view }: { view?: SessionView }) {
               className="send"
               title="Send (Enter)"
               aria-label="Send"
-              disabled={(!text.trim() && images.length === 0) || sending || !connected}
+              disabled={(!text.trim() && attached === 0) || sending || !connected}
             >
               <ArrowUp size={18} />
             </button>
@@ -334,12 +356,12 @@ export function Composer({ view }: { view?: SessionView }) {
   );
 }
 
-function readImage(file: File): Promise<ImageData> {
+/** The content of a file in Base64. */
+function readData(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const data = String(reader.result).split(",")[1] ?? "";
-      resolve({ media_type: file.type, data });
+      resolve(String(reader.result).split(",")[1] ?? "");
     };
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
@@ -477,7 +499,7 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
           className="control"
           aria-label={`${shortNumber(used)} of ${shortNumber(limit)} tokens of context used`}
           title={`${shortNumber(used)} of ${shortNumber(limit)} tokens of context used`}
-          onClick={() => useStore.setState({ rail: true, pane: null })}
+          onClick={() => useStore.setState({ contextOpen: true })}
         >
           <Meter share={used / limit} /> {Math.round((used / limit) * 100)}%
         </button>

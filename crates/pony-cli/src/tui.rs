@@ -20,10 +20,10 @@ use futures_util::StreamExt;
 use pony_engine::{Approvals, Skill, Thread, settings};
 use pony_protocol::{
     AgentInfo, AgentState, Approval, Aside, AsideState, Command, Decision, Effort, Event,
-    EventEnvelope, ImageData, Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
+    EventEnvelope, Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
 };
 use pony_providers::{MODELS, model_info};
-use pony_tools::{JobSummary, load_image};
+use pony_tools::{Attached, JobSummary};
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
 
 use crate::{
@@ -46,7 +46,9 @@ const HELP: &str = "\
 /merge           bring the changes into the project, if you started with pony --copy
 /compact         replace the conversation with a summary, to make room
 /tasks           what goes on: the steps, the agents that work and the commands in the
-                 background. /tasks stop <name or number> ends an agent or a command
+                 background. /tasks <number> shows what a command printed, and
+                 /tasks stop <name or number> ends an agent or a command
+/context         what fills the context
 /agents          the agents that Pony started. /agents stop <name> ends one's work, and
                  /agents tell <name> <message> tells it something
 /skills          the skills that Pony found. /<name> uses one
@@ -55,7 +57,7 @@ const HELP: &str = "\
 /models          the models on this computer. /models start <name> and /models stop <name>
 /sandbox         whether commands are sandboxed
 /cost            what this session has used
-/image <file>    attach an image to the next message
+/attach <file>   attach a picture, a PDF or any other file to the next message
 /init            write an AGENTS.md that tells Pony about this project
 /review [what]   look for bugs in the current changes, or in what you name
 /coordinate <goal>  let several agents work on a goal at the same time
@@ -92,9 +94,9 @@ const QUIT_WINDOW: Duration = Duration::from_secs(2);
 /// Keys that arrive faster than this were pasted.
 const PASTE_GAP: Duration = Duration::from_millis(8);
 
-pub async fn run(session: Session, images: Vec<ImageData>) -> anyhow::Result<ExitCode> {
+pub async fn run(session: Session, attached: Attached) -> anyhow::Result<ExitCode> {
     let thread = session.start(Approvals::Ask)?;
-    let mut app = App::new(session, images);
+    let mut app = App::new(session, attached);
     app.screen = Some(Screen::open()?);
     let result = app.run(thread).await;
     drop(app.screen.take());
@@ -153,7 +155,7 @@ struct App {
     declining: bool,
     /// Messages that the model has not received yet.
     queued: VecDeque<String>,
-    images: Vec<ImageData>,
+    attached: Attached,
     working_since: Option<Instant>,
     activity: String,
     /// The tokens in the last request.
@@ -163,7 +165,7 @@ struct App {
 }
 
 impl App {
-    fn new(session: Session, images: Vec<ImageData>) -> Self {
+    fn new(session: Session, attached: Attached) -> Self {
         App {
             session,
             screen: None,
@@ -179,7 +181,7 @@ impl App {
             seen: Vec::new(),
             declining: false,
             queued: VecDeque::new(),
-            images,
+            attached,
             working_since: None,
             activity: String::new(),
             tasks: String::new(),
@@ -484,9 +486,13 @@ impl App {
     fn item_completed(&mut self, item: Item) {
         let width = self.width();
         match item.kind {
-            ItemKind::UserMessage { text, images } => {
+            ItemKind::UserMessage {
+                text,
+                images,
+                files,
+            } => {
                 self.queued.pop_front();
-                self.print(view::user(&text, images, width));
+                self.print(view::user(&text, images, &files, width));
                 self.activity = "Thinking".into();
             }
             ItemKind::AgentMessage { text } => {
@@ -715,8 +721,8 @@ impl App {
             0 => {}
             count => parts.push(format!("{count} in background")),
         }
-        if !self.images.is_empty() {
-            parts.push(format!("{} image(s) attached", self.images.len()));
+        if !self.attached.is_empty() {
+            parts.push(format!("{} attached", self.attached.len()));
         }
         let quitting = self.quit_asked.is_some_and(|at| at.elapsed() < QUIT_WINDOW);
         match quitting {
@@ -892,7 +898,7 @@ impl App {
     fn submit(&mut self, thread: &Thread) -> anyhow::Result<Next> {
         let text = self.editor.take();
         let text = text.trim();
-        if text.is_empty() && self.images.is_empty() {
+        if text.is_empty() && self.attached.is_empty() {
             return Ok(Next::Go);
         }
         if !text.is_empty() {
@@ -913,9 +919,11 @@ impl App {
 
     fn say(&mut self, text: &str, thread: &Thread) {
         self.queued.push_back(text.into());
+        let Attached { images, files } = std::mem::take(&mut self.attached);
         thread.send(Command::SendMessage {
             text: text.into(),
-            images: std::mem::take(&mut self.images),
+            images,
+            files,
         });
     }
 
@@ -1028,6 +1036,14 @@ impl App {
                 };
                 self.info(&parts.each_ref().map(describe).join("\n\n"));
             }
+            ("tasks", id) if id.parse::<usize>().is_ok() => {
+                let output = thread.background().output(id.parse().unwrap_or_default());
+                match output {
+                    Ok(output) => self.info(&view::output(&output)),
+                    Err(message) => self.notice(NoticeLevel::Error, &message),
+                }
+            }
+            ("context", _) => self.info(&view::context(&thread.context_use(self.context))),
             ("tasks", action) => {
                 let wanted = action.strip_prefix("stop").map(str::trim);
                 let agents = thread.agents();
@@ -1039,7 +1055,7 @@ impl App {
                         return Next::Go;
                     }
                     (None, Some(id)) => thread.background().stop(id),
-                    _ => Err("Use /tasks or /tasks stop <name or number>.".into()),
+                    _ => Err("Use /tasks, /tasks <number> or /tasks stop <name or number>.".into()),
                 };
                 match stopped {
                     Ok(()) => self.info("Stopped."),
@@ -1130,16 +1146,17 @@ impl App {
                     totals.cost_usd, usage.input, usage.cache_read, usage.cache_write, usage.output
                 ));
             }
-            ("image", "") => self.notice(NoticeLevel::Error, "Which file? /image <file>"),
-            ("image", file) => {
+            ("attach" | "image", "") => {
+                self.notice(NoticeLevel::Error, "Which file? /attach <file>");
+            }
+            ("attach" | "image", file) => {
                 let path = self
                     .session
                     .folders
                     .root
                     .join(Path::new(file.trim_matches('"')));
-                match load_image(&path) {
-                    Ok(image) => self.images.push(image),
-                    Err(message) => self.notice(NoticeLevel::Error, &message),
+                if let Err(message) = self.attached.add(&path) {
+                    self.notice(NoticeLevel::Error, &message);
                 }
             }
             ("init", "") => self.say(INIT, thread),

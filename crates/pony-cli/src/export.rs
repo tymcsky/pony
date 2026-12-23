@@ -44,10 +44,17 @@ pub fn markdown(session: &Session) -> String {
 
 fn add(out: &mut String, item: &ItemKind) {
     match item {
-        ItemKind::UserMessage { text, images } => {
+        ItemKind::UserMessage {
+            text,
+            images,
+            files,
+        } => {
             out.push_str(&format!("\n## You\n\n{}\n", text.trim()));
             if *images > 0 {
                 out.push_str(&format!("\n*{images} image(s)*\n"));
+            }
+            for file in files {
+                out.push_str(&format!("\n*Attached: {file}*\n"));
             }
         }
         ItemKind::AgentMessage { text } => {
@@ -120,6 +127,7 @@ mod tests {
                 kind: ItemKind::UserMessage {
                     text: text.into(),
                     images: 0,
+                    files: vec![],
                 },
             },
         };

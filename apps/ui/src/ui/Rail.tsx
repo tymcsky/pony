@@ -130,6 +130,9 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
             ${view.costUsd.toFixed(2)} so far{view.costKnown ? "" : ", without models of unknown price"}
           </p>
         )}
+        <button type="button" className="rail-action" onClick={() => useStore.setState({ contextOpen: true })}>
+          What fills it
+        </button>
         <button
           type="button"
           className="rail-action"

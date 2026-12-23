@@ -67,6 +67,19 @@ pub enum Request {
         session_id: String,
         command: Command,
     },
+    /// What a command in the background has printed. The answer is a [`CommandOutput`].
+    #[serde(rename = "sessions/output")]
+    Output {
+        session_id: String,
+        /// The one of a [`BackgroundCommand`].
+        id: usize,
+        /// The `printed` of the answer before. If nothing came since then, there is no text.
+        #[serde(default)]
+        seen: Option<usize>,
+    },
+    /// What fills the context of a session. The answer is a [`ContextUse`].
+    #[serde(rename = "sessions/context")]
+    Context { session_id: String },
     /// Copies a session and loads the copy. The answer is the [`SessionInfo`] of the copy.
     #[serde(rename = "sessions/branch")]
     Branch {
@@ -288,6 +301,37 @@ pub struct BackgroundCommand {
     pub title: String,
     /// How it ended. `None` while it runs.
     pub end: Option<String>,
+}
+
+/// What a command in the background has printed so far.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandOutput {
+    /// The end of it. `None` if the client has it already.
+    pub text: Option<String>,
+    /// How many bytes the command printed in all.
+    pub printed: usize,
+    /// Whether the start is missing in `text`.
+    pub is_cut: bool,
+    /// How the command ended. `None` while it runs.
+    pub end: Option<String>,
+}
+
+/// What fills the context of a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextUse {
+    /// How many tokens the conversation has.
+    pub used: u64,
+    /// How many tokens the model can take, once that is known.
+    pub limit: Option<u64>,
+    /// The largest first. Servers only say how many tokens there are in all, so how they are shared
+    /// out is an estimate from the length of the texts.
+    pub parts: Vec<ContextPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextPart {
+    pub name: String,
+    pub tokens: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

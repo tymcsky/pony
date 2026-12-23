@@ -221,6 +221,8 @@ impl ForPhones {
             Request::List { .. }
             | Request::Open { .. }
             | Request::Send { .. }
+            | Request::Output { .. }
+            | Request::Context { .. }
             | Request::Branch { .. }
             | Request::Archive { .. }
             | Request::LocalStatus {}

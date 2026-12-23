@@ -10,6 +10,7 @@ import type {
   Connection,
   Decision,
   Effort,
+  FileData,
   ImageData,
   Mode,
   Notification,
@@ -31,6 +32,7 @@ export type SettingsPage = "general" | "models" | "agents" | "mcp" | "safety" | 
 export interface Draft {
   text: string;
   images: ImageData[];
+  files: FileData[];
 }
 
 export interface Terminal extends TerminalInfo {
@@ -88,6 +90,10 @@ interface State extends Preferences {
   openFile: string | null;
   /** The line of the open file to show. */
   openLine: number | null;
+  /** The command in the background whose output is shown. */
+  openCommand: number | null;
+  /** Whether the dialog shows what fills the context. */
+  contextOpen: boolean;
   /** Whether the title of the active session is being changed. */
   naming: boolean;
   openChange: string | null;
@@ -148,6 +154,8 @@ export const useStore = create<State>(() => ({
   paneWide: false,
   openFile: null,
   openLine: null,
+  openCommand: null,
+  contextOpen: false,
   naming: false,
   openChange: null,
   browserUrl: {},
@@ -359,7 +367,7 @@ export function openSession(id: string | null) {
   closeSettings();
   const unread = { ...get().unread };
   if (id) delete unread[id];
-  set({ active: id, agent: null, unread, drawer: false, naming: false, openFile: null, openChange: null });
+  set({ active: id, agent: null, unread, drawer: false, naming: false, openFile: null, openChange: null, openCommand: null, contextOpen: false });
   if (!id) return;
   const session = get().sessions[id];
   if (session) {
@@ -452,13 +460,13 @@ export function stopAgent(session: string, name: string) {
 }
 
 export const NEW = "new";
-export const emptyDraft: Draft = { text: "", images: [] };
+export const emptyDraft: Draft = { text: "", images: [], files: [] };
 export function setDraft(key: string, change: Partial<Draft>) {
   set(({ drafts }) => ({ drafts: { ...drafts, [key]: { ...(drafts[key] ?? emptyDraft), ...change } } }));
 }
 
 /** Sends a message, and starts a session for it if there is none. Returns whether it was sent. */
-export async function sendMessage(text: string, images: ImageData[] = []): Promise<boolean> {
+export async function sendMessage(text: string, attached: Partial<Omit<Draft, "text">> = {}): Promise<boolean> {
   let id = get().active;
   if (!id) {
     const { folder: cwd, mode, newModel, newEffort, ownCopy } = get();
@@ -478,11 +486,11 @@ export async function sendMessage(text: string, images: ImageData[] = []): Promi
     }));
     openSession(id);
   }
-  return sendTo(id, text, images);
+  return sendTo(id, text, attached);
 }
 
 /** Sends a message to a session or an agent. Returns whether it was sent. */
-export async function sendTo(session: string, text: string, images: ImageData[] = []): Promise<boolean> {
+export async function sendTo(session: string, text: string, attached: Partial<Omit<Draft, "text">> = {}): Promise<boolean> {
   const queue = (change: (queued: string[]) => string[]) =>
     set(({ views }) => {
       const view = views[session] ?? emptyView;
@@ -490,7 +498,7 @@ export async function sendTo(session: string, text: string, images: ImageData[] 
     });
   queue((queued) => [...queued, text]);
   try {
-    const command: Command = { type: "send_message", text, images };
+    const command: Command = { type: "send_message", text, ...attached };
     await call("sessions/send", { session_id: session, command });
     return true;
   } catch (error) {
@@ -528,6 +536,11 @@ export async function branch(id: string) {
   set(({ sessions }) => ({ sessions: { ...sessions, [session.session_id]: session } }));
   openSession(session.session_id);
   toast("This is a copy. The first session stays as it is.");
+}
+
+/** Shows what a command in the background prints. */
+export function openCommand(id: number) {
+  set({ pane: "tasks", openCommand: id });
 }
 
 /** Stops the side chat, and forgets its questions. */
@@ -725,6 +738,11 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
         name: "compact",
         description: "Replace the conversation with a summary, to make room",
         run: () => void send(active, { type: "compact" }),
+      },
+      {
+        name: "context",
+        description: "Show what fills the context",
+        run: () => set({ contextOpen: true }),
       },
       {
         name: "tasks",

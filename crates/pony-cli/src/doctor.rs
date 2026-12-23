@@ -43,7 +43,7 @@ fn print(mark: &str, name: &str, text: &str) {
 pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
     let mut report = Report::default();
     let system = (std::env::consts::OS, std::env::consts::ARCH);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::VERSION;
     report.good("pony", format!("{version} on {} ({})", system.0, system.1));
     report.good("folder", folders.root.display().to_string());
 

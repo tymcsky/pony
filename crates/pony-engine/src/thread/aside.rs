@@ -52,6 +52,11 @@ impl SideChat {
         }
     }
 
+    /// What each request starts with.
+    pub fn fixed(&self) -> (&str, &[ToolSpec]) {
+        (&self.system, &self.tools)
+    }
+
     /// Answers a question. Only one at a time.
     pub fn ask(self: &Arc<Self>, shared: &Arc<Shared>, question: String) {
         let stop = CancellationToken::new();

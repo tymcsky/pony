@@ -40,13 +40,18 @@ Run `pony` in a project folder and write what you want.
 
 `/tasks` shows what goes on: the steps of the current work and which agent does each of them, the
 agents that work, and the commands that run in the background, such as a development server.
-`/tasks stop 1` ends a command and `/tasks stop <name>` an agent. Commands end when you
-leave Pony.
+`/tasks 1` shows what a command printed, `/tasks stop 1` ends it, and `/tasks stop <name>` ends an agent. Commands end when
+you leave Pony. In the app, click on a command to see what it prints.
+
+`/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB. In
+the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
+`.pony/attachments` in the project, which Git ignores, and removes it after 30 days or later. The model
+sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text.
 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
-`/help` lists the commands, such as `/model`, `/effort`, `/image` and
+`/help` lists the commands, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
 there without changing anything.
 `pony --continue` goes on with the latest session of the folder, and `pony --resume` lets you
@@ -68,7 +73,8 @@ leave the terminal, if the project has all its changes.
 `/export` writes the session as Markdown into the project, and `pony export <session>` prints it.
 
 If something does not work, `pony doctor` checks the settings, the model, the sandbox and the rest,
-without using any tokens.
+without using any tokens. `pony --version` names the build, and the app shows it in the settings. The last
+number is how many commits it has, so a newer build has a higher one.
 
 In scripts, `pony -p` answers one prompt. Nobody can approve anything there, so allow what it needs:
 
@@ -281,6 +287,10 @@ as files that the model read long ago, and with `llama-server` also most of what
 older steps. If that is not enough, it replaces the conversation with a
 summary that the model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
 files of an older turn, but not its messages.
+
+`/context` shows what fills the conversation, such as files that Pony read, the output of commands and the
+descriptions of tools. In the app, click on the percentage below the message. The server only counts all
+tokens together, so the parts are estimates.
 
 How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
 Pony knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model

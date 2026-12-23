@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use crossterm::style::{Color, Stylize};
-use pony_protocol::{AgentInfo, AgentState, Approval, NoticeLevel, ToolStatus};
+use pony_protocol::{AgentInfo, AgentState, Approval, NoticeLevel, ToolStatus, daemon::ContextUse};
+use pony_tools::JobOutput;
 
 use super::{
     markdown,
@@ -14,13 +15,15 @@ use crate::text;
 /// How many lines of output and of a diff are shown. The model sees more.
 const OUTPUT_LINES: usize = 6;
 const DIFF_LINES: usize = 60;
+/// How many lines of a background command are shown when the user asks for them.
+const BACKGROUND_LINES: usize = 40;
 
 pub fn wrap_all(lines: Vec<Line>, width: usize, indent: &str) -> Vec<Line> {
     let indent = Line::new(indent, plain());
     lines.iter().flat_map(|l| l.wrap(width, &indent)).collect()
 }
 
-pub fn user(message: &str, images: usize, width: usize) -> Vec<Line> {
+pub fn user(message: &str, images: usize, files: &[String], width: usize) -> Vec<Line> {
     let mut lines: Vec<_> = text::printable(message)
         .split('\n')
         .enumerate()
@@ -29,6 +32,9 @@ pub fn user(message: &str, images: usize, width: usize) -> Vec<Line> {
             Line::new(mark, color(Color::Cyan)).add(line, plain().bold())
         })
         .collect();
+    for file in files {
+        lines.push(Line::new(format!("  [{}]", text::printable(file)), dim()));
+    }
     if images > 0 {
         lines.push(Line::new(format!("  [{images} image(s)]"), dim()));
     }
@@ -37,6 +43,62 @@ pub fn user(message: &str, images: usize, width: usize) -> Vec<Line> {
 
 pub fn agent(source: &str, width: usize) -> Vec<Line> {
     markdown::render(source, width)
+}
+
+/// The end of what a background command printed.
+pub fn output(output: &JobOutput) -> String {
+    let lines: Vec<_> = output.text.trim_end().lines().collect();
+    let shown = &lines[lines.len().saturating_sub(BACKGROUND_LINES)..];
+    let mut text = String::new();
+    if output.is_cut || shown.len() < lines.len() {
+        text.push_str("(only the end)\n");
+    }
+    text.push_str(&match shown {
+        [] => "It has printed nothing yet.".into(),
+        shown => shown.join("\n"),
+    });
+    let state = output.end.as_deref().unwrap_or("still running");
+    format!("{text}\n({state})")
+}
+
+/// What fills the context, with a bar for each part.
+pub fn context(context: &ContextUse) -> String {
+    const WIDTH: u64 = 20;
+    // Without a limit, the bars show the shares of what is used.
+    let whole = context.limit.unwrap_or(context.used).max(1);
+    let line = |name: &str, tokens: u64| {
+        let filled = (tokens * WIDTH).div_ceil(whole).min(WIDTH) as usize;
+        let bar = "█".repeat(filled) + &"░".repeat(WIDTH as usize - filled);
+        format!("{bar} {:>7}  {name}", tokens_text(tokens))
+    };
+    let mut lines = vec![match context.limit {
+        Some(limit) => format!(
+            "{} of {} tokens are used ({}%). The parts are estimates.",
+            tokens_text(context.used),
+            tokens_text(limit),
+            context.used * 100 / limit.max(1)
+        ),
+        None => format!(
+            "{} tokens are used. The parts are estimates.",
+            tokens_text(context.used)
+        ),
+    }];
+    let parts = context.parts.iter();
+    lines.extend(parts.map(|part| line(&part.name, part.tokens)));
+    if let Some(limit) = context.limit {
+        lines.push(line("Free", limit.saturating_sub(context.used)));
+    }
+    lines.push("/compact replaces the conversation with a summary.".into());
+    lines.join("\n")
+}
+
+fn tokens_text(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..10_000 => format!("{:.1}K", tokens as f64 / 1_000.0),
+        10_000..1_000_000 => format!("{}K", tokens / 1_000),
+        _ => format!("{:.1}M", tokens as f64 / 1_000_000.0),
+    }
 }
 
 /// Marks lines that are not part of the conversation.
@@ -256,6 +318,7 @@ pub fn approval(approval: &Approval, width: usize) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pony_protocol::daemon::ContextPart;
 
     fn text(lines: &[Line]) -> Vec<String> {
         lines.iter().map(Line::text).collect()
@@ -276,6 +339,38 @@ mod tests {
         assert_eq!(lines[0], "● make (failed)");
         assert_eq!(lines[1], "  … 3 more lines");
         assert_eq!(lines.last().unwrap(), "  line 9");
+    }
+
+    #[test]
+    fn the_end_of_a_background_command_is_shown() {
+        let mut job = JobOutput {
+            text: (1..=50).map(|n| format!("line {n}\n")).collect(),
+            printed: 400,
+            is_cut: false,
+            end: None,
+        };
+        let shown = output(&job);
+        assert!(shown.starts_with("(only the end)\nline 11\n"), "{shown}");
+        assert!(shown.ends_with("line 50\n(still running)"));
+        job.text.clear();
+        job.end = Some("exit code 1".into());
+        assert_eq!(output(&job), "It has printed nothing yet.\n(exit code 1)");
+    }
+
+    #[test]
+    fn the_parts_of_the_context_have_bars() {
+        let shown = context(&ContextUse {
+            used: 8_000,
+            limit: Some(32_000),
+            parts: vec![ContextPart {
+                name: "Tools".into(),
+                tokens: 8_000,
+            }],
+        });
+        let lines: Vec<_> = shown.lines().collect();
+        assert!(lines[0].starts_with("8.0K of 32K tokens are used (25%)"));
+        assert_eq!(lines[1], "█████░░░░░░░░░░░░░░░    8.0K  Tools");
+        assert_eq!(lines[2], "███████████████░░░░░     24K  Free");
     }
 
     #[test]

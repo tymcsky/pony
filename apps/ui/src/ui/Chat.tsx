@@ -157,6 +157,7 @@ const RowView = memo(
               <div className="bubble">{row.text}</div>
             </div>
             {row.images > 0 && <small>{row.images === 1 ? "1 image" : `${row.images} images`}</small>}
+            {row.files.length > 0 && <small>{row.files.join(", ")}</small>}
           </div>
         );
       case "text":

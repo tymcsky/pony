@@ -9,6 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { version } from "../ui/scripts/version.mjs";
 
 const here = import.meta.dirname;
 const windows = process.platform === "win32";
@@ -57,5 +58,5 @@ for (const [target, abi] of targets) {
 
 const kind = has("--debug") ? "debug" : "release";
 const gradle = join(here, windows ? "gradlew.bat" : "gradlew");
-run(gradle, [kind === "debug" ? "assembleDebug" : "assembleRelease"], { cwd: here });
+run(gradle, [kind === "debug" ? "assembleDebug" : "assembleRelease"], { cwd: here, env: { ...process.env, PONY_VERSION: version().number } });
 console.log(`\n${join(here, "app", "build", "outputs", "apk", kind, `app-${kind}.apk`)}`);

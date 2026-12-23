@@ -43,6 +43,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The version is the number of commits.
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -70,7 +73,11 @@ jobs:
           git diff --exit-code apps/ui/src/protocol.gen.ts
       - name: Build the app and its installer
         working-directory: apps/desktop
-        run: ../ui/node_modules/.bin/tauri build --config tauri.release.json --bundles nsis -- --locked
+        run: |
+          # The cache can hold the installer of an earlier version.
+          rm -rf target/release/bundle
+          node ../ui/scripts/version.mjs --tauri version.json
+          ../ui/node_modules/.bin/tauri build --config tauri.release.json --config version.json --bundles nsis -- --locked
       - run: cargo fmt --check
         working-directory: apps/desktop
       - run: cargo clippy --release --all-targets --locked

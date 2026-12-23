@@ -307,6 +307,9 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .attached figure { position: relative; }
 .attached img { display: block; height: 62px; max-width: 140px; border-radius: 7px; object-fit: cover; }
 .attached button.icon { position: absolute; top: 3px; right: 3px; min-width: 20px; height: 20px; padding: 0; background: var(--raised); }
+.attached .file { display: flex; align-items: center; gap: 7px; max-width: 240px; height: 34px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 13px; }
+.attached .file svg { flex: none; }
+.attached .file button.icon { position: static; background: none; }
 .controls { display: flex; align-items: center; gap: 2px; min-width: 0; padding-top: 6px; }
 .control { min-width: 0; padding: 3px 8px; border-color: transparent; background: none; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
 .control.still { display: flex; align-items: center; gap: 6px; overflow: hidden; }
@@ -388,6 +391,8 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .agents div { flex: 1; min-width: 0; }
 .agents .agent { display: block; flex: 1; min-width: 0; padding: 0 4px; border: 0; background: none; font-size: inherit; text-align: left; white-space: normal; }
 .agents .agent:hover strong { text-decoration: underline; }
+.agents div .agent { width: 100%; }
+.command-output { max-height: min(420px, 50vh); margin: 5px 0 4px; padding: 9px 11px; overflow: auto; border-radius: 8px; background: var(--sunken); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-bar { display: flex; align-items: center; gap: 9px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
 .agent-task { flex: 1; min-width: 0; overflow: hidden; color: var(--ink-3); text-overflow: ellipsis; white-space: nowrap; }
 .agent-copy { padding-left: 8px; color: var(--ink-3); font-size: 13px; }
@@ -472,6 +477,12 @@ tr:hover > .number .add-comment, .add-comment:focus-visible { opacity: 1; }
 .keys header { display: flex; justify-content: space-between; margin-bottom: 8px; }
 .keys h2 { font-size: 16px; }
 .keys dl div { display: flex; justify-content: space-between; padding: 4px 0; }
+.context-parts p { margin-bottom: 10px; color: var(--ink-2); }
+.context-parts ul { margin-bottom: 14px; padding: 0; list-style: none; }
+.context-parts li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 14px; padding: 5px 0; }
+.context-parts i { grid-column: 1 / -1; min-width: 2px; height: 4px; border-radius: 2px; background: var(--ribbon); }
+.context-parts .free { color: var(--ink-3); }
+.context-parts .free i { background: var(--line-strong); }
 kbd { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 5px; font-size: 12px; }
 .toasts { position: fixed; z-index: 50; right: 16px; bottom: 16px; display: grid; gap: 8px; max-width: min(400px, calc(100vw - 32px)); }
 .toasts > div { display: flex; align-items: flex-start; gap: 8px; padding: 9px 8px 9px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); box-shadow: var(--shadow); overflow-wrap: anywhere; }
