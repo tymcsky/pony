@@ -102,6 +102,27 @@ jobs:
           Start-Process $installer /S -Wait
           if (Get-Process pony -ErrorAction Ignore) { throw 'the background process still runs' }
           if ((Get-Item "$folder\pony.exe").LastWriteTime.Year -eq 2000) { throw 'pony was not replaced' }
+      - name: Install it while another program reads pony
+        shell: pwsh
+        run: |
+          $installer = (Get-Item apps/desktop/target/release/bundle/nsis/*.exe).FullName
+          $folder = "$env:LOCALAPPDATA\Pony"
+          $files = "$folder\pony.exe", "$folder\pony-desktop.exe"
+          function Get-OldFiles { @(Get-Item $files | Where-Object { $_.LastWriteTime.Year -eq 2000 }).Count }
+          Get-Item $files | ForEach-Object { $_.LastWriteTime = '2000-01-01' }
+
+          $reader = [IO.File]::Open($files[0], 'Open', 'Read', 'Read')
+          $run = Start-Process $installer /S -Wait -PassThru
+          if ($run.ExitCode -eq 0) { throw 'the installer did not report that it failed' }
+          if ((Get-OldFiles) -ne 2) { throw 'only a part of Pony was replaced' }
+
+          $run = Start-Process $installer /S -PassThru
+          $null = $run.Handle # Without it, the exit code gets lost.
+          Start-Sleep 4
+          $reader.Close()
+          $run.WaitForExit()
+          if ($run.ExitCode -ne 0) { throw "the installer failed with $($run.ExitCode)" }
+          if ((Get-OldFiles) -ne 0) { throw 'pony was not replaced after the other program was done' }
       - name: Let the test control the app's window
         # WebView2 ignores the environment variable for this in elevated processes, as here.
         shell: pwsh
