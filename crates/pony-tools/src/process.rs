@@ -6,7 +6,8 @@ use pony_apps::Group;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command,
-    sync::mpsc::{UnboundedSender, unbounded_channel},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::JoinHandle,
     time::{Instant, sleep_until, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
@@ -15,6 +16,29 @@ pub enum End {
     Exited(ExitStatus),
     TimedOut,
     Cancelled,
+}
+
+/// Longer than any session.
+const NO_LIMIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// A command that runs on a task of its own, so that whoever waits for it can stop waiting.
+pub struct Live {
+    /// Closes when the command has ended.
+    pub output: UnboundedReceiver<Vec<u8>>,
+    pub end: JoinHandle<io::Result<End>>,
+}
+
+/// Starts a command that only ends by itself or with `cancel`.
+pub fn start(command: Command, cancel: CancellationToken) -> Live {
+    let (sender, output) = unbounded_channel();
+    let end = tokio::spawn(async move {
+        let send = |chunk: &[u8]| {
+            // Without a receiver, nobody wants the output any more.
+            let _ = sender.send(chunk.to_vec());
+        };
+        run(command, NO_LIMIT, &cancel, send).await
+    });
+    Live { output, end }
 }
 
 /// Runs a command and sends its output as it arrives. When it returns, no process that the command

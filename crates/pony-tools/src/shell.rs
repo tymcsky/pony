@@ -12,16 +12,15 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip_and_keep, outcome,
-    parse,
-    process::{self, End},
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip_and_keep,
+    foreground::{self, Waited},
+    outcome, parse,
+    process::End,
 };
 
 const DEFAULT_TIMEOUT: u64 = 120;
 const MAX_TIMEOUT: u64 = 1800;
 const MAX_OUTPUT_BYTES: usize = 30_000;
-/// Output beyond this is not even kept in memory.
-const MAX_KEPT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellKind {
@@ -385,8 +384,9 @@ struct Input {
 struct Run {
     command: String,
     outside: bool,
-    /// The title, if the command runs in the background.
-    background: Option<String>,
+    /// What the user sees of it in the list of background commands.
+    title: String,
+    in_background: bool,
     timeout: Duration,
 }
 
@@ -401,7 +401,10 @@ impl Tool for RunCommand {
                     "command": {"type": "string"},
                     "timeout_seconds": {
                         "type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT,
-                        "description": format!("Default: {DEFAULT_TIMEOUT}"),
+                        "description": format!(
+                            "How long to wait. Default: {DEFAULT_TIMEOUT}. After that the command \
+                             goes on in the background."
+                        ),
                     },
                     "background": {
                         "type": "boolean",
@@ -438,7 +441,7 @@ impl Tool for RunCommand {
         if outside {
             title.push_str(" (outside the sandbox)");
         }
-        let background = input.background.then(|| title.clone());
+        let listed = title.clone();
         if input.background {
             title.push_str(" (in the background)");
         }
@@ -452,7 +455,8 @@ impl Tool for RunCommand {
             action: Box::new(Run {
                 command: input.command,
                 outside,
-                background,
+                title: listed,
+                in_background: input.background,
                 timeout: Duration::from_secs(seconds.clamp(1, MAX_TIMEOUT)),
             }),
         })
@@ -495,6 +499,13 @@ pub(crate) async fn command(
     Ok((command, guard))
 }
 
+/// Ends the last line, so that something else can follow.
+fn end_line(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
 #[async_trait]
 impl Action for Run {
     async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
@@ -504,8 +515,8 @@ impl Action for Run {
             Err(message) => return ToolOutput::error(message),
         };
 
-        if let Some(title) = self.background {
-            return match context.background.start(command, title, guard) {
+        if self.in_background {
+            return match context.background.start(command, self.title, guard) {
                 Ok(id) => ToolOutput::ok(format!(
                     "Started as background command {id}. While you work, you are told when it ends. To \
                      wait for its end, use background_output with wait_seconds. If you end your \
@@ -514,41 +525,44 @@ impl Action for Run {
                 Err(message) => ToolOutput::error(message),
             };
         }
-        let _guard = guard;
         let known = context.unchanged_files();
         let started = Instant::now();
-        let mut kept = Vec::new();
-        let mut dropped = 0;
-        let end = process::run(command, self.timeout, &running.cancel, |chunk| {
-            if kept.len() + chunk.len() <= MAX_KEPT_BYTES {
-                kept.extend_from_slice(chunk);
-                let _ = running
-                    .output
-                    .send(String::from_utf8_lossy(chunk).into_owned());
-            } else {
-                dropped += chunk.len();
-            }
-        })
-        .await;
-        let end = match end {
-            Ok(end) => end,
+        let cancel = context.background.cancel_token();
+        let waited = foreground::wait(command, self.timeout, &cancel, &running).await;
+        let (waited, printed) = match waited {
+            Ok(waited) => waited,
             Err(error) => return ToolOutput::error(format!("Cannot run the command: {error}")),
         };
         let mut text = clip_and_keep(
             context,
-            &without_colors(&String::from_utf8_lossy(&kept)),
+            &without_colors(&String::from_utf8_lossy(&printed.kept)),
             context.result_limit(MAX_OUTPUT_BYTES),
         );
-        if dropped > 0 {
-            text.push_str(&format!("\n[{dropped} more bytes were dropped]"));
+        if printed.dropped > 0 {
+            text.push_str(&format!("\n[{} more bytes were dropped]", printed.dropped));
         }
         let changes = context.report_changes(&known).unwrap_or_default();
         let hint = |text: &str| {
             let hint = sandbox_hint(context, self.outside, text);
             hint.map_or(String::new(), |hint| format!("\n{hint}"))
         };
-        let note = match end {
-            End::Exited(status) => {
+        let note = match waited {
+            Waited::StillRuns(live) => {
+                let jobs = &context.background;
+                let moved = jobs.adopt(live, self.title, printed.kept, cancel, guard);
+                let seconds = self.timeout.as_secs();
+                if let Ok(id) = moved {
+                    end_line(&mut text);
+                    return ToolOutput::ok(format!(
+                        "{text}[It still runs after {seconds} seconds, so it goes on as background \
+                         command {id}. If you need its result, wait for its end with \
+                         background_output and wait_seconds before you end your turn. If it hangs \
+                         or is no longer needed, use stop_background.]{changes}"
+                    ));
+                }
+                format!("[stopped after {seconds} seconds]")
+            }
+            Waited::Ended(End::Exited(status)) => {
                 let shell = context.shell.kind;
                 let outcome = outcome::describe(&self.command, shell, status, &text);
                 // PowerShell was told to ignore an error, but it may be why there is no result.
@@ -562,14 +576,13 @@ impl Action for Run {
                 text = outcome.text;
                 String::new()
             }
-            End::TimedOut => format!("[stopped after {} seconds]", self.timeout.as_secs()),
-            End::Cancelled => format!(
+            Waited::Ended(End::TimedOut | End::Cancelled) => format!(
                 "[stopped by the user after {:.1} seconds]",
                 started.elapsed().as_secs_f32()
             ),
         };
-        if !note.is_empty() && !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
+        if !note.is_empty() {
+            end_line(&mut text);
         }
         let hint = hint(&text);
         ToolOutput::error(text + &note + &hint + &changes)

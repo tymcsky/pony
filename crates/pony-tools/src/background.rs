@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, parse,
-    process::{self, End},
+    process::{self, End, Live},
     shell::without_colors,
 };
 
@@ -29,8 +29,6 @@ const MAX_SHOWN_BYTES: usize = 100_000;
 const MAX_OUTPUT_BYTES: usize = 20_000;
 const MAX_WAIT: u64 = 600;
 const MAX_RUNNING: usize = 16;
-/// Longer than any session.
-const NO_LIMIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 type Listener = Box<dyn Fn(String) + Send + Sync>;
 
@@ -85,6 +83,37 @@ pub struct JobSummary {
     pub end: Option<String>,
 }
 
+impl Job {
+    async fn follow(
+        self: Arc<Self>,
+        mut live: Live,
+        guard: Option<Guard>,
+        listener: Arc<OnceLock<Listener>>,
+    ) {
+        let _guard = guard;
+        while let Some(chunk) = live.output.recv().await {
+            self.output.lock().unwrap().add(&chunk);
+        }
+        let end = match live.end.await.unwrap_or_else(|error| Err(error.into())) {
+            Ok(End::Exited(status)) => match status.code() {
+                Some(code) => format!("exit code {code}"),
+                None => status.to_string(),
+            },
+            Ok(End::TimedOut | End::Cancelled) => "stopped".into(),
+            Err(error) => format!("could not run: {error}"),
+        };
+        if !self.cancel.is_cancelled()
+            && let Some(listener) = listener.get()
+        {
+            listener(format!(
+                "Background command {} ended ({end}): {}",
+                self.id, self.title
+            ));
+        }
+        self.end.send_replace(Some(end));
+    }
+}
+
 impl Background {
     /// Calls `listener` with a message whenever a command ends by itself.
     pub fn on_end(&self, listener: impl Fn(String) + Send + Sync + 'static) {
@@ -97,6 +126,43 @@ impl Background {
         title: String,
         guard: Option<Guard>,
     ) -> Result<usize, String> {
+        let cancel = self.cancel_token();
+        self.add(title, Output::default(), cancel.clone(), guard, || {
+            process::start(command, cancel)
+        })
+    }
+
+    /// Ends with the session.
+    pub(crate) fn cancel_token(&self) -> CancellationToken {
+        self.closing.child_token()
+    }
+
+    /// Takes over a command that runs already. The model has seen what it `printed`. If there is no
+    /// place for it, it is stopped.
+    pub(crate) fn adopt(
+        &self,
+        live: Live,
+        title: String,
+        printed: Vec<u8>,
+        cancel: CancellationToken,
+        guard: Option<Guard>,
+    ) -> Result<usize, String> {
+        let mut output = Output::default();
+        output.add(&printed);
+        output.read = output.printed;
+        let added = self.add(title, output, cancel.clone(), guard, || live);
+        added.inspect_err(|_| cancel.cancel())
+    }
+
+    /// Adds a command to the list and follows it until its end. It only starts if there is a place.
+    fn add(
+        &self,
+        title: String,
+        output: Output,
+        cancel: CancellationToken,
+        guard: Option<Guard>,
+        start: impl FnOnce() -> Live,
+    ) -> Result<usize, String> {
         let mut jobs = self.jobs.lock().unwrap();
         let running = jobs.iter().filter(|job| job.end.borrow().is_none());
         if running.count() >= MAX_RUNNING {
@@ -107,35 +173,14 @@ impl Background {
         let job = Arc::new(Job {
             id: jobs.len() + 1,
             title,
-            output: Mutex::default(),
+            output: Mutex::new(output),
             end: watch::Sender::new(None),
             reported: AtomicBool::new(false),
-            cancel: self.closing.child_token(),
+            cancel,
         });
         jobs.push(job.clone());
         let id = job.id;
-        let listener = self.listener.clone();
-        tokio::spawn(async move {
-            let _guard = guard;
-            let add = |chunk: &[u8]| job.output.lock().unwrap().add(chunk);
-            let end = match process::run(command, NO_LIMIT, &job.cancel, add).await {
-                Ok(End::Exited(status)) => match status.code() {
-                    Some(code) => format!("exit code {code}"),
-                    None => status.to_string(),
-                },
-                Ok(End::TimedOut | End::Cancelled) => "stopped".into(),
-                Err(error) => format!("could not run: {error}"),
-            };
-            if !job.cancel.is_cancelled()
-                && let Some(listener) = listener.get()
-            {
-                listener(format!(
-                    "Background command {id} ended ({end}): {}",
-                    job.title
-                ));
-            }
-            job.end.send_replace(Some(end));
-        });
+        tokio::spawn(job.follow(start(), guard, self.listener.clone()));
         Ok(id)
     }
 
@@ -434,6 +479,37 @@ mod tests {
         assert!(project.context.background.take_ended().is_empty());
         let missing = project.call(&ReadBackground, json!({"id": 2})).await;
         assert!(missing.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_takes_too_long_goes_on() {
+        let project = Project::new(&[]);
+        let shell = RunCommand::new(&project.context.shell, None);
+        let input = json!({"command": "echo one; sleep 3; echo two", "timeout_seconds": 1});
+        let output = project.call(&shell, input).await;
+        assert!(!output.is_error, "{}", output.text);
+        assert!(output.text.contains("background command 1"));
+
+        // PowerShell may not even have started in this time.
+        let seen = output.text.contains("one");
+        let read = json!({"id": 1, "wait_seconds": 60});
+        let rest = project.call(&ReadBackground, read).await.text;
+        assert!(rest.contains("two") && rest.ends_with("[ended: exit code 0]"));
+        assert_ne!(rest.contains("one"), seen, "{rest}");
+    }
+
+    #[tokio::test]
+    async fn a_command_is_stopped_if_there_is_no_place_for_it() {
+        let project = Project::new(&[]);
+        let shell = RunCommand::new(&project.context.shell, None);
+        for _ in 0..MAX_RUNNING {
+            let input = json!({"command": "sleep 60", "background": true});
+            assert!(!project.call(&shell, input).await.is_error);
+        }
+        let input = json!({"command": "sleep 60", "timeout_seconds": 1});
+        let output = project.call(&shell, input).await;
+        assert!(output.is_error && output.text.contains("[stopped after 1 seconds]"));
+        assert_eq!(project.context.background.list().len(), MAX_RUNNING);
     }
 
     #[tokio::test]
