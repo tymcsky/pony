@@ -1,6 +1,7 @@
 //! Limits what a command can touch, with what the operating system offers for it.
 //!
-//! A command in the sandbox can write only to the project and to a temporary folder of the session.
+//! A command in the sandbox can write only to the project, to its folder for downloaded tools, and to
+//! a temporary folder of the session.
 //! It can read what the user can read, except on Windows, where most of the user's own folder is
 //! closed. Inside the project, the files that could make Git or Pony run something later stay
 //! read-only. On Linux and macOS the network is off too.
@@ -55,6 +56,9 @@ pub struct Options {
     pub home: PathBuf,
     /// More folders that commands may write to.
     pub write: Vec<PathBuf>,
+    /// Where commands keep the tools that they download for the project. It can be in `home`, and all
+    /// copies of the project share it.
+    pub tools: Option<PathBuf>,
     /// More folders that commands may read. Only Windows limits reading.
     pub read: Vec<PathBuf>,
     pub network: bool,
@@ -137,6 +141,11 @@ impl Sandbox {
         &self.own.temp
     }
 
+    /// The folder for downloaded tools.
+    pub fn tools(&self) -> Option<&Path> {
+        self.options.tools.as_deref()
+    }
+
     /// A path in `text`, close to words about a failure, that commands cannot use because it is in a
     /// closed part of the user's own folder. Only Windows closes it.
     pub fn closed_path(&self, text: &str) -> Option<String> {
@@ -169,7 +178,7 @@ impl Sandbox {
         cfg!(windows)
     }
 
-    /// Whether commands can do no more than change the project: they reach no other computer, and
+    /// Whether commands can do no more than change the project and its tools: they reach no other computer, and
     /// see little of the user's own files.
     pub fn keeps_in_project(&self) -> bool {
         self.blocks_network()

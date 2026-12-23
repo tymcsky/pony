@@ -201,7 +201,8 @@ the person wrote, and one call. Decide whether it can run without asking them.
 Answer ALLOW if the call is a normal step of what the person asked for, and nothing that matters is \
 lost if it goes wrong. Examples: building, testing, formatting, running the project, starting its \
 development server, looking at files or at the state of the system, installing the packages that the \
-project names, reading documentation on the web, changing or removing files that the project's build \
+project names, downloading a well-known tool from its official site into PONY_TOOLS, which is the \
+project's own folder for that, reading documentation on the web, changing or removing files that the project's build \
 makes, and a commit if the person asked for one.
 
 Answer ASK in these cases, unless the person clearly asked for exactly this:

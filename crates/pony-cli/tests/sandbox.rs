@@ -114,6 +114,35 @@ fn ordinary_work_is_possible() {
 }
 
 #[test]
+fn downloaded_tools_stay_for_the_next_session() {
+    let Some(project) = Project::new() else {
+        return;
+    };
+    let name = by_shell("$PONY_TOOLS", "$env:PONY_TOOLS");
+    assert_eq!(project.works(&format!("echo \"{name}\"")), "");
+    let output = project.pony(&["project", "new", "Work"]);
+    assert!(output.status.success(), "{output:?}");
+    // Each of these commands has a sandbox of its own, as in another session.
+    project.works(
+        &by_shell(
+            "mkdir \"{}/tool\" && echo x > \"{}/tool/a\"",
+            "$ErrorActionPreference = 'Stop'; mkdir \"{}/tool\" | Out-Null; Set-Content \"{}/tool/a\" x",
+        )
+        .replace("{}", name),
+    );
+    let read = by_shell("cat \"{}/tool/a\"", "Get-Content \"{}/tool/a\"").replace("{}", name);
+    assert_eq!(project.works(&read), "x");
+    // The rest of Pony's own folder stays closed for changes.
+    project.fails(
+        &by_shell(
+            "echo x > \"{}/../project.json\"",
+            "$ErrorActionPreference = 'Stop'; Set-Content \"{}/../project.json\" x",
+        )
+        .replace("{}", name),
+    );
+}
+
+#[test]
 fn quotes_and_empty_arguments_arrive_unchanged() {
     let Some(project) = Project::new() else {
         return;

@@ -39,7 +39,7 @@ use crate::{
     Agents, Checkpoints, CostLimits, Gate, Memory, ProjectCopy, SessionProject, Skills,
     hooks::Hooks,
     instructions::{self, Instructions},
-    projects::SAVE_ARTIFACT,
+    projects::{SAVE_ARTIFACT, news::News, tools},
     prompt,
     server::{OtherServers, Server, find_server},
     settings::{AutoSettings, ModelSettings},
@@ -149,7 +149,11 @@ impl ThreadConfig {
     fn about_project(&self, tools: &[Arc<dyn Tool>]) -> String {
         let can_save = tools.iter().any(|tool| tool.spec().name == SAVE_ARTIFACT);
         let project = self.project.as_ref();
-        project.map_or(String::new(), |project| project.describe(can_save))
+        let mut about = project.map_or(String::new(), |project| project.describe(can_save));
+        if let Some(folder) = &self.context.tools {
+            about.push_str(&tools::describe(folder, self.context.shell.kind));
+        }
+        about
     }
 }
 
@@ -516,6 +520,7 @@ impl Thread {
             history,
             told: Mutex::new(Some(told)),
             notes,
+            news: News::default(),
             used,
             sees: None,
             sized_for: String::new(),
@@ -963,6 +968,8 @@ mod auto_tests;
 mod copy_tests;
 #[cfg(test)]
 mod own_turns_tests;
+#[cfg(test)]
+mod project_tests;
 #[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]

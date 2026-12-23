@@ -90,6 +90,8 @@ struct Base {
     shell: Shell,
     hidden_env: Vec<String>,
     sandbox: Option<Arc<Sandbox>>,
+    /// The project's folder for downloaded tools.
+    tools_folder: Option<PathBuf>,
     gate: Arc<Gate>,
     hooks: Hooks,
     skills: Arc<Skills>,
@@ -209,6 +211,7 @@ impl Agents {
             shell,
             hidden_env,
             sandbox,
+            tools,
             ..
         } = &config.context;
         let for_agents = |tool: &&Arc<dyn Tool>| {
@@ -225,6 +228,7 @@ impl Agents {
             shell: shell.clone(),
             hidden_env: hidden_env.clone(),
             sandbox: sandbox.clone(),
+            tools_folder: tools.clone(),
             gate: config.gate.clone(),
             hooks: config.hooks.for_agents(),
             skills: config.skills.clone(),
@@ -686,7 +690,9 @@ impl Agents {
             model,
             effort,
             tools: tools.cloned().collect(),
-            context: context.with_sandbox(sandbox.clone()),
+            context: context
+                .with_sandbox(sandbox.clone())
+                .with_tools(base.tools_folder.clone()),
             gate: Arc::new(match copy {
                 Some(copy) => gate.in_copy(copy.files.root.clone(), copy.is_closed()),
                 None => gate,

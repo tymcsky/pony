@@ -50,7 +50,7 @@ pub use pony_apps::find_browser;
 pub use pony_sandbox::{Sandbox, check_host};
 pub use read::Attached;
 pub use script::{Finished, run_script};
-pub use shell::{RunCommand, Shell, ShellKind};
+pub use shell::{RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
 pub use web_search::{SearchService, WebSearch};
 
 /// What the tools of one session share.
@@ -62,6 +62,8 @@ pub struct ToolContext {
     pub hidden_env: Vec<String>,
     /// `None` if commands run without limits.
     pub sandbox: Option<Arc<Sandbox>>,
+    /// The folder for downloaded tools, which stays when the session is closed.
+    pub tools: Option<PathBuf>,
     pub background: Arc<Background>,
     /// What the model has opened to look at.
     apps: Apps,
@@ -80,6 +82,7 @@ impl ToolContext {
             shell,
             hidden_env,
             sandbox: None,
+            tools: None,
             background: Arc::default(),
             apps: Apps::default(),
             sees: AtomicBool::new(false),
@@ -90,6 +93,11 @@ impl ToolContext {
 
     pub fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
         self.sandbox = sandbox;
+        self
+    }
+
+    pub fn with_tools(mut self, tools: Option<PathBuf>) -> Self {
+        self.tools = tools;
         self
     }
 
