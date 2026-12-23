@@ -116,7 +116,15 @@ impl Worktree {
         };
         let name = folder.join("base");
         let base = match fs::read_to_string(&name) {
-            Ok(base) if root.is_dir() => base,
+            Ok(base) if top.is_dir() => {
+                // The agent can have removed the folder that it works in.
+                fs::create_dir_all(&root).map_err(text)?;
+                base
+            }
+            // The copy can have work that is nowhere else, so it is not made again.
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(format!("cannot read {}: {error}", name.display()));
+            }
             _ => {
                 // A copy without the file was never finished, or not completely removed.
                 if folder.exists() {
@@ -420,6 +428,28 @@ mod tests {
             Merge::Ready(changes) => changes,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_copy_keeps_its_work_if_it_cannot_be_opened() {
+        let f = Fixture::new();
+        f.git(&["init", "-q"]);
+        let sub = f.root.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("d.txt"), "d\n").unwrap();
+        let copy = Worktree::open(&f.home, &sub, "agent").await.unwrap();
+        fs::write(copy.root.join("../a.txt"), "new\n").unwrap();
+        fs::remove_dir_all(&copy.root).unwrap();
+        let copy = Worktree::open(&f.home, &sub, "agent").await.unwrap();
+        assert_eq!(read(&copy.root, "../a.txt"), "new\n");
+
+        let base = copy.folder.join("base");
+        let tree = fs::read(&base).unwrap();
+        fs::write(&base, b"\xff").unwrap();
+        assert!(Worktree::open(&f.home, &sub, "agent").await.is_err());
+        fs::write(&base, tree).unwrap();
+        let copy = Worktree::open(&f.home, &sub, "agent").await.unwrap();
+        assert_eq!(read(&copy.root, "../a.txt"), "new\n");
     }
 
     #[tokio::test]

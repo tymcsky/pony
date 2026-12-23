@@ -242,6 +242,16 @@ impl Schedule {
         Ok(())
     }
 
+    /// Notes why a task does not start yet. `asked` says whether the user wants to run it now.
+    fn wait(&self, id: &str, asked: bool, why: String) {
+        let mut state = self.state.lock().unwrap();
+        // It can be gone or paused by now.
+        let mut tasks = state.tasks.iter();
+        if tasks.any(|own| own.id == id && (own.enabled || asked)) {
+            state.waits.insert(id.into(), why);
+        }
+    }
+
     /// Pauses the tasks of a project that was deleted.
     pub fn leave_project(&self, id: &str) -> Result<(), String> {
         let is_own = |saved: &Saved| saved.task.project.as_deref() == Some(id);
@@ -348,15 +358,7 @@ impl Daemon {
             }
             let result = match self.can_start(&saved, due.unwrap_or(0)).await {
                 Err(Not::Yet(why)) => {
-                    let mut state = self.schedule.state.lock().unwrap();
-                    // It can be gone or paused by now.
-                    if state
-                        .tasks
-                        .iter()
-                        .any(|own| own.id == *id && (own.enabled || asked))
-                    {
-                        state.waits.insert(id.clone(), why);
-                    }
+                    self.schedule.wait(id, asked, why);
                     continue;
                 }
                 Err(Not::Possible(why)) => Err(why),
@@ -366,9 +368,13 @@ impl Daemon {
                     let Some(current) = current.ok().filter(|own| own.enabled || asked) else {
                         continue;
                     };
-                    // Even if this goes wrong, it does not go wrong again and again.
-                    if due.is_some() {
-                        let _ = self.schedule.change_one(id, |saved| saved.handle(now));
+                    // Even if this goes wrong, it does not go wrong again and again. If it cannot
+                    // be noted, such as on a full disk, the task would start again and again.
+                    if due.is_some()
+                        && let Err(why) = self.schedule.change_one(id, |saved| saved.handle(now))
+                    {
+                        self.schedule.wait(id, asked, why);
+                        continue;
                     }
                     self.start_task(&current).await
                 }
