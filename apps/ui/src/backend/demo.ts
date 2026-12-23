@@ -454,6 +454,12 @@ export function demo(): Backend {
     },
     "workspace/find": ({ query }) => [...Object.keys(FILES), "src/map/geo.ts", "src/map/route.test.ts"].filter((path) => path.toLowerCase().includes(query.toLowerCase())),
     "workspace/launches": () => [{ name: "dev", command: { program: "npm", args: ["run", "dev"], env: {} }, cwd: "", url: null, source: "package.json" }],
+    "editor/list": () => [
+      { id: "vscode", name: "VS Code" },
+      { id: "notepad++", name: "Notepad++" },
+      { id: "notepad", name: "Notepad" },
+    ],
+    "editor/open": () => null,
     "terminal/open": ({ cwd, title }) => {
       const terminal = { terminal_id: String(terminals.size + 1), cwd, title: title ?? "PowerShell", text: "" };
       terminals.set(terminal.terminal_id, terminal);

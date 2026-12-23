@@ -234,6 +234,11 @@ from the latest run of [Desktop app](https://github.com/tymcsky/pony/actions/wor
 `main`, under "Artifacts". It is not signed, so Windows warns about it: choose "More info" and "Run
 anyway". It brings its own `pony`, and uses the same settings and sessions as the one in the terminal.
 
+Files also open in your own editor: with the button above a file, the one beside each changed file, a
+right click, or Ctrl+click on a file name or a line. Pony finds the usual editors, such as VS Code,
+Cursor, Zed, Notepad++ and those of JetBrains, and most of them go to the right line. The arrow beside
+the button and the settings let you choose one, or any other program.
+
 Ctrl+/ shows the keyboard shortcuts. [apps/desktop](apps/desktop) says how to build it.
 
 ## Pull requests

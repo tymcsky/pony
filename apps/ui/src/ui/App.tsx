@@ -79,6 +79,7 @@ const KEYS: [string, string][] = [
   ["Ctrl+Shift+B", "Browser"],
   ["Ctrl+Shift+F", "Files"],
   ["Ctrl+\\", "Close the panel"],
+  ["Ctrl+click", "Open a file or a line in your editor"],
   ["Ctrl+O", "How much of the work to show"],
   ["Ctrl+Shift+M", "Permission mode"],
   ["Ctrl+Shift+I", "Model and effort"],
