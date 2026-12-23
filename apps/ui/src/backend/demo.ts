@@ -267,7 +267,7 @@ export function demo(): Backend {
         case "send_message":
           if (!sessions.get(id)!.preview) change(id, { preview: command.text });
           change(id, { state: "working" });
-          emit(id, { type: "turn_started", turn_id: "2" });
+          emit(id, { type: "turn_started", turn_id: `t${Math.random()}` });
           emit(id, { type: "checkpoint_saved", checkpoint: { files: "b", messages: 2 } });
           emit(id, { type: "item_completed", item: { id: `u${Math.random()}`, kind: "user_message", text: command.text, images: 0 } });
           void wait(500).then(() => say(id, "This is a demo, so nothing happens. In the real app, Pony would work on that now.")).then(() => finish(id));
@@ -307,6 +307,11 @@ export function demo(): Backend {
         case "undo":
           emit(id, { type: "files_restored", files: ["src/map/route.ts"], before: "x", conversation: command.conversation, redo: false });
           break;
+        case "go_back": {
+          const { turn_id, files, conversation } = command;
+          emit(id, { type: "files_restored", files: files ? ["src/map/route.ts"] : [], before: files ? "x" : "", conversation, redo: false, turn_id });
+          break;
+        }
       }
       return null;
     },

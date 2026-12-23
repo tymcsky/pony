@@ -367,6 +367,29 @@ try {
     await page.getByText("I changed it as you asked.").waitFor();
     await shot("12-again");
   });
+  await step("the session goes back to an earlier message, with or without the files", async () => {
+    const sums = () => readFileSync(join(project, "sums.txt"), "utf8");
+    const prompt = page.getByLabel("Message", { exact: true });
+    const message = page.locator(".user", { hasText: "Let an agent check them" });
+    await message.hover();
+    await message.getByRole("button", { name: "Go back to this message" }).click();
+    await shot("13-back");
+    await page.getByRole("menuitem", { name: /^Only the chat/ }).click();
+    await page.getByText('The chat went back to before "Let an agent check them"').waitFor();
+    assert.equal(await page.getByText("The agent agrees.").count(), 0);
+    assert.equal(await prompt.inputValue(), "Let an agent check them");
+    assert.match(sums(), /3 \+ 3 = 6/);
+    await prompt.fill("/rewind");
+    await page.keyboard.press("Enter");
+    const list = page.getByRole("dialog", { name: "Go back to a message" });
+    await list.getByRole("button", { name: "Fix the sums" }).click();
+    await shot("13-messages");
+    await list.getByRole("button", { name: "Files and chat" }).click();
+    await page.getByText('The files and the chat went back to before "Fix the sums"').waitFor();
+    assert.equal(sums().trim(), "1 + 1 = 3\n2 + 2 = 4");
+    assert.equal(await prompt.inputValue(), "Fix the sums");
+    await shot("13-start");
+  });
   assert.deepEqual(errors, []);
 } catch (error) {
   await shot("failure").catch(() => {});

@@ -265,7 +265,7 @@ impl Connected<'_> {
         let task = tokio::spawn(async move {
             while let Some(event) = later.recv().await {
                 if sender
-                    .send(notification(&Notification::Event(event)))
+                    .send(notification(&Notification::Event(event.into())))
                     .is_err()
                 {
                     return;

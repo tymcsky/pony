@@ -234,10 +234,13 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height:
 .chat-content > * { margin-bottom: 14px; }
 .user { display: flex; flex-direction: column; align-items: flex-end; margin-top: 22px; }
 .user:first-child { margin-top: 0; }
+/* The menu opens below the message, so that it has room in a narrow window. */
+.user { position: relative; }
+.user .menu-place { position: static; }
 .bubble { max-width: 85%; padding: 9px 14px; border-radius: 14px 14px 4px; background: var(--selected); overflow-wrap: anywhere; white-space: pre-wrap; }
 .bubble-row { display: flex; align-items: flex-end; justify-content: flex-end; gap: 4px; width: 100%; }
 button.icon.copy { flex: none; height: 24px; min-width: 24px; color: var(--ink-3); opacity: 0; }
-.user:hover .copy, .turn-end .copy, .copy:focus-visible { opacity: 1; }
+.user:hover .copy, .turn-end .copy, .copy:focus-visible, .copy[aria-expanded="true"] { opacity: 1; }
 .user small { margin-top: 3px; color: var(--ink-3); font-size: 12.5px; }
 .queued .bubble { opacity: .65; }
 .to-end { position: absolute; bottom: 10px; left: 50%; width: 32px; height: 32px; justify-content: center; padding: 0; border-radius: 50%; box-shadow: var(--shadow); transform: translateX(-50%); }
@@ -494,6 +497,10 @@ tr:hover > .number .add-comment, .add-comment:focus-visible { opacity: 1; }
 .keys::backdrop { background: rgb(15 20 30 / 40%); }
 .keys header { display: flex; justify-content: space-between; margin-bottom: 8px; }
 .keys h2 { font-size: 16px; }
+.messages ul { max-height: 60vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.messages li > button { display: block; width: 100%; padding: 8px; overflow: hidden; border: 0; background: none; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.messages li > button:hover, .messages li > button[aria-expanded="true"] { background: var(--hover); }
+.message-choices { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px 10px; }
 .keys dl div { display: flex; justify-content: space-between; padding: 4px 0; }
 kbd { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 5px; font-size: 12px; }
 .toasts { position: fixed; z-index: 50; right: 16px; bottom: 16px; display: grid; gap: 8px; max-width: min(400px, calc(100vw - 32px)); }

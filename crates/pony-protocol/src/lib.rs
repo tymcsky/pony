@@ -67,6 +67,14 @@ pub enum Command {
         /// Also forget the turn, so that the model does not know about it any more.
         conversation: bool,
     },
+    /// Goes back to where the session was before a turn. It only works between turns.
+    GoBack {
+        turn_id: String,
+        /// Bring back the project's files.
+        files: bool,
+        /// Forget that turn and all later ones, so that the model does not know about them.
+        conversation: bool,
+    },
     /// Brings back the files that the last undo changed.
     Redo,
     /// Replaces the conversation with a summary, to make room. It only works between turns.
@@ -210,15 +218,18 @@ pub enum Event {
     Compacted {
         summary: String,
     },
-    /// Files were brought back, by an undo or a redo.
+    /// The session went back to an earlier state, or a redo brought files back.
     FilesRestored {
         /// The files that changed, as paths in the project.
         files: Vec<String>,
-        /// The files as they were just before.
+        /// The files as they were just before. Empty if only the conversation went back.
         before: String,
-        /// Whether the last turn was also taken out of the conversation.
+        /// Whether the turn and all later ones were also taken out of the conversation.
         conversation: bool,
         redo: bool,
+        /// The turn that the session went back to the start of. Without it, that is the last one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
     },
     /// The changes from the session's own copy of the project were merged into the project.
     CopyMerged {

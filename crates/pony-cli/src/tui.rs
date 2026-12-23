@@ -46,6 +46,8 @@ const HELP: &str = "\
                  /btw alone forgets these questions
 /undo            take back the last turn, with its changes to files
 /undo files      take back only the changes to files
+/rewind          list your messages. /rewind <number> goes back to before one of them, with
+                 the files and the chat. /rewind <number> files or chat takes only one of both
 /redo            bring back the files that the last undo changed
 /merge           bring the changes into the project, if you started with pony --copy
 /compact         replace the conversation with a summary, to make room
@@ -84,6 +86,9 @@ const INIT: &str = include_str!("../prompts/init.md");
 const PULL: &str = include_str!("../prompts/pull.md");
 const COORDINATE: &str = include_str!("../prompts/coordinate.md");
 const REVIEW: &str = include_str!("../prompts/review.md");
+
+const REWIND_USAGE: &str = "Use /rewind to list your messages, and then /rewind <number>, \
+                            /rewind <number> files or /rewind <number> chat.";
 
 const MODES: &str = "\
 ask           asks about each change and each command
@@ -139,6 +144,14 @@ struct Running {
     output: String,
 }
 
+/// A turn that the user can go back to the start of.
+struct Turn {
+    id: String,
+    /// The message that started it. Empty if an agent did that.
+    text: String,
+    has_files: bool,
+}
+
 struct App {
     session: Session,
     screen: Option<Screen>,
@@ -169,6 +182,11 @@ struct App {
     activity: String,
     /// The tokens in the last request.
     context: u64,
+    /// The turns in the conversation, and the identifier of the one that started last.
+    turns: Vec<Turn>,
+    turn_id: String,
+    /// The message that the user goes back to, so that they can change it.
+    again: Option<String>,
     last_key: Instant,
     quit_asked: Option<Instant>,
     pulls: Option<Pulls>,
@@ -200,6 +218,9 @@ impl App {
             activity: String::new(),
             tasks: String::new(),
             context: 0,
+            turns: Vec::new(),
+            turn_id: String::new(),
+            again: None,
             last_key: Instant::now(),
             quit_asked: None,
             pulls: None,
@@ -303,6 +324,8 @@ impl App {
         self.declining = false;
         self.working_since = None;
         self.context = 0;
+        self.turns.clear();
+        self.again = None;
         self.print(vec![Line::new("New session.", dim())]);
     }
 
@@ -382,7 +405,8 @@ impl App {
 
     fn event(&mut self, event: Event) {
         match event {
-            Event::TurnStarted { .. } => {
+            Event::TurnStarted { turn_id } => {
+                self.turn_id = turn_id;
                 self.working_since = Some(Instant::now());
                 self.activity = "Thinking".into();
             }
@@ -442,20 +466,50 @@ impl App {
                 files,
                 conversation,
                 redo,
-                ..
+                before,
+                turn_id,
             } => {
-                let mut message = match (redo, conversation) {
-                    (true, _) => "Brought the changes back.".to_owned(),
-                    (false, true) => "Took back the last turn.".to_owned(),
-                    (false, false) => "Took back the changes of the last turn.".to_owned(),
+                let at = self
+                    .turns
+                    .iter()
+                    .position(|turn| Some(&turn.id) == turn_id.as_ref());
+                let message = at
+                    .map(|at| self.turns[at].text.as_str())
+                    .unwrap_or_default();
+                let what = match before.is_empty() {
+                    _ if redo => "Brought the changes back",
+                    true => "The chat went back",
+                    false if conversation => "The files and the chat went back",
+                    false => "The files went back",
                 };
-                match files.is_empty() {
-                    true => message.push_str(" No file changed."),
-                    false => message.push_str(&format!(" Files:\n  {}", files.join("\n  "))),
+                let mut text = what.to_owned();
+                if !redo {
+                    text.push_str(&match message {
+                        "" => " by one turn".to_owned(),
+                        message => format!(" to before \"{}\"", text::shorten(message, 60)),
+                    });
                 }
-                self.info(&message);
+                match files.is_empty() {
+                    true if !redo && before.is_empty() => text.push('.'),
+                    true => text.push_str(". No file changed."),
+                    false => text.push_str(&format!(". Files:\n  {}", files.join("\n  "))),
+                }
+                self.info(&text);
+                if conversation {
+                    let last = self.turns.len().saturating_sub(1);
+                    self.turns.truncate(at.unwrap_or(last));
+                    self.context = 0;
+                    if let Some(again) = self.again.take()
+                        && self.editor.text().is_empty()
+                    {
+                        self.editor.set(again);
+                    }
+                }
             }
             Event::CopyMerged { files, conflicts } => {
+                for turn in &mut self.turns {
+                    turn.has_files = false;
+                }
                 let files = files.join("\n  ");
                 self.info(&match conflicts {
                     false => format!(
@@ -469,9 +523,13 @@ impl App {
                     ),
                 });
             }
+            Event::CheckpointSaved { checkpoint } => self.turns.push(Turn {
+                id: self.turn_id.clone(),
+                text: String::new(),
+                has_files: checkpoint.files.is_some(),
+            }),
             Event::ThreadStarted { .. }
             | Event::ModeChanged { .. }
-            | Event::CheckpointSaved { .. }
             | Event::ThreadRenamed { .. }
             | Event::ThreadArchived { .. }
             | Event::ThreadConfigured { .. } => {}
@@ -562,6 +620,11 @@ impl App {
                 // Pony itself can write one too.
                 if self.queued.front() == Some(&text) {
                     self.queued.pop_front();
+                }
+                if let Some(turn) = self.turns.last_mut()
+                    && turn.text.is_empty()
+                {
+                    turn.text.clone_from(&text);
                 }
                 self.print(view::user(&text, images, width));
                 self.activity = "Thinking".into();
@@ -1017,6 +1080,51 @@ impl App {
         }
     }
 
+    /// Lists the user's messages, or goes back to before one of them.
+    fn rewind(&mut self, argument: &str, thread: &Thread) {
+        if argument.is_empty() {
+            let width = self.width().saturating_sub(8);
+            let turns = self.turns.iter().enumerate();
+            let turns = turns.filter(|(_, turn)| !turn.text.is_empty());
+            let lines = turns.map(|(at, turn)| {
+                let text = text::printable(turn.text.lines().next().unwrap_or_default());
+                format!("{:>3}  {}", at + 1, text::shorten(&text, width))
+            });
+            let lines: Vec<_> = lines.collect();
+            return match lines.is_empty() {
+                true => self.info("There is no message to go back to."),
+                false => self.info(&format!(
+                    "{}\n\n/rewind <number> takes the files and the chat back to before that \
+                     message. Add files or chat for only one of them.",
+                    lines.join("\n")
+                )),
+            };
+        }
+        let mut words = argument.split_whitespace();
+        let number = words.next().and_then(|word| word.parse::<usize>().ok());
+        let (files, conversation) = match (words.next(), words.next()) {
+            (None, _) => (true, true),
+            (Some("files"), None) => (true, false),
+            (Some("chat"), None) => (false, true),
+            _ => return self.notice(NoticeLevel::Error, REWIND_USAGE),
+        };
+        let turn = number.and_then(|number| self.turns.get(number.checked_sub(1)?));
+        let Some(turn) = turn else {
+            return self.notice(NoticeLevel::Error, REWIND_USAGE);
+        };
+        if files && !turn.has_files {
+            let message = "The files from before that message are not kept. Add chat to take only \
+                           the chat back.";
+            return self.notice(NoticeLevel::Error, message);
+        }
+        self.again = conversation.then(|| turn.text.clone());
+        thread.send(Command::GoBack {
+            turn_id: turn.id.clone(),
+            files,
+            conversation,
+        });
+    }
+
     fn command(&mut self, name: &str, argument: &str, thread: &Thread) -> Next {
         match (name, argument) {
             ("help", _) => self.info(HELP),
@@ -1078,6 +1186,7 @@ impl App {
                 conversation: false,
             }),
             ("undo", _) => self.notice(NoticeLevel::Error, "Use /undo or /undo files."),
+            ("rewind", argument) => self.rewind(argument, thread),
             ("btw", "") => {
                 thread.send(Command::EndAside);
                 self.info("Forgot the questions on the side. /btw <question> asks a new one.");

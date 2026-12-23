@@ -33,6 +33,8 @@ pub enum StoreError {
     Ambiguous(String),
     #[error("session {0} is open in another Pony process")]
     InUse(String),
+    #[error("the session has no turn {0}")]
+    NoTurn(String),
     #[error("session file {path} is damaged at line {line}: {message}")]
     Damaged {
         path: PathBuf,
@@ -86,9 +88,13 @@ enum Record {
     Compact {
         message: Message,
     },
-    /// The conversation goes on after its first `messages` messages.
+    /// The conversation goes on after its first `messages` messages. Older versions wrote this.
     Rewind {
         messages: usize,
+    },
+    /// The conversation goes on from where it was before a turn, also if it was summarized since.
+    GoBack {
+        turn_id: String,
     },
 }
 
@@ -115,6 +121,51 @@ pub struct SessionSummary {
     pub parent: Option<String>,
 }
 
+/// The conversation while a log is read.
+#[derive(Default)]
+struct Conversation {
+    messages: Vec<Message>,
+    /// What each summary replaced.
+    summarized: Vec<Vec<Message>>,
+    turn_id: String,
+    /// The turns, and how many summaries and messages there were before each of them.
+    turns: Vec<(String, usize, usize)>,
+}
+
+impl Conversation {
+    fn compact(&mut self, message: Message) {
+        let old = std::mem::replace(&mut self.messages, vec![message]);
+        self.summarized.push(old);
+    }
+
+    fn follow(&mut self, event: &Event) {
+        match event {
+            Event::TurnStarted { turn_id } => self.turn_id.clone_from(turn_id),
+            Event::CheckpointSaved { .. } => {
+                let turn_id = self.turn_id.clone();
+                let turn = (turn_id, self.summarized.len(), self.messages.len());
+                self.turns.push(turn);
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns whether the conversation still had this turn.
+    fn go_back(&mut self, turn_id: &str) -> bool {
+        let Some(at) = self.turns.iter().position(|(id, ..)| id == turn_id) else {
+            return false;
+        };
+        let (_, summaries, messages) = self.turns[at];
+        if summaries < self.summarized.len() {
+            self.messages = self.summarized.swap_remove(summaries);
+            self.summarized.truncate(summaries);
+        }
+        self.messages.truncate(messages);
+        self.turns.truncate(at);
+        true
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     dir: PathBuf,
@@ -136,7 +187,12 @@ impl Store {
         options.append(true).create_new(true);
         private(&mut options);
         let file = options.open(self.path(&meta.id))?;
-        let mut writer = SessionWriter { file, _lock: lock };
+        let path = self.path(&meta.id);
+        let mut writer = SessionWriter {
+            file,
+            path,
+            _lock: lock,
+        };
         writer.append(&Record::Meta(meta))?;
         Ok(writer)
     }
@@ -152,7 +208,11 @@ impl Store {
         file.set_len(valid_len)?;
         drop(file);
         let file = OpenOptions::new().append(true).open(&path)?;
-        let mut writer = SessionWriter { file, _lock: lock };
+        let mut writer = SessionWriter {
+            file,
+            path,
+            _lock: lock,
+        };
         if let Some(results) = answer_open_calls(&session.messages) {
             writer.message(&results)?;
             session.messages.push(results);
@@ -444,6 +504,13 @@ fn summarize(session: Session) -> SessionSummary {
 }
 
 fn read(path: &Path) -> Result<(Session, u64), StoreError> {
+    let (mut session, conversation, valid_len) = read_log(path)?;
+    session.messages = conversation.messages;
+    Ok((session, valid_len))
+}
+
+/// Reads a log. The messages are only in the conversation.
+fn read_log(path: &Path) -> Result<(Session, Conversation, u64), StoreError> {
     let mut reader = BufReader::new(File::open(path)?);
     let damaged = |line, message: String| StoreError::Damaged {
         path: path.into(),
@@ -451,6 +518,7 @@ fn read(path: &Path) -> Result<(Session, u64), StoreError> {
         message,
     };
     let mut session: Option<Session> = None;
+    let mut conversation = Conversation::default();
     let mut valid_len = 0;
     let mut buffer = Vec::new();
     let mut number = 0;
@@ -473,10 +541,16 @@ fn read(path: &Path) -> Result<(Session, u64), StoreError> {
             }
             (Record::Meta(_), Some(_)) => return Err(damaged(number, "second header".into())),
             (_, None) => return Err(damaged(number, "missing header".into())),
-            (Record::Message { message }, Some(session)) => session.messages.push(message),
-            (Record::Compact { message }, Some(session)) => session.messages = vec![message],
-            (Record::Rewind { messages }, Some(session)) => session.messages.truncate(messages),
+            (Record::Message { message }, Some(_)) => conversation.messages.push(message),
+            (Record::Compact { message }, Some(_)) => conversation.compact(message),
+            (Record::Rewind { messages }, Some(_)) => conversation.messages.truncate(messages),
+            (Record::GoBack { turn_id }, Some(_)) => {
+                if !conversation.go_back(&turn_id) {
+                    return Err(damaged(number, format!("there is no turn {turn_id}")));
+                }
+            }
             (Record::Event { envelope }, Some(session)) => {
+                conversation.follow(&envelope.event);
                 match &envelope.event {
                     Event::ThreadRenamed { name } => session.name = Some(name.clone()),
                     Event::ThreadConfigured { model, effort } => {
@@ -491,7 +565,7 @@ fn read(path: &Path) -> Result<(Session, u64), StoreError> {
         valid_len += len as u64;
     }
     let session = session.ok_or_else(|| damaged(1, "missing header".into()))?;
-    Ok((session, valid_len))
+    Ok((session, conversation, valid_len))
 }
 
 /// Gives a result to each tool call that a crash left open. Providers reject a conversation in
@@ -514,6 +588,7 @@ fn answer_open_calls(messages: &[Message]) -> Option<Message> {
 #[derive(Debug)]
 pub struct SessionWriter {
     file: File,
+    path: PathBuf,
     _lock: File,
 }
 
@@ -530,9 +605,17 @@ impl SessionWriter {
         })
     }
 
-    /// Forgets all messages after the first `messages`. They stay in the file.
-    pub fn rewind(&mut self, messages: usize) -> Result<(), StoreError> {
-        self.append(&Record::Rewind { messages })
+    /// Forgets a turn and all later ones, and returns the messages from before it. What was
+    /// forgotten stays in the file.
+    pub fn go_back(&mut self, turn_id: &str) -> Result<Vec<Message>, StoreError> {
+        let (_, mut conversation, _) = read_log(&self.path)?;
+        if !conversation.go_back(turn_id) {
+            return Err(StoreError::NoTurn(turn_id.into()));
+        }
+        self.append(&Record::GoBack {
+            turn_id: turn_id.into(),
+        })?;
+        Ok(conversation.messages)
     }
 
     /// Goes on with only this message. The older ones stay in the file.
@@ -569,7 +652,7 @@ fn private(options: &mut OpenOptions) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pony_protocol::Item;
+    use pony_protocol::{Checkpoint, Item};
     use serde_json::json;
 
     fn meta() -> SessionMeta {
@@ -698,6 +781,56 @@ mod tests {
 
         let branch = store.branch("fix", Some("other")).unwrap();
         assert_eq!(store.resolve("other").unwrap(), branch);
+    }
+
+    #[test]
+    fn a_session_goes_back_to_any_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let meta = meta();
+        let mut writer = store.create(meta.clone()).unwrap();
+        let said = |text: &str| Message::user(vec![Block::Text { text: text.into() }]);
+        let mut seq = 0;
+        let mut turn = |writer: &mut SessionWriter, id: &str, messages: usize| {
+            let started = Event::TurnStarted { turn_id: id.into() };
+            let checkpoint = Checkpoint {
+                files: None,
+                messages,
+            };
+            for next in [started, Event::CheckpointSaved { checkpoint }] {
+                seq += 1;
+                writer.event(&event(seq, next)).unwrap();
+            }
+        };
+        turn(&mut writer, "one", 0);
+        writer.message(&said("1")).unwrap();
+        turn(&mut writer, "two", 1);
+        writer.message(&said("2")).unwrap();
+        writer.compact(&said("first summary")).unwrap();
+        turn(&mut writer, "three", 1);
+        writer.message(&said("3")).unwrap();
+        writer.compact(&said("second summary")).unwrap();
+        turn(&mut writer, "four", 1);
+        writer.message(&said("4")).unwrap();
+
+        let saved = || store.read(&meta.id).unwrap().messages;
+        assert_eq!(writer.go_back("four").unwrap(), [said("second summary")]);
+        assert_eq!(saved(), [said("second summary")]);
+        // The conversation from before a summary comes back.
+        assert_eq!(writer.go_back("three").unwrap(), [said("first summary")]);
+        assert_eq!(writer.go_back("two").unwrap(), [said("1")]);
+        assert_eq!(saved(), [said("1")]);
+        // What is gone cannot be gone back to, and trying does no harm.
+        for id in ["two", "three", "other"] {
+            assert!(matches!(writer.go_back(id), Err(StoreError::NoTurn(_))));
+        }
+        turn(&mut writer, "five", 1);
+        writer.message(&said("5")).unwrap();
+        let branch = store.branch(&meta.id, None).unwrap();
+        let (_, mut other) = store.open(&branch).unwrap();
+        assert_eq!(other.go_back("five").unwrap(), [said("1")]);
+        assert_eq!(other.go_back("one").unwrap(), []);
+        assert_eq!(saved(), [said("1"), said("5")]);
     }
 
     #[test]

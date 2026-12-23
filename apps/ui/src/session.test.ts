@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Aside, Event, EventEnvelope, Item } from "./api";
-import { applyEvents, doer, emptyView, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, summarize, type ToolEntry } from "./session";
+import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, summarize, type ToolEntry, turnOf } from "./session";
 
 let seq = 0;
 const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
@@ -60,8 +60,27 @@ test("an undo takes the turn out of the chat", () => {
   };
   const view = run(checkpoint, user("one"), checkpoint, user("two"), restored);
   expect(view.entries.map((entry) => entry.kind)).toEqual(["user", "restored"]);
-  expect(view.turns).toEqual([0]);
+  expect(view.turns).toMatchObject([{ start: 0 }]);
   expect(view.canRedo).toBe(true);
+});
+
+test("a session goes back to any message", () => {
+  const start = (turn_id: string): Event => ({ type: "turn_started", turn_id });
+  const back = (turn_id: string, before: string, conversation: boolean): Event => ({ type: "files_restored", files: [], before, conversation, redo: false, turn_id });
+  const events = ["a", "b", "c"].flatMap((id) => [start(id), checkpoint, user(id), user(`more ${id}`)]);
+  const files = run(...events, back("b", "x", false));
+  expect(files.entries).toHaveLength(7);
+  expect(files.entries.at(-1)).toMatchObject({ text: 'The files went back to before "b". No file changed' });
+  expect(files.turns.map(({ id }) => id)).toEqual(["a", "b", "c"]);
+  // A message that was added while Pony worked belongs to the turn it was added to.
+  expect(turnOf(files, "umore b")?.id).toBe("b");
+  expect(firstMessage(files, files.turns[1]!)?.text).toBe("b");
+
+  const chat = run(...events, back("b", "", true));
+  expect(chat.entries.map((entry) => entry.kind)).toEqual(["user", "user", "restored"]);
+  expect(chat.entries.at(-1)).toMatchObject({ text: 'The chat went back to before "b"' });
+  expect(chat.turns.map(({ id }) => id)).toEqual(["a"]);
+  expect(chat.canRedo).toBe(false);
 });
 
 test("a session that was cut off is not working any more", () => {

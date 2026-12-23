@@ -248,7 +248,7 @@ pub struct Missed {
 pub enum Notification {
     /// Something happened in a session that the client subscribed to.
     #[serde(rename = "event")]
-    Event(EventEnvelope),
+    Event(Box<EventEnvelope>),
     /// A session was loaded, changed or unloaded. Every client gets this for every session.
     #[serde(rename = "sessions/changed")]
     SessionChanged(Box<SessionInfo>),
