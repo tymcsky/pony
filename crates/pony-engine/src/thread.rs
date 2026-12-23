@@ -10,6 +10,7 @@ mod pictures;
 mod repeats;
 mod steer;
 mod suggest;
+mod transcript;
 mod turn;
 
 use std::{
