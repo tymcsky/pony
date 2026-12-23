@@ -118,17 +118,26 @@ impl Rule {
         self.scope == scope
             && match &self.pattern {
                 None => true,
-                Some(Pattern::Command(pattern)) => {
-                    let line = words.join(" ");
-                    // `cargo test *` also means `cargo test` alone.
-                    let bare = pattern
-                        .strip_suffix(" *")
-                        .is_some_and(|start| wildcard(start, &line));
-                    bare || wildcard(pattern, &line)
-                }
+                Some(Pattern::Command(pattern)) => matches_line(pattern, &words.join(" ")),
                 Some(Pattern::Path(_)) => false,
             }
     }
+
+    /// The same for a rule that forbids something or asks. Windows runs `Git.EXE` for `git`, so there
+    /// capital letters make no difference.
+    fn restricts_command(&self, scope: Scope, words: &[String], shell: ShellKind) -> bool {
+        self.matches_command(scope, words)
+            || shell == ShellKind::PowerShell
+                && self.scope == scope
+                && matches!(&self.pattern, Some(Pattern::Command(pattern))
+                    if matches_line(&pattern.to_lowercase(), &words.join(" ").to_lowercase()))
+    }
+}
+
+fn matches_line(pattern: &str, line: &str) -> bool {
+    // `cargo test *` also means `cargo test` alone.
+    let bare = pattern.strip_suffix(" *");
+    bare.is_some_and(|start| wildcard(start, line)) || wildcard(pattern, line)
 }
 
 /// Matches text against a pattern in which `*` stands for any characters.
@@ -476,13 +485,18 @@ impl Gate {
             Some(commands) => commands.clone(),
             None => command::rough_split(script),
         };
-        // Rules also match a program that is given with its folder, such as /bin/rm.
+        // Rules also match a program that is given with its folder or its ending, such as /bin/rm or
+        // git.exe.
         let short: Vec<Vec<String>> = commands
             .iter()
             .map(|words| {
                 let mut words = words.clone();
                 if let Some(name) = words[0].rsplit(['/', '\\']).next() {
-                    words[0] = name.into();
+                    let ending = name.len().saturating_sub(4);
+                    let is_program = name.get(ending..).is_some_and(|end| {
+                        [".exe", ".cmd", ".bat"].contains(&&*end.to_lowercase())
+                    });
+                    words[0] = name[..if is_program { ending } else { name.len() }].into();
                 }
                 words
             })
@@ -496,8 +510,8 @@ impl Gate {
         let plain = command::split(script, self.shell);
         let programs = self.programs(script, plain.as_ref());
         let named = |rule: &Rule, words: &Vec<String>| {
-            rule.matches_command(Scope::Shell, words)
-                || rule.matches_command(Scope::Unsandboxed, words)
+            rule.restricts_command(Scope::Shell, words, self.shell)
+                || rule.restricts_command(Scope::Unsandboxed, words, self.shell)
         };
         let matches = |rule: &Rule| programs.iter().any(|words| named(rule, words));
         if let Some(verdict) = self.restrict(matches) {
@@ -527,7 +541,7 @@ impl Gate {
         let programs = self.programs(script, plain.as_ref());
         let matches = |rule: &Rule| {
             let mut all = programs.iter();
-            all.any(|words| rule.matches_command(Scope::Shell, words))
+            all.any(|words| rule.restricts_command(Scope::Shell, words, self.shell))
         };
         if let Some(verdict) = self.restrict(matches) {
             return verdict;
@@ -621,8 +635,8 @@ impl Gate {
                 .split('/')
                 .any(|part| matches!(part, ".git" | ".pony" | ".git*" | ".pony*"));
             guarded || {
-                let path = self.root.join(&word);
-                paths::is_sensitive(&path) && path.exists()
+                paths::is_sensitive(Path::new(&word))
+                    && paths::resolve(&self.root, &word).is_ok_and(|path| path.exists())
             }
         })
     }
@@ -867,6 +881,18 @@ mod tests {
         let f = fixture(&[], &[], &[]);
         std::os::unix::fs::symlink("/etc", f.dir.path().join("link")).unwrap();
         assert_eq!(f.check("shell", "cat link/passwd"), "ask");
+    }
+
+    #[test]
+    fn rules_know_other_ways_to_write_a_program() {
+        let mut f = fixture(&["shell"], &[], &["shell(git push *)"]);
+        assert_eq!(f.check("shell", "git.exe push --force"), "deny");
+        assert_eq!(f.check("shell", "GIT push --force"), "allow");
+        f.gate.shell = ShellKind::PowerShell;
+        for script in ["GIT push --force", "Git.EXE push", "cd src; git Push -f"] {
+            assert_eq!(f.check("shell", script), "deny", "{script}");
+        }
+        assert_eq!(f.check("shell", "git pull"), "allow");
     }
 
     #[test]
