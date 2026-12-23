@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Ellipsis,
   FileDiff,
+  FolderKanban,
   FolderTree,
   Globe,
   Keyboard,
@@ -21,6 +22,7 @@ import { emptyView, latestReview, running } from "../session";
 import {
   attempt,
   call,
+  closeProjects,
   closeSettings,
   type Detail,
   dismissToast,
@@ -28,6 +30,7 @@ import {
   lookAtPull,
   openAgent,
   openLatestReview,
+  openProjects,
   openSession,
   openSettings,
   type Pane,
@@ -39,6 +42,7 @@ import {
   shownFolder,
   togglePane,
   useFolder,
+  useOwnProject,
   useProject,
   useStore,
 } from "../store";
@@ -54,6 +58,7 @@ import { MessageList } from "./GoBack";
 import { SidePanel } from "./Panes";
 import { Divider, folderName, IconButton, Menu } from "./parts";
 import { PairPage, PhoneSettings } from "./Phone";
+import { DeleteDialog, MoveDialog, Projects } from "./Projects";
 import { Rail } from "./Rail";
 import { Settings } from "./settings/Settings";
 import { sessionMenu, Sidebar } from "./Sidebar";
@@ -144,6 +149,10 @@ function useKeys(showKeys: () => void) {
           if (!(event.target as HTMLElement).closest?.("input, textarea, select")) done(closeSettings);
           return;
         }
+        if (useStore.getState().projectPage) {
+          if (!(event.target as HTMLElement).closest?.("input, textarea, select, dialog")) done(closeProjects);
+          return;
+        }
         const inside = (event.target as HTMLElement).closest?.(".terminal, dialog, .editor");
         if (useStore.getState().agent && !inside) done(() => openAgent(null));
         else if (active && views[active]?.workingSince && !inside) done(() => void send(active, { type: "interrupt" }));
@@ -209,9 +218,10 @@ export function App() {
 }
 
 function Main() {
-  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection, settingsPage, rewinding } = useStore();
+  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection, settingsPage, projectPage, rewinding } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const view = useStore((state) => (active ? (state.views[active] ?? emptyView) : undefined));
+  const covered = !!settingsPage || !!projectPage;
   const cwd = useFolder();
   const project = useProject();
   const keys = useRef<HTMLDialogElement>(null);
@@ -254,10 +264,11 @@ function Main() {
         />
       )}
       <div className="stage">
-        {!settingsPage && <TitleBar title={title} showKeys={showKeys} />}
+        {!covered && <TitleBar title={title} showKeys={showKeys} />}
         {connection === "lost" && <Lost />}
         {settingsPage && (isPhone ? <PhoneSettings /> : <Settings page={settingsPage} />)}
-        <div hidden={!!settingsPage} className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
+        {projectPage && <Projects page={projectPage} />}
+        <div hidden={covered} className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
           <main>
             {session && agent ? (
               <AgentChat session={session} agent={agent} key={agent.id} />
@@ -306,6 +317,8 @@ function Main() {
       <ContextMenu />
       <KeyList dialog={keys} />
       <ContextDialog />
+      <MoveDialog />
+      <DeleteDialog />
       <Toasts />
     </div>
   );
@@ -314,6 +327,7 @@ function Main() {
 function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) {
   const { active, agent, pane, paneWide, rail, detail, views, naming } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
+  const project = useOwnProject();
   const changes = useStore((state) => (session ? state.changes[placeOf(session)] : undefined));
   const agents = agentsOf(session, active ? views[active] : undefined);
   const now = running(agents, session?.background ?? []);
@@ -353,7 +367,13 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
           {title}
         </h1>
       )}
-      {session && <span className="title-folder">{folderName(session.cwd)}{session.copy && ", a copy"}</span>}
+      {session && project && (
+        <button type="button" className="title-project" title="Open the project" onClick={() => openProjects(project.id)}>
+          <FolderKanban size={14} /> <span className="cut">{project.name}</span>
+        </button>
+      )}
+      {session && !project && <span className="title-folder">{folderName(session.cwd)}{session.copy && ", a copy"}</span>}
+      {session?.copy && project && <span className="title-folder">a copy</span>}
       <Menu
         label="More"
         className="icon"
@@ -416,6 +436,7 @@ function TitleBar({ title, showKeys }: { title: string; showKeys: () => void }) 
 function NewSession() {
   const { connection, folder } = useStore();
   const project = useStore((state) => (folder ? state.projects[folder] : undefined));
+  const own = useOwnProject();
   return (
     <div className="new-session">
       <div>
@@ -425,9 +446,9 @@ function NewSession() {
               <Shoe size={26} /> {isPhone ? "Connecting" : "Starting Pony"}
             </>
           ) : folder ? (
-            `What's next in ${folderName(folder)}?`
+            `What's next in ${own?.name ?? folderName(folder)}?`
           ) : (
-            "Which project first?"
+            "Where should Pony work?"
           )}
         </h2>
         <Composer />

@@ -6,7 +6,7 @@
 // Windows opens a console next to the window otherwise.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pony_app::App;
 use serde_json::{Value, json};
@@ -85,6 +85,16 @@ async fn own(
             shown.map_err(|error| error.to_string())?;
             Ok(Value::Null)
         }
+        "open_file" => {
+            let path = app.file(text("cwd"), text("path"))?;
+            if !can_open(&path) {
+                return Err("Pony does not open files of this kind. Show it in its folder.".into());
+            }
+            let path = path.to_string_lossy();
+            let opened = handle.opener().open_path(path, None::<&str>);
+            opened.map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
         "notify" => {
             let _ = window.request_user_attention(Some(UserAttentionType::Informational));
             let notification = handle.notification().builder();
@@ -106,6 +116,16 @@ async fn own(
         }
         _ => Err(format!("The app does not know {method}.")),
     }
+}
+
+/// Whether a file only shows something. Others could start a program, and the agent wrote them.
+fn can_open(path: &Path) -> bool {
+    const KINDS: [&str; 15] = [
+        "html", "htm", "svg", "pdf", "png", "jpg", "jpeg", "gif", "webp", "csv", "md", "txt",
+        "xlsx", "docx", "pptx",
+    ];
+    let ending = path.extension().and_then(|ending| ending.to_str());
+    ending.is_some_and(|ending| KINDS.contains(&ending.to_lowercase().as_str()))
 }
 
 /// The window only ever shows the interface. The preview is a frame inside of it.

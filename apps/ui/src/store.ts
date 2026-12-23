@@ -17,7 +17,9 @@ import type {
   ImageData,
   Mode,
   Notification,
+  Project,
   ProjectInfo,
+  ProjectText,
   Scope,
   SessionInfo,
   TerminalInfo,
@@ -25,6 +27,7 @@ import type {
 import { type Comment, commentsMessage } from "./diff";
 import { chosenEditor } from "./editors";
 import { isPhone } from "./platform";
+import { projectOf, textOf } from "./projects";
 import { type Finding, fixMessage, isOpen, keyOf, placeText } from "./review";
 import { applyEvents, emptyView, firstMessage, latestReview, localAddresses, type SessionView, type Turn } from "./session";
 
@@ -63,8 +66,9 @@ interface Preferences {
   notify: boolean;
   /** The `id` of the editor for files, or the path of a program. `null` as long as none was chosen. */
   editor: string | null;
-  /** The project of the last new session, and how it was started. */
+  /** The folder of the last new session, its project if it was in one, and how it was started. */
   folder: string | null;
+  project: string | null;
   mode: Mode;
   /** Whether a new session gets its own copy of the project. */
   ownCopy: boolean;
@@ -84,14 +88,30 @@ interface State extends Preferences {
   agent: string | null;
   drafts: Record<string, Draft>;
   comments: Record<string, Comment[]>;
+  /** What is known about each folder. */
   projects: Record<string, ProjectInfo>;
+  /** The projects that the user has set up. */
+  projectList: Record<string, Project>;
   changes: Record<string, Changes>;
   scope: Scope;
   /** The model for the next new session, if it is not the default of the project. */
   newModel: string | null;
   newEffort: Effort | null;
+  /** What the user chose instead of the defaults of a project, for the next new session. */
+  newMode: Mode | null;
+  newCopy: boolean | null;
   /** The page of the settings that covers the conversation. */
   settingsPage: SettingsPage | null;
+  /** The projects cover it too: all of them, the form for a new one, or the one with this identifier. */
+  projectPage: string | null;
+  /** The folder that the form for a new project starts with. */
+  newProjectFolder: string | null;
+  /** The path of the project's file that is shown. */
+  projectFile: string | null;
+  /** The sessions that the user is moving to a project. */
+  moving: string[] | null;
+  /** The project that the user is asked about before it is deleted. */
+  deleting: string | null;
   pane: Pane | null;
   paneWide: boolean;
   openFile: string | null;
@@ -136,6 +156,7 @@ const defaults: Preferences = {
   notify: true,
   editor: null,
   folder: null,
+  project: null,
   mode: "ask",
   ownCopy: false,
 };
@@ -160,11 +181,19 @@ export const useStore = create<State>(() => ({
   drafts: {},
   comments: {},
   projects: {},
+  projectList: {},
   changes: {},
   scope: "uncommitted",
   newModel: null,
   newEffort: null,
+  newMode: null,
+  newCopy: null,
   settingsPage: null,
+  projectPage: null,
+  newProjectFolder: null,
+  projectFile: null,
+  moving: null,
+  deleting: null,
   pane: null,
   paneWide: false,
   openFile: null,
@@ -245,6 +274,7 @@ async function refresh() {
     });
     const latest = sessions.toSorted((a, b) => b.updated_ms - a.updated_ms)[0];
     if (!get().folder && latest) set({ folder: latest.cwd });
+    await loadProjects();
     if (!isPhone) set({ terminals: await call("terminal/list", {}) });
   } catch (error) {
     set({ connection: "lost", connectionError: describeError(error) });
@@ -259,6 +289,19 @@ async function refresh() {
   for (const id of Object.keys(get().views)) await attempt(() => subscribe(id));
   if (wanted) openSession(wanted);
   wanted = null;
+}
+
+/** Also after each change, because the terminal and the agent change them too. */
+export async function loadProjects() {
+  // A computer with an older Pony does not know them.
+  const projects = await call("projects/list", {}).catch((): Project[] => []);
+  const projectList = Object.fromEntries(projects.map((project) => [project.id, project]));
+  const { project, projectPage } = get();
+  set({
+    projectList,
+    project: project && projectList[project] ? project : null,
+    projectPage: projectPage && !["all", "new"].includes(projectPage) && !projectList[projectPage] ? "all" : projectPage,
+  });
 }
 
 /**
@@ -377,6 +420,7 @@ function flush() {
     for (const { event } of own) {
       if (event.type === "item_completed" && event.item.kind === "tool_call") {
         foundUrls(cwd, event.item.output);
+        if (event.item.tool === "save_artifact") void loadProjects();
         if (event.item.diff || event.item.tool === "shell") refreshChangesSoon(cwd);
       }
       if (event.type === "files_restored") wentBack(id, event.conversation);
@@ -414,6 +458,7 @@ async function follow(id: string) {
 
 export function openSession(id: string | null) {
   closeSettings();
+  set({ projectPage: null, projectFile: null });
   const unread = { ...get().unread };
   if (id) delete unread[id];
   set({ active: id, agent: null, unread, drawer: false, rewinding: false, naming: false, openFile: null, openChange: null, openReview: null, openFinding: null, openCommand: null, contextOpen: false });
@@ -438,7 +483,20 @@ export function followPull(id: string, change: { fix?: boolean; merge?: boolean 
 }
 
 export function openSettings(settingsPage: SettingsPage = "general") {
-  set({ settingsPage, drawer: false });
+  set({ projectPage: null, settingsPage, drawer: false });
+}
+
+/** Shows all projects, the form for a new one, or one of them, with one of its files. */
+export function openProjects(projectPage = "all", projectFile: string | null = null, newProjectFolder: string | null = null) {
+  closeSettings();
+  set({ projectPage, projectFile, newProjectFolder, drawer: false });
+  // The user may have put files into its folder.
+  void loadProjects();
+}
+
+export function closeProjects() {
+  // On a phone, they were opened from the list.
+  set({ projectPage: null, projectFile: null, drawer: isPhone });
 }
 
 export function closeSettings() {
@@ -548,20 +606,20 @@ export function setDraft(key: string, change: Partial<Draft>) {
 export async function sendMessage(text: string, attached: Partial<Omit<Draft, "text">> = {}): Promise<boolean> {
   let id = get().active;
   if (!id) {
-    const { folder: cwd, mode, newModel, newEffort, ownCopy } = get();
+    const { folder: cwd, newModel, newEffort, project } = get();
+    const { mode, copy } = newDefaults(get());
     if (!cwd) {
-      toast("Choose a project folder first.", true);
+      toast("Choose a folder first.", true);
       return false;
     }
     const model = newModel ?? undefined;
     const effort = newEffort ?? undefined;
-    const session = await attempt(() => call("sessions/start", { cwd, mode, model, effort, copy: ownCopy }));
+    const session = await attempt(() => call("sessions/start", { cwd, mode, model, effort, copy, project }));
     if (!session) return false;
     id = session.session_id;
     set((state) => ({
       sessions: { ...state.sessions, [session.session_id]: session },
-      newModel: null,
-      newEffort: null,
+      ...noChoice,
     }));
     openSession(id);
   }
@@ -574,8 +632,9 @@ export async function startFollowUp(from: string, { title, prompt }: FollowUp) {
   const origin = sessions[from];
   if (!origin) return;
   const { model, effort, mode } = views[from]?.lastSeq ? views[from] : origin;
+  const project = projectOf(origin, get().projectList)?.id;
   await attempt(async () => {
-    const session = await call("sessions/start", { cwd: origin.cwd, mode, model, effort, copy: origin.copy != null });
+    const session = await call("sessions/start", { cwd: origin.cwd, mode, model, effort, copy: origin.copy != null, project });
     const { session_id } = session;
     set((state) => ({ sessions: { ...state.sessions, [session_id]: state.sessions[session_id] ?? session } }));
     await call("sessions/send", { session_id, command: { type: "rename", name: title } });
@@ -607,8 +666,10 @@ export function answer(session: string, approval_id: string, decision: Decision)
 }
 
 export function setMode(mode: Mode) {
-  const { active } = get();
+  const { active, project, projectList } = get();
   if (active) void send(active, { type: "set_mode", mode });
+  // A choice in a project with its own mode is not one for all others.
+  else if (project && projectList[project]?.mode) set({ newMode: mode });
   else set({ mode });
 }
 
@@ -667,8 +728,110 @@ export async function pickFolder() {
   if (cwd) chooseFolder(cwd);
 }
 export function chooseFolder(cwd: string) {
-  set({ folder: cwd, newModel: null, newEffort: null });
+  set({ folder: cwd, project: null, ...noChoice });
   void loadProject(cwd);
+}
+
+const noChoice = { newModel: null, newEffort: null, newMode: null, newCopy: null };
+
+/** Makes the next new session one of this project. */
+export function chooseProject(id: string) {
+  const project = get().projectList[id];
+  if (!project) return;
+  set({ folder: project.cwd, project: id, ...noChoice });
+  void loadProject(project.cwd);
+}
+
+/** How a new session starts, as far as the user or its project say something about it. */
+export function newDefaults({ project, projectList, newMode, newCopy, mode, ownCopy }: Pick<State, "project" | "projectList" | "newMode" | "newCopy" | "mode" | "ownCopy">) {
+  const own = project ? projectList[project] : undefined;
+  return { mode: newMode ?? own?.mode ?? mode, copy: newCopy ?? (own ? !!own.copy : ownCopy) };
+}
+
+export function setOwnCopy(copy: boolean) {
+  set(get().project ? { newCopy: copy } : { ownCopy: copy });
+}
+
+/** The user's project of the open session, or the one of the next new session. */
+export function useOwnProject(): Project | undefined {
+  return useStore(({ active, sessions, project, projectList }) => (active ? projectOf(sessions[active], projectList) : project ? projectList[project] : undefined));
+}
+
+/** Changes a project. Returns whether it worked. */
+export async function changeProject(id: string, change: Partial<ProjectText>): Promise<boolean> {
+  const project = get().projectList[id];
+  if (!project) return false;
+  const saved = await attempt(() => call("projects/save", { id, project: { ...textOf(project), ...change } }));
+  if (saved) showProject(saved);
+  // Its folder can be another one now.
+  if (saved && get().project === id) chooseProject(id);
+  return !!saved;
+}
+
+export async function makeProject(project: ProjectText, sessions: string[]): Promise<boolean> {
+  const made = await attempt(() => call("projects/save", { project }));
+  if (!made) return false;
+  showProject(made);
+  if (sessions.length > 0) await moveSessions(sessions, made.id);
+  chooseProject(made.id);
+  openProjects(made.id);
+  return true;
+}
+
+function showProject(project: Project) {
+  set(({ projectList }) => ({ projectList: { ...projectList, [project.id]: project } }));
+}
+
+/** Puts sessions into a project, or takes them out of theirs. */
+export async function moveSessions(ids: string[], project: string | null) {
+  // Those that could be moved are in the list of sessions that follows.
+  await attempt(() => call("sessions/move", { session_ids: ids, project }));
+  const sessions = await attempt(() => call("sessions/list", {}));
+  if (sessions) set({ sessions: Object.fromEntries(sessions.map((session) => [session.session_id, session])) });
+  renewAll(ids);
+}
+
+/** Open sessions hear of their new project. */
+function renewAll(ids: string[]) {
+  for (const id of ids) {
+    if (!get().views[id]) continue;
+    outdated.add(id);
+    void renew(id);
+  }
+}
+
+/** Deletes a project with its files. Its sessions stay, in the archive if the user wants that. */
+export async function deleteProject(id: string, archiveSessions: boolean) {
+  const own = Object.values(get().sessions).filter((session) => session.project === id);
+  const done = await attempt(async () => {
+    await call("projects/delete", { id });
+    return true;
+  });
+  await loadProjects();
+  if (!done) return;
+  if (archiveSessions) for (const session of own) if (!session.archived) await archive(session.session_id, true);
+  // Archiving the open session would show the page for a new one.
+  if (get().projectPage === null) openProjects();
+  renewAll(own.filter((session) => !archiveSessions || session.archived).map((session) => session.session_id));
+}
+
+export async function addProjectFiles(id: string, files: FileData[]) {
+  for (const file of files) {
+    const project = await attempt(() => call("projects/add_file", { id, file }));
+    if (project) showProject(project);
+  }
+}
+
+export async function deleteProjectFile(id: string, path: string) {
+  const project = await attempt(() => call("projects/delete_file", { id, path }));
+  if (project) showProject(project);
+}
+
+/** Starts a message that names a file of a project. */
+export function mentionFile(key: string, name: string) {
+  const { text } = get().drafts[key] ?? emptyDraft;
+  setDraft(key, { text: `${text && !/\s$/.test(text) ? `${text} ` : text}@${name} ` });
+  setTimeout(() => document.getElementById("prompt")?.focus());
 }
 
 /** The folder that the panes beside the chat show. */
@@ -697,13 +860,14 @@ export function sessionTitle(session: Pick<SessionInfo, "name" | "preview">): st
 
 /** What the back button of a phone does. Returns whether there was something to go back from. */
 export function goBack(): boolean {
-  const { settingsPage, pane, openFile, openChange, agent, drawer, computer } = get();
+  const { settingsPage, projectPage, pane, openFile, openChange, agent, drawer, computer } = get();
   // Dialogs and menus close with this key.
   if (document.querySelector("dialog[open], [role=menu]")) {
     const target = document.activeElement?.closest("dialog, [role=menu]") ?? document.querySelector("[role=menu]");
     target?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     document.querySelector<HTMLDialogElement>("dialog[open]")?.close();
   } else if (settingsPage) closeSettings();
+  else if (projectPage && !drawer) closeProjects();
   else if (pane === "files" && openFile) set({ openFile: null, openLine: null });
   else if (pane === "changes" && openChange) set({ openChange: null });
   else if (pane) set({ pane: null });
@@ -862,6 +1026,7 @@ export interface SlashCommand {
 
 const settingsCommands: SlashCommand[] = [
   { name: "config", description: "Open the settings", run: () => openSettings() },
+  { name: "projects", description: "Show your projects, with their instructions and files", run: () => openProjects() },
   { name: "models", description: "Set up models, and start the ones on this computer", run: () => openSettings("models") },
   { name: "mcp", description: "Set up MCP servers", run: () => openSettings("mcp") },
   { name: "schedule", description: "Tasks that start a session at set times", run: () => openSettings("schedule") },

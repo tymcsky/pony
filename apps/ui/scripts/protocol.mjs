@@ -36,6 +36,7 @@ const types = {
   PhoneLink: schemas.phone_link,
   PullStatus: schemas.pull_status,
   ScheduledTask: schemas.scheduled_task,
+  Project: schemas.project,
 };
 const $defs = Object.assign({}, ...Object.values(types).map((schema) => schema.$defs));
 for (const [name, schema] of Object.entries(types)) {

@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, PullStatus, ScheduledTask, SessionInfo } from "../api";
+import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, Project, ProjectFile, PullStatus, ScheduledTask, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -142,6 +142,41 @@ export function distance(points: Point[]): number {
   "package.json": '{\n  "name": "trailmap",\n  "scripts": { "dev": "vite" }\n}\n',
 };
 
+const file = (path: string, bytes: number, changed_ms: number): ProjectFile => ({ path, name: path.split("/")[1]!, bytes, changed_ms, by_pony: path.startsWith("artifacts/") });
+const PLAN = `# Offline tiles
+
+Hikers lose the map when they leave coverage. This plan keeps the tiles of a saved route on the phone.
+
+1. **Store the tiles** of a route in IndexedDB, up to 80 MB for each route.
+2. **Download them** when the route is saved, with a bar that shows the progress.
+3. **Fall back** to a stored tile when the network does not answer in 2 seconds.
+
+| Step | Files | Tests |
+| --- | --- | --- |
+| Store | \`src/map/tiles.ts\` | 6 |
+| Download | \`src/map/download.ts\` | 4 |
+`;
+const PROJECT_FILES: Record<string, string> = {
+  "artifacts/offline-tiles-plan.md": PLAN,
+  "artifacts/route-lengths.csv": "route,meters\nPatscherkofel,12400\nZirbenweg,7100\n",
+  "files/brief.md": "# Trailmap\n\nFor people who hike on weekends and do not want an account.\n",
+};
+let projects: Project[] = [
+  {
+    id: "trailmap-1",
+    name: "Trailmap",
+    cwd: WEB,
+    instructions: "Trailmap plans day hikes on a map. It is for people who hike on weekends.\n\nUse meters and kilometers. The app has to work without a network, and with one hand.",
+    model: null,
+    effort: null,
+    mode: "accept_edits",
+    copy: false,
+    created_ms: minutes(60 * 24 * 9),
+    folder: "C:\\Users\\sam\\.pony\\projects\\trailmap-1",
+    files: [file("files/brief.md", 4_310, minutes(60 * 24 * 9)), file("files/map-style.png", 412_000, minutes(60 * 24 * 8)), file("artifacts/offline-tiles-plan.md", 2_140, minutes(52)), file("artifacts/route-lengths.csv", 880, minutes(60 * 27))],
+  },
+];
+
 const history: Event[] = [
   { type: "thread_started", cwd: WEB, model: "local", effort: "medium", resumed: false },
   { type: "turn_started", turn_id: "1" },
@@ -184,6 +219,14 @@ const REVIEWED: Event[] = [
   },
   { type: "item_completed", item: { id: "4", kind: "agent_message", text: "The most serious one makes loops too short. I did not look at the files for the map tiles." } },
   { type: "turn_completed", turn_id: "1", status: { type: "completed" }, usage, cost_usd: null },
+];
+const PLANNED: Event[] = [
+  { type: "thread_started", cwd: WEB, model: "local", effort: "medium", resumed: false },
+  { type: "turn_started", turn_id: "1" },
+  { type: "item_completed", item: { id: "1", kind: "user_message", images: 0, text: "Plan how saved routes can keep their map offline. Follow @brief.md" } },
+  { type: "item_completed", item: { id: "2", kind: "tool_call", tool: "read_file", title: "Read brief.md", input: { path: "brief.md" }, status: "succeeded", output: "" } },
+  { type: "item_completed", item: { id: "3", kind: "tool_call", tool: "save_artifact", title: "Save offline-tiles-plan.md", input: { name: "offline-tiles-plan.md" }, status: "succeeded", output: "Saved." } },
+  { type: "item_completed", item: { id: "4", kind: "agent_message", text: "The plan has three steps. The tiles of a route stay below 80 MB, so a phone has room for about ten routes. I start with storing them." } },
 ];
 const approval: Approval = {
   id: "a1",
@@ -240,9 +283,9 @@ export function demo(): Backend {
   let handler: (notification: Notification) => void = () => {};
   const sessions = new Map(
     [
-      session("s1", WEB, "Fix the NaN route distance", { github: PULL, state: "needs_you", updated_ms: minutes(1), agents: [], background: [{ id: 1, title: "npm run dev" }] }),
-      session("s2", WEB, "Offline tiles for saved routes", { state: "working", updated_ms: minutes(4), agents }),
-      session("s3", WEB, "Move the map to vector tiles", { updated_ms: minutes(60 * 26) }),
+      session("s1", WEB, "Fix the NaN route distance", { project: "trailmap-1", github: PULL, state: "needs_you", updated_ms: minutes(1), agents: [], background: [{ id: 1, title: "npm run dev" }] }),
+      session("s2", WEB, "Offline tiles for saved routes", { project: "trailmap-1", state: "working", updated_ms: minutes(4), agents }),
+      session("s3", WEB, "Move the map to vector tiles", { project: "trailmap-1", updated_ms: minutes(60 * 26) }),
       session("s4", API, "Import bank statements from CSV", { updated_ms: minutes(60 * 3) }),
       session("s5", API, "Round amounts to cents", { updated_ms: minutes(60 * 24 * 6), loaded: false }),
     ].map((info) => [info.session_id, info]),
@@ -257,6 +300,7 @@ export function demo(): Backend {
   };
   for (const event of history) emit("s1", event, false);
   emit("s1", { type: "approval_requested", approval }, false);
+  for (const event of PLANNED) emit("s2", event, false);
   for (const event of REVIEWED) emit("s3", event, false);
   const change = (id: string, part: Partial<SessionInfo>) => {
     const info = { ...sessions.get(id)!, ...part, updated_ms: Date.now() };
@@ -301,8 +345,8 @@ export function demo(): Backend {
 
   const methods: { [M in keyof Methods]: (params: Methods[M][0]) => Methods[M][1] | Promise<Methods[M][1]> } = {
     "sessions/list": () => [...sessions.values()],
-    "sessions/start": ({ cwd, mode }) => {
-      const info = session(`n${sessions.size}`, cwd, "", { mode: mode ?? "ask", updated_ms: Date.now(), context_tokens: 0 });
+    "sessions/start": ({ cwd, mode, project }) => {
+      const info = session(`n${sessions.size}`, cwd, "", { mode: mode ?? "ask", project, updated_ms: Date.now(), context_tokens: 0 });
       sessions.set(info.session_id, info);
       emit(info.session_id, { type: "thread_started", cwd, model: "local", effort: "medium", resumed: false });
       return info;
@@ -403,6 +447,31 @@ export function demo(): Backend {
       return info;
     },
     "sessions/archive": () => null,
+    "sessions/move": ({ session_ids, project }) => {
+      for (const id of session_ids) sessions.set(id, { ...sessions.get(id)!, project });
+      return null;
+    },
+    "projects/list": () => projects,
+    "projects/save": ({ id, project }) => {
+      const before = projects.find((one) => one.id === id);
+      const saved: Project = { ...(before ?? { id: `p${Math.random()}`, created_ms: Date.now(), folder: "C:\\Users\\sam\\.pony\\projects\\new", files: [] }), ...project };
+      projects = before ? projects.map((one) => (one.id === id ? saved : one)) : [...projects, saved];
+      return saved;
+    },
+    "projects/delete": ({ id }) => {
+      projects = projects.filter((one) => one.id !== id);
+      return null;
+    },
+    "projects/add_file": ({ id, file: { name, data } }) => {
+      const added = file(`files/${name}`, Math.round(data.length * 0.75), Date.now());
+      PROJECT_FILES[added.path] = atob(data);
+      projects = projects.map((one) => (one.id === id ? { ...one, files: [added, ...one.files.filter(({ path }) => path !== added.path)] } : one));
+      return projects.find((one) => one.id === id)!;
+    },
+    "projects/delete_file": ({ id, path }) => {
+      projects = projects.map((one) => (one.id === id ? { ...one, files: one.files.filter((file) => file.path !== path) } : one));
+      return projects.find((one) => one.id === id)!;
+    },
     "pulls/look": ({ session_id }) => sessions.get(session_id)?.github ?? null,
     "pulls/follow": ({ session_id, ...choice }) => {
       const github = { ...sessions.get(session_id)!.github!, ...choice };
@@ -487,7 +556,7 @@ export function demo(): Backend {
       if (path === "src") return [entry("map", true)];
       return path === "src/map" ? [entry("route.ts", false)] : [];
     },
-    "workspace/read": ({ path }) => ({ path, size: 100, text: FILES[path] ?? "", version: "1" }),
+    "workspace/read": ({ path }) => ({ path, size: 100, text: PROJECT_FILES[path] ?? FILES[path] ?? "", version: "1" }),
     "workspace/write": ({ path, text }) => {
       FILES[path] = text;
       return "2";
@@ -517,6 +586,7 @@ export function demo(): Backend {
     "app/pick_folder": () => "C:\\Users\\sam\\projects\\new-idea",
     "app/pick_file": () => "C:\\llama\\models\\Harrier-9B-Q4_K_M.gguf",
     "app/open_url": ({ url }) => window.open(url),
+    "app/open_file": () => null,
     "app/reveal": () => null,
     "app/notify": () => null,
     "app/start_at_login": () => null,

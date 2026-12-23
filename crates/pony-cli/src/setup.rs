@@ -180,7 +180,6 @@ impl Session {
             options.model = options.model.or_else(|| own.text.model.clone());
             options.effort = options.effort.or(own.text.effort);
             options.mode = options.mode.or(own.text.mode);
-            options.copy |= own.text.copy;
             project = Some(own);
         }
         let mut copy = options.copy.then(new_id);

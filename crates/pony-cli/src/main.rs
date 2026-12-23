@@ -321,6 +321,10 @@ async fn start(folders: Folders, mut options: Options) -> anyhow::Result<ExitCod
         let only = Projects::new(&folders.home).only_in(&folders.root);
         options.project = only.map(|project| project.id);
     }
+    if let Some(name) = &options.project {
+        let project = Projects::new(&folders.home).named(name);
+        options.copy |= project.map_err(anyhow::Error::msg)?.text.copy;
+    }
     let session = Session::prepare(folders, options, &Lanes::default()).await?;
     match interactive {
         true => tui::run(session, attached).await,

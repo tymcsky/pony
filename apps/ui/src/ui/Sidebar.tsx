@@ -7,6 +7,8 @@ import {
   CalendarClock,
   Copy,
   Ellipsis,
+  FolderInput,
+  FolderKanban,
   FolderOpen,
   ListFilter,
   Monitor,
@@ -16,10 +18,12 @@ import {
   Search,
   Settings,
   Sun,
+  Trash2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { SessionInfo } from "../api";
+import { type ReactNode, useEffect, useState } from "react";
+import type { Project, SessionInfo } from "../api";
 import { isPhone } from "../platform";
+import { groupByProject, projectOf } from "../projects";
 import { isActive } from "../session";
 import {
   archive,
@@ -28,8 +32,10 @@ import {
   branch,
   call,
   chooseFolder,
+  chooseProject,
   closeSettings,
   openAgent,
+  openProjects,
   openSession,
   openSettings,
   sessionTitle,
@@ -38,30 +44,29 @@ import {
   useStore,
 } from "../store";
 import { showMenu } from "./ContextMenu";
-import { age, folderName, IconButton, Menu } from "./parts";
+import { age, folderName, IconButton, Menu, type MenuItem } from "./parts";
 
 const STATES = { needs_you: "Needs you", working: "Working", idle: "Idle" } as const;
 
-function groups(sessions: SessionInfo[], grouping: string): [string, string, SessionInfo[]][] {
-  if (grouping === "none") return [["all", "Sessions", sessions]];
-  const found = new Map<string, SessionInfo[]>();
-  if (grouping === "state") for (const state of Object.keys(STATES)) found.set(state, []);
-  for (const session of sessions) {
-    const key = grouping === "state" ? session.state : session.cwd;
-    found.set(key, [...(found.get(key) ?? []), session]);
-  }
-  return [...found]
-    .filter(([, group]) => group.length > 0)
-    .map(([key, group]) => {
-      const title = grouping === "state" ? STATES[key as keyof typeof STATES] : folderName(key);
-      return [key, title, group];
-    });
+interface Shown {
+  key: string;
+  title: string;
+  project?: Project;
+  folder?: string;
+  sessions: SessionInfo[];
+}
+
+function byState(sessions: SessionInfo[]): Shown[] {
+  return (Object.keys(STATES) as (keyof typeof STATES)[])
+    .map((state) => ({ key: state, title: STATES[state], sessions: sessions.filter((session) => session.state === state) }))
+    .filter(({ sessions }) => sessions.length > 0);
 }
 
 export function Sidebar() {
-  const { sessions, active, grouping, showArchived, theme, notify, computer, connection } = useStore();
+  const { sessions, projectList, projectPage, active, grouping, showArchived, theme, notify, computer, connection } = useStore();
   const settingsPage = useStore((state) => state.settingsPage);
   const settingsOpen = settingsPage !== null;
+  const covered = settingsOpen || projectPage !== null;
   const [query, setQuery] = useState("");
   // The ages of the sessions go on without events.
   const [, tick] = useState(0);
@@ -72,8 +77,16 @@ export function Sidebar() {
   const wanted = query.trim().toLowerCase();
   const shown = Object.values(sessions)
     .filter((session) => !!session.archived === showArchived)
-    .filter((s) => !wanted || `${sessionTitle(s)} ${s.cwd}`.toLowerCase().includes(wanted))
+    .filter((s) => !wanted || `${sessionTitle(s)} ${s.cwd} ${projectOf(s, projectList)?.name ?? ""}`.toLowerCase().includes(wanted))
     .sort((a, b) => b.updated_ms - a.updated_ms);
+  const groups: Shown[] =
+    grouping === "none"
+      ? shown.length > 0
+        ? [{ key: "all", title: "Sessions", sessions: shown }]
+        : []
+      : grouping === "state"
+        ? byState(shown)
+        : groupByProject(shown, projectList, !wanted && !showArchived).map((group) => ({ ...group, title: group.project?.name ?? folderName(group.folder ?? "") }));
   const themes: [Theme, string, typeof Sun][] = [
     ["system", "Like the system", Monitor],
     ["light", "Light", Sun],
@@ -84,11 +97,14 @@ export function Sidebar() {
       <div className="sidebar-top">
         <button
           type="button"
-          className={`new ${active === null && !settingsOpen ? "active" : ""}`}
+          className={`new ${active === null && !covered ? "active" : ""}`}
           title="New session (Ctrl+N)"
           onClick={() => openSession(null)}
         >
           <Plus size={16} /> New session
+        </button>
+        <button type="button" className={`new ${projectPage === "all" || projectPage === "new" ? "active" : ""}`} onClick={() => openProjects()}>
+          <FolderKanban size={16} /> Projects
         </button>
         {!isPhone && (
           <button type="button" className={`new ${settingsPage === "schedule" ? "active" : ""}`} onClick={() => openSettings("schedule")}>
@@ -107,30 +123,18 @@ export function Sidebar() {
         </label>
       </div>
       <div className="session-list">
-        {groups(shown, grouping).map(([key, title, group], index) => (
+        {groups.map(({ key, title, project, folder, sessions }, index) => (
           <section key={key}>
-            <div className="group-heading">
-              <h2 title={grouping === "project" ? key : undefined}>{title}</h2>
-              {grouping === "project" && (
-                <IconButton
-                  label={`New session in ${title}`}
-                  className="on-hover"
-                  onClick={() => {
-                    openSession(null);
-                    chooseFolder(key);
-                  }}
-                >
-                  <Plus size={14} />
-                </IconButton>
-              )}
+            <Heading title={title} project={project} folder={folder}>
               {index === 0 && <ListOptions />}
-            </div>
-            {group.map((session) => (
+            </Heading>
+            {sessions.map((session) => (
               <Row key={session.session_id} session={session} />
             ))}
+            {sessions.length === 0 && <p className="group-empty">No sessions yet</p>}
           </section>
         ))}
-        {shown.length === 0 && (
+        {groups.length === 0 && (
           <div className="no-sessions">
             {wanted ? "No session matches." : showArchived ? "Nothing is archived." : "Your sessions appear here."}
             <ListOptions />
@@ -168,6 +172,40 @@ export function Sidebar() {
         />}
       </div>
     </nav>
+  );
+}
+
+/** The name of a project or of a folder, and what can be done with it. */
+function Heading({ title, project, folder, children }: { title: string; project?: Project; folder?: string; children: ReactNode }) {
+  const isOpen = useStore((state) => !!project && state.projectPage === project.id);
+  const start = () => {
+    openSession(null);
+    if (project) chooseProject(project.id);
+    else if (folder) chooseFolder(folder);
+  };
+  const items: MenuItem[] = [];
+  if (project) items.push({ label: "Open the project", icon: <FolderKanban size={15} />, onPick: () => openProjects(project.id) });
+  if (project && !isPhone) items.push("line", { label: "Delete the project", icon: <Trash2 size={15} />, danger: true, onPick: () => useStore.setState({ deleting: project.id }) });
+  if (folder && !isPhone) items.push({ label: "Make a project of this folder", icon: <FolderKanban size={15} />, onPick: () => openProjects("new", null, folder) });
+  return (
+    <div className="group-heading" onContextMenu={(event) => items.length > 0 && showMenu(event, items)}>
+      {project ? (
+        <h2>
+          <button type="button" className={isOpen ? "active" : ""} title={`Instructions, files and settings of ${title}`} onClick={() => openProjects(project.id)}>
+            <FolderKanban size={14} /> <span className="cut">{title}</span>
+          </button>
+        </h2>
+      ) : (
+        <h2 title={folder}>{title}</h2>
+      )}
+      {!isPhone && items.length > 0 && <Menu end label={`More for ${title}`} className="icon on-hover" button={<Ellipsis size={14} />} items={items} />}
+      {(project || folder) && (
+        <IconButton label={`New session in ${title}`} className="on-hover" onClick={start}>
+          <Plus size={14} />
+        </IconButton>
+      )}
+      {children}
+    </div>
   );
 }
 
@@ -277,6 +315,7 @@ export function sessionMenu(session: SessionInfo) {
     ...(isPhone
       ? []
       : [
+          { label: "Move to a project", icon: <FolderInput size={15} />, onPick: () => useStore.setState({ moving: [id] }) },
           {
             label: "Show the folder",
             icon: <FolderOpen size={15} />,

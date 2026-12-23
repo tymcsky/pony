@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Mode, ScheduledTask, SessionInfo, TaskRun, TaskText, When } from "../../api";
 import { DAYS, dayOf, describeWhen, type Kind, kindOf, moment, split, type Unit, UNITS, WEEKDAYS } from "../../schedule";
 import { useValues } from "../../settingsStore";
-import { attempt, call, describeError, openSession, startWithComputer, useProject, useStore } from "../../store";
+import { attempt, call, describeError, openSession, startWithComputer, useOwnProject, useProject, useStore } from "../../store";
 import { MODES } from "../Composer";
 import { folderName, IconButton } from "../parts";
 import { Confirm, type Found, ModelSelect, Result, Row, Section, Select, Toggle } from "./fields";
@@ -70,6 +70,7 @@ export function SchedulePage() {
 
 function TaskCard({ task: { id, task, enabled, next_ms, waits, runs }, onEdit, change }: { task: ScheduledTask; onEdit: () => void; change: (work: () => Promise<ScheduledTask[]>) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  const project = useStore((state) => (task.project ? state.projectList[task.project] : undefined));
   const isOver = !enabled && task.when.type === "once" && runs.length > 0;
   const state = waits ? `Waits: ${waits}` : enabled ? (next_ms ? `Next ${moment(next_ms)}` : "Starts now") : isOver ? "Is over" : "Paused";
   const run = async () => {
@@ -82,7 +83,7 @@ function TaskCard({ task: { id, task, enabled, next_ms, waits, runs }, onEdit, c
       <div className="card-text">
         <strong>{task.name}</strong>
         <p>
-          {describeWhen(task.when)}, in <span title={task.cwd}>{folderName(task.cwd)}</span>
+          {describeWhen(task.when)}, in <span title={task.cwd}>{project?.name ?? folderName(task.cwd)}</span>
         </p>
         <p className={waits ? "task-waits" : ""}>{state}</p>
         {runs.length > 0 && (
@@ -130,6 +131,8 @@ function Run({ run: { at_ms, session_id, problem } }: { run: TaskRun }) {
 function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (task: TaskText) => Promise<void>; onClose: () => void }) {
   const known = useStore((state) => state.sessions);
   const shown = useProject();
+  const shownProject = useOwnProject();
+  const projects = useStore((state) => state.projectList);
   const newMode = useStore((state) => state.mode);
   const values = useValues();
   const hasLocal = Object.values<{ server?: unknown }>(values.models ?? {}).some(({ server }) => server);
@@ -138,6 +141,14 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
   const [prompt, setPrompt] = useState(before?.prompt ?? "");
   const [name, setName] = useState(before?.name ?? "");
   const [cwd, setCwd] = useState(before?.cwd ?? shown ?? "");
+  const [project, setProject] = useState((before ? before.project : shownProject?.id) ?? "");
+  // Both are in one list: a project has a folder of its own.
+  const own = projects[project];
+  const setPlace = (place: string) => {
+    const picked = projects[place];
+    setProject(picked ? place : "");
+    setCwd(picked?.cwd ?? place);
+  };
   const [kind, setKind] = useState<Kind>(when ? kindOf(when) : "daily");
   const [time, setTime] = useState(when?.type === "daily" ? when.time : "09:00");
   const [days, setDays] = useState(when?.type === "daily" && when.days?.length ? when.days : WEEKDAYS);
@@ -173,7 +184,7 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
     try {
       if (!prompt.trim()) throw new Error("Write what Pony should do.");
       if (!cwd) throw new Error("Choose a project folder.");
-      await onSave({ name: name.trim() || ownName, prompt: prompt.trim(), cwd, when: readWhen(), model: model || null, effort: before?.effort ?? null, mode, copy, start_model: startModel });
+      await onSave({ name: name.trim() || ownName, prompt: prompt.trim(), cwd: own?.cwd ?? cwd, project: own?.id ?? null, when: readWhen(), model: model || null, effort: before?.effort ?? null, mode, copy, start_model: startModel });
       onClose();
     } catch (error) {
       setFound({ text: describeError(error), bad: true });
@@ -182,7 +193,7 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
   };
   const pick = async () => {
     const picked = await attempt(() => call("app/pick_folder", {}));
-    if (picked) setCwd(picked);
+    if (picked) setPlace(picked);
   };
   return (
     <Section title={before ? "Change a task" : "New task"}>
@@ -190,10 +201,15 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
         {(id) => <textarea id={id} rows={4} autoFocus={!before} value={prompt} placeholder="Look for packages with a newer version, and say which updates are safe." onChange={(event) => setPrompt(event.target.value)} />}
       </Row>
       <Row label="Name">{(id) => <input id={id} value={name} placeholder={ownName || "The start of the text"} onChange={(event) => setName(event.target.value)} />}</Row>
-      <Row label="Project" hint={cwd}>
+      <Row label="Project or folder" hint={own?.cwd ?? cwd}>
         {(id) => (
           <>
-            <Select id={id} value={cwd} options={folders.map((folder) => [folder, folderName(folder)])} onChange={setCwd} />
+            <Select
+              id={id}
+              value={own?.id ?? cwd}
+              options={[...Object.values(projects).map(({ id, name }): [string, string] => [id, `${name} (project)`]), ...folders.map((folder): [string, string] => [folder, folderName(folder)])]}
+              onChange={setPlace}
+            />
             <IconButton label="Choose another folder" onClick={() => void pick()}>
               <FolderOpen size={16} />
             </IconButton>

@@ -21,12 +21,13 @@ import {
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLines } from "../diff";
 import { type Entry, groupRows, type Row, type SessionView, splitGithub, summarize, type ToolEntry } from "../session";
-import { copy, type Detail, openAgent, useStore } from "../store";
+import { copy, type Detail, openAgent, openProjects, useOwnProject, useStore } from "../store";
 import { Diff, LineCounts } from "./Diff";
 import { FollowUps } from "./FollowUps";
 import { GoBack } from "./GoBack";
 import { Markdown } from "./Markdown";
 import { duration, IconButton, shortNumber } from "./parts";
+import { FileIcon } from "./Projects";
 import { ReviewCard } from "./Review";
 
 /** More output than this is cut in the middle. */
@@ -204,6 +205,7 @@ const RowView = memo(
       case "work":
         return <Work steps={row.steps} detail={detail} last={last} />;
       case "tool":
+        if (row.tool === "save_artifact") return <Artifact step={row} />;
         // The plan stays in the chat after it was answered.
         return (
           <div className="plan">
@@ -277,6 +279,28 @@ const RowView = memo(
         before.row.steps.length === after.row.steps.length &&
         before.row.steps.every((step, index) => step === (after.row as { steps: Entry[] }).steps[index]))),
 );
+
+/** Something that Pony saved for the project. */
+function Artifact({ step }: { step: ToolEntry }) {
+  const project = useOwnProject();
+  // The title has the name as it was saved.
+  const name = step.title.replace(/^Save /, "");
+  const file = project?.files.find((file) => file.by_pony && file.name === name);
+  return (
+    <div className="artifact">
+      <FileIcon name={name} />
+      <div>
+        <strong className="cut">{name}</strong>
+        <small>{file ? `Saved in ${project!.name}` : "This is not in the project any more"}</small>
+      </div>
+      {file && (
+        <button type="button" onClick={() => openProjects(project!.id, file.path)}>
+          Open
+        </button>
+      )}
+    </div>
+  );
+}
 
 function Reasoning({ text }: { text: string }) {
   return text.trim() ? <div className="reasoning">{text.trim()}</div> : null;
