@@ -1264,8 +1264,9 @@ async fn a_scheduled_task_waits_until_its_model_runs() {
     until(&|task| matches!(&task.waits, Some(why) if why.contains("Cannot save"))).await;
     assert!(client.list(None).await.unwrap().is_empty());
     fs::remove_dir(&in_the_way).unwrap();
-    let task = until(&|task| !task.runs.is_empty()).await;
-    assert!(task.waits.is_none() && task.next_ms.unwrap() > pony_protocol::now_ms());
+    // The note that it waited goes away a moment after the run is there.
+    let task = until(&|task| !task.runs.is_empty() && task.waits.is_none()).await;
+    assert!(task.next_ms.unwrap() > pony_protocol::now_ms());
     let id = task.runs[0].session_id.clone().unwrap();
     let ended = async {
         while server.requests().is_empty()
