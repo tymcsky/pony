@@ -691,6 +691,7 @@ impl Agents {
             models: base.models.clone(),
             max_requests: base.max_requests,
             auto: base.auto.clone(),
+            suggestions: false,
             cost_limits: base.cost_limits,
             agents: None,
             copy: None,

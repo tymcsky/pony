@@ -7,15 +7,18 @@ export const call = (name, input) => [{ type: "tool_use", id: `toolu_${Math.rand
 /** An answer that never ends. */
 export const hang = () => null;
 
-export async function startModel(replies) {
+/** `suggestions` are the answers when Pony asks what could come next, after each turn. */
+export async function startModel(replies, suggestions = []) {
   const requests = [];
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     if (request.method !== "POST") return response.writeHead(404).end();
     const asked = JSON.parse(body);
-    requests.push(asked);
-    const reply = replies.shift();
+    // When that is asked depends on the time, so it is not one of the requests.
+    const suggests = JSON.stringify(asked.messages.at(-1)).includes("NEXT: <message>");
+    if (!suggests) requests.push(asked);
+    const reply = suggests ? say(suggestions.shift() ?? "NEXT: none") : replies.shift();
     const content = reply ?? (reply === null ? [] : say("There is nothing left to say."));
     response.writeHead(200, { "content-type": "text/event-stream" });
     const send = (event) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);

@@ -1,5 +1,5 @@
-//! Requests to the model that are not a step of the work: answers in the side chat, and the check of
-//! a call in auto mode.
+//! Requests to the model that are not a step of the work: answers in the side chat, the check of a
+//! call in auto mode, and suggestions.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Weak};
 
@@ -8,7 +8,7 @@ use pony_protocol::{
     model::{Message, ToolSpec},
 };
 use pony_providers::{ModelReply, ModelRequest, StreamPart, cost_usd};
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::{OwnedMutexGuard, mpsc::unbounded_channel};
 use tokio_util::sync::CancellationToken;
 
 use super::{Shared, ThreadConfig};
@@ -41,6 +41,11 @@ pub struct Question<'a> {
     pub max_thinking: u64,
     /// Ends the thoughts of a model that thinks for longer.
     pub last_thought: &'static str,
+    /// Whether it waits until nobody else uses the server, and stops once somebody else needs it.
+    pub gives_way: bool,
+    /// Whether the thread goes on with its work right after this, so that it should keep its place in
+    /// front of the server.
+    pub comes_back: bool,
 }
 
 impl Asker {
@@ -54,7 +59,14 @@ impl Asker {
         }
     }
 
-    /// Asks once. `None` means that it was stopped.
+    /// Waits for the turn to check a call with this model.
+    pub async fn turn_to_check(&self, model: &str) -> Option<OwnedMutexGuard<()>> {
+        let found = find_server(&self.server, &self.other_servers, &self.models, model);
+        // The request says why there is no server.
+        found.ok()?.0.lane.check().await
+    }
+
+    /// Asks once. `None` means that it was stopped, or gave way.
     pub async fn ask(
         &self,
         shared: &Shared,
@@ -72,6 +84,8 @@ impl Asker {
             messages,
             max_thinking,
             last_thought,
+            gives_way,
+            comes_back,
         } = question;
         let (server, model_name) =
             find_server(&self.server, &self.other_servers, &self.models, model)?;
@@ -91,10 +105,15 @@ impl Asker {
             max_output: Some(MAX_OUTPUT),
             tuning,
         };
-        let _permit = tokio::select! {
+        let permit = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(None),
-            permit = server.lane.enter(name, true, on_wait) => permit,
+            permit = async {
+                match gives_way {
+                    true => server.lane.enter_idle(name).await,
+                    false => server.lane.enter(name, true, on_wait).await,
+                }
+            } => permit,
         };
         let (sender, mut parts) = unbounded_channel();
         let send = server.provider.send(request, &sender);
@@ -103,6 +122,7 @@ impl Asker {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Ok(None),
+                () = server.lane.needed(), if gives_way => return Ok(None),
                 Some(part) = parts.recv() => on_part(part),
                 reply = &mut send => break reply,
             }
@@ -111,6 +131,9 @@ impl Asker {
             on_part(part);
         }
         let reply = reply.map_err(|error| error.to_string())?;
+        if comes_back {
+            permit.keep();
+        }
         self.record_usage(shared, model, &reply, true);
         Ok(Some(reply))
     }

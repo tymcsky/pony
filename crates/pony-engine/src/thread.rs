@@ -8,6 +8,7 @@ mod context;
 mod hub;
 mod pictures;
 mod steer;
+mod suggest;
 mod turn;
 
 use std::{
@@ -44,6 +45,7 @@ use aside::SideChat;
 use asker::Asker;
 use hub::Hub;
 use steer::Steer;
+use suggest::Suggesting;
 use turn::Worker;
 
 #[derive(Debug, thiserror::Error)]
@@ -94,6 +96,8 @@ pub struct ThreadConfig {
     pub max_requests: Option<u32>,
     /// How calls are checked in auto mode.
     pub auto: AutoSettings,
+    /// Whether the model suggests what to do next after a turn.
+    pub suggestions: bool,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
@@ -788,10 +792,12 @@ impl History {
 
 async fn work(mut worker: Worker, closing: CancellationToken) {
     let shared = worker.shared.clone();
+    let mut suggesting: Option<Suggesting> = None;
     loop {
         while shared.inputs.lock().unwrap().is_empty() && !worker.has_news() {
             let job = shared.jobs.lock().unwrap().pop_front();
             if let Some(job) = job {
+                stop(&mut suggesting).await;
                 if let Job::Compact = job {
                     if worker.messages.is_empty() {
                         shared
@@ -807,19 +813,29 @@ async fn work(mut worker: Worker, closing: CancellationToken) {
                 continue;
             }
             tokio::select! {
-                () = closing.cancelled() => return,
+                () = closing.cancelled() => return stop(&mut suggesting).await,
                 () = shared.wake.notified() => {}
             }
         }
+        // The model is free again before the turn needs it.
+        stop(&mut suggesting).await;
         if closing.is_cancelled() {
             return;
         }
-        turn(&mut worker, &closing, false).await;
+        if turn(&mut worker, &closing, false).await {
+            suggesting = worker.suggest(&closing).await;
+        }
     }
 }
 
-/// Works on what the user wrote, or summarizes the conversation.
-async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
+async fn stop(suggesting: &mut Option<Suggesting>) {
+    if let Some(suggesting) = suggesting.take() {
+        suggesting.stop().await;
+    }
+}
+
+/// Works on what the user wrote, or summarizes the conversation. Returns whether it was completed.
+async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -> bool {
     let shared = worker.shared.clone();
     {
         let cancel = closing.child_token();
@@ -853,12 +869,14 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
         shared.turn.lock().unwrap().take();
         shared.approvals.lock().unwrap().clear();
         let used = worker.used_since(before);
+        let completed = status == TurnStatus::Completed;
         shared.hub.emit(Event::TurnCompleted {
             turn_id,
             status,
             usage: used.usage,
             cost_usd: used.known_cost(),
         });
+        completed
     }
 }
 
@@ -868,5 +886,7 @@ mod agent_tests;
 mod auto_tests;
 #[cfg(test)]
 mod copy_tests;
+#[cfg(test)]
+mod suggest_tests;
 #[cfg(test)]
 mod tests;

@@ -60,12 +60,33 @@ impl Worker {
             return Checked::Unsure("The call is too long to be checked".into());
         }
         let call = format!("{kind}:\n{}\n{call}", prepared.title);
-        if self.checked.lock().unwrap().contains(&call) {
+        let is_known = || self.checked.lock().unwrap().contains(&call);
+        if is_known() {
+            return Checked::Fine;
+        }
+        // An agent's task was written by a model, so only what the person wrote counts.
+        let parent = self.config.parent.as_ref();
+        let parent = parent.and_then(|parent| Weak::upgrade(&parent.shared));
+        let model = match &self.config.auto.model {
+            Some(model) => model.clone(),
+            None => parent.as_ref().unwrap_or(&self.shared).model().0,
+        };
+        let _turn = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Checked::Stopped,
+            turn = self.asker.turn_to_check(&model) => turn,
+        };
+        // The same call may have been checked in the meantime.
+        if is_known() {
             return Checked::Fine;
         }
         let message = "Checking whether this needs you".to_owned();
         self.shared.emit(Event::Activity { message });
-        let answer = tokio::time::timeout(TIME_LIMIT, self.ask_about(&call, cancel)).await;
+        let answer = tokio::time::timeout(
+            TIME_LIMIT,
+            self.ask_about(&call, &model, parent.as_deref(), cancel),
+        )
+        .await;
         match answer {
             Ok(Ok(Some(answer))) => match verdict(&answer) {
                 Ok(()) => {
@@ -83,12 +104,11 @@ impl Worker {
     async fn ask_about(
         &self,
         call: &str,
+        model: &str,
+        parent: Option<&Shared>,
         cancel: &CancellationToken,
     ) -> Result<Option<String>, String> {
-        // An agent's task was written by a model, so only what the person wrote counts.
-        let parent = self.config.parent.as_ref();
-        let parent = parent.and_then(|parent| Weak::upgrade(&parent.shared));
-        let person = parent.as_ref().unwrap_or(&self.shared);
+        let person = parent.unwrap_or(&self.shared);
         let mut text = format!(
             "Project folder: {}\n\n<person>\n{}\n</person>\n",
             self.config.context.root.display(),
@@ -111,20 +131,18 @@ impl Worker {
         }
         text.push_str(&format!("\n<call>\n{call}\n</call>\n\nALLOW or ASK?"));
         let messages = [Message::user(vec![Block::Text { text }])];
-        let model = match &self.config.auto.model {
-            Some(model) => model.clone(),
-            None => person.model().0,
-        };
         let question = Question {
             // It takes the place in front of the server that the thread has.
             name: &self.session_id,
-            model: &model,
+            model,
             effort: Effort::Low,
             system: prompt::CHECK,
             tools: &[],
             messages: &messages,
             max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_CHECK,
+            gives_way: false,
+            comes_back: true,
         };
         let reply = self
             .asker

@@ -7,8 +7,10 @@ import type {
   Effort,
   Event,
   EventEnvelope,
+  FollowUp,
   Mode,
   NoticeLevel,
+  SessionInfo,
   ToolStatus,
   TurnStatus,
 } from "./api";
@@ -34,6 +36,7 @@ export type Entry = { id: string } & (
   | { kind: "compacted"; summary: string }
   | { kind: "restored"; files: string[]; text: string }
   | { kind: "merged"; files: string[]; conflicts: boolean }
+  | { kind: "follow_ups"; tasks: FollowUp[] }
   | { kind: "turn"; status: TurnStatus; seconds: number; costUsd?: number | null }
 );
 
@@ -84,6 +87,8 @@ export interface SessionView {
   turns: Turn[];
   /** The turn that started last. */
   turnId: string;
+  /** What the user could write next, as Pony suggests it. */
+  next: string | null;
   /** Whether the last undo can be taken back. */
   canRedo: boolean;
 }
@@ -108,6 +113,7 @@ export const emptyView: SessionView = {
   queued: [],
   turns: [],
   turnId: "",
+  next: null,
   canRedo: false,
 };
 
@@ -169,10 +175,12 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       break;
     case "compacted":
       view.contextUsed = 0;
+      view.next = null;
       entries.push({ id, kind: "compacted", summary: event.summary });
       break;
     case "files_restored": {
       const { files, conversation, redo } = event;
+      view.next = null;
       const text = describeReturn(view, event);
       if (redo) view.canRedo = false;
       else if (event.before) view.canRedo = true;
@@ -199,6 +207,7 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
     case "turn_started":
       view.workingSince = at_ms;
       view.turnId = event.turn_id;
+      view.next = null;
       view.activity = "";
       break;
     case "item_started":
@@ -296,6 +305,10 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
     }
     case "aside_delta":
       view.asides = view.asides.map((one) => (one.id === event.id ? { ...one, answer: one.answer + event.text } : one));
+      break;
+    case "suggested":
+      view.next = event.next ?? null;
+      if (event.tasks?.length) entries.push({ id, kind: "follow_ups", tasks: event.tasks });
       break;
     case "notice":
       entries.push({ id, kind: "notice", level: event.level, text: event.message });
@@ -410,6 +423,12 @@ export function running(agents: AgentInfo[], background: BackgroundCommand[]) {
     agents: agents.filter(({ state }) => isActive(state)),
     commands: background.filter(({ end }) => end == null),
   };
+}
+
+/** The session that does some suggested work. A session shows the start of its first message. */
+export function startedFor(task: FollowUp, cwd: string, sessions: SessionInfo[]): SessionInfo | undefined {
+  const preview = [...task.prompt].slice(0, 80).join("");
+  return sessions.find((session) => session.cwd === cwd && session.preview === preview);
 }
 
 const EXTENSIONS =

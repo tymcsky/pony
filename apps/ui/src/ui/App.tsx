@@ -70,6 +70,7 @@ const KEYS: [string, string][] = [
   ["Ctrl+Shift+Tab", "Previous session"],
   ["Esc", "Stop the current work"],
   ["Shift+Tab", "Next permission mode"],
+  ["Tab", "Take the message that Pony suggests"],
   ["↑", "Your earlier messages, in an empty prompt box"],
   ["1 to 9", "Pick from an open menu"],
   ["Ctrl+Enter", "Allow once, or send the review comments"],

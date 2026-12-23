@@ -339,6 +339,7 @@ impl Session {
             models: self.settings.models.clone(),
             max_requests: self.options.max_turns,
             auto: self.settings.auto.clone(),
+            suggestions: self.settings.suggestions,
             cost_limits: self.settings.cost_limits,
             agents: agents
                 .enabled

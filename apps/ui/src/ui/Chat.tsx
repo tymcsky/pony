@@ -23,6 +23,7 @@ import { countLines } from "../diff";
 import { type Entry, groupRows, type Row, type SessionView, splitGithub, summarize, type ToolEntry } from "../session";
 import { copy, type Detail, openAgent, useStore } from "../store";
 import { Diff, LineCounts } from "./Diff";
+import { FollowUps } from "./FollowUps";
 import { GoBack } from "./GoBack";
 import { Markdown } from "./Markdown";
 import { duration, IconButton, shortNumber } from "./parts";
@@ -240,6 +241,8 @@ const RowView = memo(
             <pre>{row.files.join("\n")}</pre>
           </details>
         );
+      case "follow_ups":
+        return session ? <FollowUps session={session} tasks={row.tasks} /> : null;
       case "restored":
         return (
           <details className="event">

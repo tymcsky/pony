@@ -13,6 +13,7 @@ import type {
   Editor,
   Effort,
   FileData,
+  FollowUp,
   ImageData,
   Mode,
   Notification,
@@ -565,6 +566,21 @@ export async function sendMessage(text: string, attached: Partial<Omit<Draft, "t
     openSession(id);
   }
   return sendTo(id, text, attached);
+}
+
+/** Starts a session for work that Pony suggested, like the one it comes from. The user stays where they are. */
+export async function startFollowUp(from: string, { title, prompt }: FollowUp) {
+  const { sessions, views } = get();
+  const origin = sessions[from];
+  if (!origin) return;
+  const { model, effort, mode } = views[from]?.lastSeq ? views[from] : origin;
+  await attempt(async () => {
+    const session = await call("sessions/start", { cwd: origin.cwd, mode, model, effort, copy: origin.copy != null });
+    const { session_id } = session;
+    set((state) => ({ sessions: { ...state.sessions, [session_id]: state.sessions[session_id] ?? session } }));
+    await call("sessions/send", { session_id, command: { type: "rename", name: title } });
+    await call("sessions/send", { session_id, command: { type: "send_message", text: prompt } });
+  });
 }
 
 /** Sends a message to a session or an agent. Returns whether it was sent. */

@@ -25,6 +25,8 @@ pub enum Step {
     Fail(bool),
     /// The server answers with an error.
     Refuse(&'static str),
+    /// Takes a moment to answer.
+    Late(&'static str),
     /// Answers once this many requests came to the same point.
     Meet(Arc<tokio::sync::Barrier>, &'static str),
 }
@@ -41,6 +43,8 @@ pub struct Script {
     /// What the server says about pictures.
     pub sees: Mutex<Option<bool>>,
     pub requests: Mutex<Vec<Vec<Message>>>,
+    /// How many late answers are being written now, and how many there were at most.
+    pub late: Mutex<(usize, usize)>,
 }
 
 #[async_trait]
@@ -106,6 +110,16 @@ impl Provider for Script {
             Step::Meet(barrier, text) => {
                 barrier.wait().await;
                 parts.send(StreamPart::Text(text.into())).unwrap();
+                (vec![Block::Text { text: text.into() }], Stop::EndTurn)
+            }
+            Step::Late(text) => {
+                {
+                    let mut late = self.late.lock().unwrap();
+                    late.0 += 1;
+                    late.1 = late.1.max(late.0);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                self.late.lock().unwrap().0 -= 1;
                 (vec![Block::Text { text: text.into() }], Stop::EndTurn)
             }
             Step::Stop(stop, content) => (content, stop),
@@ -216,6 +230,7 @@ impl Fixture {
             models: BTreeMap::new(),
             max_requests: None,
             auto: AutoSettings::default(),
+            suggestions: false,
             cost_limits: CostLimits::default(),
             agents: None,
             copy: None,

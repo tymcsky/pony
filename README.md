@@ -51,6 +51,13 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
+When Pony is done, it suggests what you could write next. Tab puts that into the prompt box, and in the
+app a click does too. If Pony came across other work, such as a bug in another place, it lists that
+below its answer. **Start** in the app, or `/follow-up 1` in the terminal, begins a session of its own
+with it. Both come from one short request to the model of the session, which knows the conversation already. A local
+model only gets this request while nothing else needs it, and Pony ends it as soon as you or another
+session do. `suggestions = false` in the settings turns it off.
+
 `/help` lists the commands, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
 there without changing anything. In the app, what it finds is a list that you go through: let Pony fix
@@ -112,7 +119,8 @@ pushes, publishes, changes something outside the project, could send data away, 
 asked for, and also if the check gives no clear answer. Your `ask` and `deny` rules, files that
 usually hold secrets, and `.git` and `.pony` are never left to it. It is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
-request. `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
+request. On a local server it takes the place of a conversation for a moment, so give the server
+[room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
 
 ```toml
 [auto]
@@ -604,6 +612,16 @@ args = ["-m", "small.gguf", "--jinja", "-c", "65536", "--parallel", "2", "--port
 llama-server shares its context between the conversations that it works on at once. With `-c 65536`
 and `--parallel 2`, each one has 32K tokens. More sub-agents than `--parallel` allows only wait, so a
 higher `agents.max_running` does not make them faster.
+
+#### How many conversations a local server keeps
+
+llama-server keeps only as many conversations ready as `--parallel` says. The main conversation, each
+agent and the checks of `auto` mode take turns there. The others wait in normal memory, up to
+`--cache-ram` (in MiB, 8192 if you do not set it). If that is too small, the server drops the oldest
+one, and has to read all of it again later, which can take many seconds. Its log then says `making
+room for prompt cache entry` with the size of what it dropped. Give it room for the main conversation
+and all agents that work at once, for example `--cache-ram 8192` if each one takes 2 GB, as long as
+the computer has that much memory free. This does not use graphics memory.
 
 A model that can see also needs its file for pictures, which is often called `mmproj-….gguf`. Choose
 it in the settings of the model, or add `--mmproj <file>` to the command. The file takes graphics
