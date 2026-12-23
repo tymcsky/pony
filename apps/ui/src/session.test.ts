@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Aside, Event, EventEnvelope, Item, SessionInfo } from "./api";
-import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, startedFor, summarize, type ToolEntry, turnOf } from "./session";
+import { applyEvents, doer, emptyView, firstMessage, groupRows, localAddresses, namedFile, splitGithub, splitQuestion, startedFor, summarize, type ToolEntry, turnOf, wasSent } from "./session";
 
 let seq = 0;
 const envelope = (event: Event, at_ms = 0): EventEnvelope => ({ thread_id: "t", seq: ++seq, at_ms, event });
@@ -205,6 +205,9 @@ test("suggestions last until the next turn, and the work stays in the chat", () 
   const undone = applyEvents(view, [envelope({ type: "files_restored", files: [], before: "", conversation: true, redo: false })]);
   expect(undone.next).toBeNull();
   expect(undone.entries).toMatchObject([{ kind: "restored" }]);
+  expect(wasSent(task, view)).toBe(false);
+  expect(wasSent(task, { ...view, queued: [task.prompt] })).toBe(true);
+  expect(wasSent(task, applyEvents(view, [envelope(user(task.prompt))]))).toBe(true);
   expect(run({ type: "suggested", next: "Go on" }).entries).toEqual([]);
 
   const session = (cwd: string, preview: string) => ({ session_id: cwd + preview.length, cwd, preview }) as SessionInfo;

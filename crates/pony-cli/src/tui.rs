@@ -523,14 +523,14 @@ impl App {
         }
     }
 
-    /// Shows the suggested work from this number on, with everything that a session would start with.
+    /// Shows the suggested work from this number on, with everything that Pony would be told.
     fn list_follow_ups(&mut self, first: usize) {
         let tasks = self.follow_ups.iter().enumerate().skip(first - 1);
         let tasks = tasks
             .map(|(at, FollowUp { title, prompt })| format!("{}. {title}\n   {prompt}\n", at + 1));
         let tasks: String = tasks.collect();
         self.info(&format!(
-            "Other work that Pony came across:\n{tasks}/follow-up <number> starts it in a new session."
+            "Other work that Pony came across:\n{tasks}/follow-up <number> does it here, and /follow-up <number> new in a new session."
         ));
     }
 
@@ -1020,7 +1020,7 @@ impl App {
                 self.editor.insert("\n");
             }
             KeyCode::Enter => return self.submit(thread),
-            KeyCode::Tab if let Some(next) = self.suggested() => {
+            KeyCode::Tab | KeyCode::Right if let Some(next) = self.suggested() => {
                 let next = next.to_owned();
                 self.editor.insert(&next);
             }
@@ -1164,11 +1164,19 @@ impl App {
                 true => self.info("Pony has suggested no other work in this session."),
                 false => self.list_follow_ups(1),
             },
-            ("follow-up", number) => {
-                let number = number.parse::<usize>().ok();
+            ("follow-up", argument) => {
+                let number = argument.strip_suffix(" new").unwrap_or(argument);
+                let is_here = number == argument;
+                let number = number.trim().parse::<usize>().ok();
                 let task = number.and_then(|number| self.follow_ups.get(number.checked_sub(1)?));
                 match task {
-                    Some(task) => return Next::FollowUp(task.prompt.clone()),
+                    Some(task) => {
+                        let prompt = task.prompt.clone();
+                        if !is_here {
+                            return Next::FollowUp(prompt);
+                        }
+                        self.say(&prompt, thread);
+                    }
                     None => self.notice(NoticeLevel::Error, "There is no work with this number."),
                 }
             }
