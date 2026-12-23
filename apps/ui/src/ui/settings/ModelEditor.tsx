@@ -65,7 +65,7 @@ export function ModelEditor({ name: before, table, isNew, onClose }: { name: str
       setFound({ text: describeError(error), bad: true });
     }
   };
-  const pick = async (field: "program" | "file" | "draft") => {
+  const pick = async (field: "program" | "file" | "draft" | "vision") => {
     const what = field === "program" ? { title: "Choose the server program", kind: "Programs", extensions: ["exe"] } : { title: "Choose a model", kind: "Models", extensions: ["gguf"] };
     const path = await attempt(() => call("app/pick_file", what));
     if (path) put({ [field]: path });
@@ -86,7 +86,7 @@ export function ModelEditor({ name: before, table, isNew, onClose }: { name: str
       )}
     </Row>
   );
-  const path = (field: "program" | "file" | "draft", label: string, hint?: string, placeholder?: string) => (
+  const path = (field: "program" | "file" | "draft" | "vision", label: string, hint?: string, placeholder?: string) => (
     <Row label={label} hint={hint} wide>
       {(id) => (
         <span className="path-field">
@@ -144,6 +144,12 @@ export function ModelEditor({ name: before, table, isNew, onClose }: { name: str
                 {(id) => <Select id={id} value={form.cache} onChange={(cache) => put({ cache })} options={[["", "Default, 16 bits"], ["f16", "16 bits"], ["q8_0", "8 bits"], ["q4_0", "4 bits"]]} />}
               </Row>
               {path("draft", "Draft model", "A small model that guesses ahead, which makes the large one faster. It needs graphics memory too.", "None")}
+              {path("vision", "File for pictures", "With it, a model that can see gets pictures and screenshots. It belongs to the model, and often has mmproj in its name.", "None")}
+              {form.vision && (
+                <Row label="Read pictures on" hint="The processor is slower, but needs no graphics memory for this.">
+                  {(id) => <Select id={id} value={form.visionOnProcessor ? "processor" : ""} onChange={(on) => put({ visionOnProcessor: on === "processor" })} options={[["", "The graphics card"], ["processor", "The processor"]]} />}
+                </Row>
+              )}
             </>
           )}
           {text("port", "Port", { number: true, placeholder: "8080", hint: "Models with the same port take turns." })}
