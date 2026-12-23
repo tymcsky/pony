@@ -130,7 +130,10 @@ mod tests {
 
     /// Puts a program there, and returns its path.
     pub(crate) fn add_program(folder: &Path, name: &str) -> PathBuf {
-        let path = folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        // Windows would keep a slash within a name that is joined as a whole.
+        let mut path = folder.to_owned();
+        path.extend(name.split('/'));
+        path.as_mut_os_string().push(std::env::consts::EXE_SUFFIX);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "").unwrap();
         #[cfg(unix)]
