@@ -67,6 +67,17 @@ pub struct Startable {
 struct Started {
     name: String,
     pid: u32,
+    /// Its file name. The system gives the numbers of processes to others later.
+    #[serde(default)]
+    program: String,
+}
+
+impl Started {
+    async fn runs(&self) -> bool {
+        let program = process::program_of(self.pid).await;
+        // Linux only knows the first 15 bytes.
+        program.is_some_and(|name| !name.is_empty() && self.program.starts_with(&name))
+    }
 }
 
 #[derive(Default)]
@@ -158,15 +169,16 @@ impl LocalServers {
 
     /// Notices servers that ended by themselves.
     fn check_children(&self) {
-        let ended: Vec<u16> = {
+        let ended: Vec<(u16, u32)> = {
             let mut state = self.state.lock().unwrap();
             let children = state.children.iter_mut();
             let ended = children.filter_map(|(port, child)| {
+                let pid = child.id().unwrap_or_default();
                 let runs = matches!(child.try_wait(), Ok(None));
-                (!runs).then_some(*port)
+                (!runs).then_some((*port, pid))
             });
-            let ended: Vec<u16> = ended.collect();
-            for port in &ended {
+            let ended: Vec<_> = ended.collect();
+            for (port, _) in &ended {
                 state.children.remove(port);
             }
             ended
@@ -174,28 +186,47 @@ impl LocalServers {
         if ended.is_empty() {
             return;
         }
-        let started = self.started();
-        for Started { name, .. } in ended.iter().filter_map(|port| started.get(port)) {
-            let log = self.log(name);
+        // Another process of Pony may have stopped it, and started something else there.
+        let is_ended = |port: &u16, started: &Started| ended.contains(&(*port, started.pid));
+        let started = self.started().into_iter();
+        for (_, Started { name, .. }) in started.filter(|(port, own)| is_ended(port, own)) {
+            let log = self.log(&name);
             let lines: Vec<_> = log.lines().filter(|line| !line.trim().is_empty()).collect();
             let why = match &lines[lines.len().saturating_sub(6)..] {
                 [] => "It ended without saying why.".into(),
                 last => last.join("\n"),
             };
             let mut state = self.state.lock().unwrap();
-            state.failed.insert(name.clone(), why);
+            state.failed.insert(name, why);
         }
-        self.change_started(|started| started.retain(|port, _| !ended.contains(port)));
+        self.change_started(|started| started.retain(|port, own| !is_ended(port, own)));
     }
 
     /// Forgets servers that another process of Pony started, and that no longer run.
     async fn check_others(&self, silent: &[u16]) {
         for (port, started) in self.started() {
             let is_own = self.state.lock().unwrap().children.contains_key(&port);
-            if !is_own && silent.contains(&port) && !process::is_alive(started.pid).await {
+            if !is_own && silent.contains(&port) && !started.runs().await {
                 self.change_started(|all| drop(all.remove(&port)));
             }
         }
+    }
+
+    /// Keeps other processes of Pony from starting or stopping a server at the same time. It ends
+    /// with the file.
+    async fn lock(&self) -> Result<File, String> {
+        let broken =
+            |error: std::io::Error| format!("Cannot use {}: {error}", self.folder.display());
+        fs::create_dir_all(&self.folder).map_err(broken)?;
+        let file = File::create(self.folder.join("lock")).map_err(broken)?;
+        let deadline = Instant::now() + 2 * STOP_LIMIT;
+        while file.try_lock().is_err() {
+            if Instant::now() >= deadline {
+                return Err("Another Pony is still starting or stopping a model.".into());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(file)
     }
 
     /// What runs, for all of these models.
@@ -255,12 +286,20 @@ impl LocalServers {
     }
 
     /// Starts the server of a model, in place of the one that is at its address. Returns once the
-    /// program runs. Loading the model takes longer, which [`LocalServers::status`] shows. The
-    /// server does not see the variables in `hidden`.
+    /// program runs. Loading the model takes longer, which [`LocalServers::status`] shows. If the
+    /// model is loading already, that goes on. The server does not see the variables in `hidden`.
     pub async fn start(&self, model: &Startable, hidden: &[String]) -> Result<(), String> {
         let port = port(&model.url)?;
         let _changing = self.changing.lock().await;
+        let _lock = self.lock().await?;
         self.check_children();
+        if let Some(started) = self.started().get(&port)
+            && started.name == model.name
+            && started.runs().await
+            && !matches!(self.ask(&model.url).await, Answer::Ready(_))
+        {
+            return Ok(());
+        }
         let program = model.server.program.as_deref().unwrap_or(DEFAULT_PROGRAM);
         let path = which::which(program)
             .map_err(|_| format!("There is no program {program}. Choose where it is."))?;
@@ -292,6 +331,7 @@ impl LocalServers {
         let started = Started {
             name: model.name.clone(),
             pid: child.id().unwrap_or_default(),
+            program: file_name(&path.to_string_lossy()).into(),
         };
         self.change_started(|all| drop(all.insert(port, started)));
         let mut state = self.state.lock().unwrap();
@@ -304,6 +344,7 @@ impl LocalServers {
     pub async fn stop(&self, url: &str) -> Result<(), String> {
         let port = port(url)?;
         let _changing = self.changing.lock().await;
+        let _lock = self.lock().await?;
         self.end(port).await
     }
 
@@ -317,6 +358,11 @@ impl LocalServers {
                 process::end(pid).await?;
             }
             let _ = tokio::time::timeout(STOP_LIMIT, child.wait()).await;
+        } else if let Some(own) = &own
+            && own.runs().await
+        {
+            // Another process of Pony started it.
+            process::end(own.pid).await?;
         }
         let deadline = Instant::now() + STOP_LIMIT;
         let mut asked = None;
@@ -482,6 +528,9 @@ mod tests {
             eprintln!("not enough memory");
             std::process::exit(1);
         }
+        if file == "slow" {
+            std::thread::sleep(Duration::from_secs(60));
+        }
         let listener = TcpListener::bind(("127.0.0.1", port.parse().unwrap())).unwrap();
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -566,6 +615,31 @@ mod tests {
         later.stop(&models[1].url).await.unwrap();
         assert!(process::listening(port).await.unwrap().is_none());
         assert_eq!(later.status(&models).await[1].state, Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_loads_is_not_started_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let [first, second] = [(); 2].map(|()| LocalServers::new(folder.path().into()));
+        let port = free_port();
+        let models = [model("slow", port, "slow"), model("other", port, "x")];
+        first.start(&models[0], &[]).await.unwrap();
+        let pid = first.started()[&port].pid;
+        second.start(&models[0], &[]).await.unwrap();
+        assert_eq!(second.started()[&port].pid, pid);
+        assert_eq!(first.status(&models).await[0].state, LocalState::Starting);
+        // It does not listen yet, but has to go all the same.
+        second.start(&models[1], &[]).await.unwrap();
+        for _ in 0..50 {
+            if process::program_of(pid).await.is_none() {
+                let wanted = [LocalState::Stopped, LocalState::Running];
+                let status = wait_for(&first, &models, wanted).await;
+                assert_eq!(status[0].problem, None);
+                return second.stop(&models[1].url).await.unwrap();
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the first server goes on");
     }
 
     #[tokio::test]
