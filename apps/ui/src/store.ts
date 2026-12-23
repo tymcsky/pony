@@ -355,10 +355,12 @@ function receive(notification: Notification) {
 }
 
 function sessionChanged(session: SessionInfo) {
-  const { sessions, active } = get();
+  const { sessions, views, active } = get();
   const id = session.session_id;
   const before = sessions[id];
   set({ sessions: { ...sessions, [id]: session } });
+  // Another client had it loaded again, such as for new settings. Its events come from there now.
+  if (session.loaded && before?.loaded === false && views[id]) void followAgain(id);
   const away = id !== active || !document.hasFocus();
   if (session.state === "idle" && outdated.has(id) && !get().settingsPage) void renew(id);
   const did = before?.github;
@@ -448,6 +450,12 @@ async function follow(id: string) {
   flush();
 }
 
+/** Goes on with what is shown after a session was loaded again, also for its agents. */
+async function followAgain(id: string) {
+  const shown = (get().views[id]?.agents ?? []).filter((agent) => get().views[agent.id]);
+  await attempt(() => Promise.all([id, ...shown.map((agent) => agent.id)].map(follow)));
+}
+
 export function openSession(id: string | null) {
   closeSettings();
   set({ projectPage: null, projectFile: null });
@@ -460,7 +468,8 @@ export function openSession(id: string | null) {
     void refreshChanges(placeOf(session));
     void loadProject(session.cwd);
   }
-  if (get().views[id]) lookAtPull();
+  // It can have been closed since it was shown, such as when it was archived.
+  if (get().views[id] && session?.loaded) lookAtPull();
   else void attempt(() => subscribe(id)).then(lookAtPull);
 }
 
@@ -505,9 +514,8 @@ async function renew(id: string) {
   outdated.delete(id);
   await attempt(async () => {
     const session = await call("sessions/open", { session_id: id });
-    // The numbers of its events can start again.
-    set(({ sessions, views }) => ({ sessions: { ...sessions, [id]: session }, views: { ...views, [id]: emptyView } }));
-    await follow(id);
+    set(({ sessions }) => ({ sessions: { ...sessions, [id]: session } }));
+    await followAgain(id);
   });
 }
 
@@ -548,7 +556,12 @@ function refreshChangesSoon(cwd: string) {
 }
 
 export function send(id: string, command: Command) {
-  return attempt(() => call("sessions/send", { session_id: id, command }));
+  return attempt(() => deliver(id, command));
+}
+
+async function deliver(id: string, command: Command) {
+  if (get().sessions[id]?.loaded === false) await subscribe(id);
+  await call("sessions/send", { session_id: id, command });
 }
 
 /** The message that each session goes back to. It goes into the prompt box, to be changed. */
@@ -631,7 +644,7 @@ export async function sendTo(session: string, text: string, attached: Partial<Om
   queue((queued) => [...queued, text]);
   try {
     const command: Command = { type: "send_message", text, ...attached };
-    await call("sessions/send", { session_id: session, command });
+    await deliver(session, command);
     return true;
   } catch (error) {
     queue((queued) => queued.filter((_, at) => at !== queued.lastIndexOf(text)));
