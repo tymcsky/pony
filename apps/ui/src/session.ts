@@ -14,7 +14,7 @@ import type {
   ToolStatus,
   TurnStatus,
 } from "./api";
-import { type Finding, findingsOf, joinFindings } from "./review";
+import { type Finding, findingsOf, joinFindings, listIn } from "./review";
 
 export type Entry = { id: string } & (
   | { kind: "user"; text: string; images: number; files: string[] }
@@ -242,8 +242,7 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
             kind: "tool",
             ...{ tool, title, input, status, output, diff, startedAt, endedAt },
           };
-          const tasks = (input as { tasks?: Task[] } | null)?.tasks;
-          if (tool === "update_tasks" && Array.isArray(tasks)) view.tasks = tasks;
+          if (tool === "update_tasks" && status !== "failed") view.tasks = tasksOf(input) ?? view.tasks;
           if (tool === "report_findings" && status === "succeeded") {
             if (at >= 0) entries.splice(at, 1);
             addFindings(entries, item.id, findingsOf(item.id, input));
@@ -326,6 +325,14 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       break;
     }
   }
+}
+
+/** The steps in the input of a call. `undefined` if it is not checked yet and has something else. */
+function tasksOf(input: unknown): Task[] | undefined {
+  const tasks = listIn(input, "tasks");
+  if (!tasks.every((task) => typeof task?.title === "string")) return undefined;
+  // Some models know the last status by this name, and Pony takes it too.
+  return tasks.map((task) => ({ ...task, status: task.status === "completed" ? "done" : task.status }));
 }
 
 /** One turn has one review, also if the model reports its findings in several calls. */

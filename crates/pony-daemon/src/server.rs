@@ -28,6 +28,10 @@ use crate::{Listener, socket::Stream};
 /// Images are the largest thing that a client sends.
 const MAX_LINE_BYTES: u64 = 64 * 1024 * 1024;
 const IDLE_CHECK: Duration = Duration::from_secs(5);
+/// How often in a row a client can fail to connect, such as while too many files are open, before
+/// the process ends. That would stop the work of all sessions.
+const ACCEPT_TRIES: u32 = 50;
+const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
 
 /// What the background process does. The errors are messages for the user.
 #[async_trait]
@@ -67,13 +71,20 @@ pub async fn serve(
     let shutdown = Arc::new(Notify::new());
     let mut check = tokio::time::interval(IDLE_CHECK.min(idle));
     let mut last_used = Instant::now();
+    let mut failures = 0;
     let result = loop {
         tokio::select! {
             stream = listener.accept() => {
                 let stream = match stream {
                     Ok(stream) => stream,
-                    Err(error) => break Err(error),
+                    Err(error) if failures >= ACCEPT_TRIES => break Err(error),
+                    Err(_) => {
+                        failures += 1;
+                        tokio::time::sleep(ACCEPT_PAUSE).await;
+                        continue;
+                    }
                 };
+                failures = 0;
                 last_used = Instant::now();
                 clients.fetch_add(1, Ordering::Relaxed);
                 let (service, clients) = (service.clone(), clients.clone());

@@ -36,6 +36,15 @@ test("streamed text is replaced by its final form", () => {
   expect(view.entries).toMatchObject([{ text: "Hello" }]);
 });
 
+test("lists that a model wrote as texts are read too", () => {
+  const call = (id: string, name: string, input: unknown): Event => done({ ...tool(id, name), input, status: "succeeded" } as Item);
+  const tasks = JSON.stringify([{ title: "Look", status: "completed" }]);
+  const findings = JSON.stringify([{ title: "Wrong", detail: "It is.", severity: "low" }]);
+  const view = run(call("a", "update_tasks", { tasks }), call("b", "report_findings", { findings }), call("c", "update_tasks", { tasks: [1] }));
+  expect(view.tasks).toEqual([{ title: "Look", status: "done" }]);
+  expect(view.entries).toContainEqual(expect.objectContaining({ kind: "review", findings: [expect.objectContaining({ title: "Wrong" })] }));
+});
+
 test("text from GitHub is told apart", () => {
   expect(splitGithub("Fix it.\n\n<github>\nlog <b>\n</github>")).toEqual([
     { text: "Fix it.", github: false },

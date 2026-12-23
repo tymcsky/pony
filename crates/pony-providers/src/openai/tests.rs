@@ -31,6 +31,10 @@ fn end(reason: &str) -> Value {
 }
 
 fn body(messages: &[Message], model: &str, first_party: bool) -> Value {
+    limited_body(messages, model, first_party, None)
+}
+
+fn limited_body(messages: &[Message], model: &str, first_party: bool, max: Option<u64>) -> Value {
     let tools = [ToolSpec {
         name: "read_file".into(),
         description: "Reads".into(),
@@ -42,7 +46,7 @@ fn body(messages: &[Message], model: &str, first_party: bool) -> Value {
         system: "Be kind.",
         tools: &tools,
         messages,
-        max_output: None,
+        max_output: max,
         tuning: Tuning::default(),
     };
     request_body(&request, first_party, NAME)
@@ -151,6 +155,14 @@ fn only_openai_gets_an_effort() {
     assert_eq!(effort("o3", true), "xhigh");
     assert_eq!(effort("gpt-4o", true), Value::Null);
     assert_eq!(effort("gpt-5.4", false), Value::Null);
+}
+
+#[test]
+fn a_limit_has_another_name_at_openai() {
+    let body = |own| limited_body(&[], "m", own, Some(500));
+    assert_eq!(body(true)["max_completion_tokens"], 500);
+    assert_eq!(body(true).get("max_tokens"), None);
+    assert_eq!(body(false)["max_tokens"], 500);
 }
 
 #[test]

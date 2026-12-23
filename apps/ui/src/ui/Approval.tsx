@@ -19,6 +19,9 @@ const QUESTIONS: Record<string, string> = {
   present_plan: "Go ahead with this plan?",
 };
 
+// The card goes away with the answer. It only stays if the answer did not arrive, and then the
+// buttons have to work again.
+
 /** A question of the model with choices, rather than for a permission. */
 export function QuestionCard({ session, approval, more }: { session: string; approval: Approval; more: number }) {
   const [ready, setReady] = useState(false);
@@ -31,7 +34,7 @@ export function QuestionCard({ session, approval, more }: { session: string; app
   const decide = (decision: Decision) => {
     if (!ready) return;
     setReady(false);
-    void answer(session, approval.id, decision);
+    void answer(session, approval.id, decision).then(() => setReady(true));
   };
   return (
     <div className="approval question" role="group" aria-label="Pony asks a question">
@@ -87,12 +90,12 @@ export function ApprovalCard({ session, approval, more }: { session: string; app
   const decide = (type: "allow" | "allow_for_session") => {
     if (!ready) return;
     setReady(false);
-    void answer(session, approval.id, { type });
+    void answer(session, approval.id, { type }).then(() => setReady(true));
   };
   const decline = () => {
     if (!ready) return;
     setReady(false);
-    void answer(session, approval.id, { type: "deny", reason: reason.trim() || null });
+    void answer(session, approval.id, { type: "deny", reason: reason.trim() || null }).then(() => setReady(true));
   };
   // Ctrl+Enter allows once, from anywhere but the field for the reason.
   useEffect(() => {
