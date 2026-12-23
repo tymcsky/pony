@@ -471,6 +471,7 @@ impl Worker {
             let last = clip(&self.last_input, 4_000);
             text.push_str(&format!("\nThe person's last message was:\n{last}\n"));
         }
+        text.push_str(&self.steer.before());
         text.push_str(&self.recent());
         text.push_str(&self.steer.state());
         if let Some(agents) = &self.config.agents {
@@ -602,6 +603,7 @@ impl Worker {
         self.steer.can_report = self.tools.contains_key(REPORT);
         self.steer.can_list =
             self.tools.contains_key("update_tasks") && self.config.parent.is_none();
+        self.looks.begin_turn();
         // Agents have only their part, so what they did is checked as a whole later.
         let can_open = self.tools.contains_key(APP_TOOLS[0]) && self.config.parent.is_none();
         if self.messages.is_empty() {
@@ -725,6 +727,20 @@ impl Worker {
                                 .into(),
                         );
                     }
+                    if self.steer.take_round_done()
+                        && self.has_requests(requests)
+                        && self.wants_look_in_between()
+                    {
+                        requests += 1;
+                        match self.look_at_result(true, cancel).await {
+                            Finish::Done => {}
+                            Finish::Stopped => {
+                                self.push(Message::user(results))?;
+                                return Ok(TurnStatus::Interrupted);
+                            }
+                            Finish::Open(note) => self.notes.push(note),
+                        }
+                    }
                     match course {
                         Course::Fine => {}
                         Course::Note(note) => self.notes.push(note),
@@ -775,13 +791,13 @@ impl Worker {
                         results = vec![Block::Text { text }];
                         continue;
                     }
-                    let has_requests = self
-                        .config
-                        .max_requests
-                        .is_none_or(|max| requests + 1 < max);
-                    if !waits && !cut_off && has_requests && self.wants_look(text.trim()) {
+                    if !waits
+                        && !cut_off
+                        && self.has_requests(requests)
+                        && self.wants_look(text.trim())
+                    {
                         requests += 1;
-                        match self.look_at_result(cancel).await {
+                        match self.look_at_result(false, cancel).await {
                             Finish::Done => {}
                             Finish::Stopped => return Ok(TurnStatus::Interrupted),
                             Finish::Open(note) => {
@@ -827,6 +843,11 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Whether there may be a request for a check, and one more to go on after it.
+    fn has_requests(&self, made: u32) -> bool {
+        self.config.max_requests.is_none_or(|max| made + 1 < max)
     }
 
     /// Checks whether another request may be made. A limit for the cost asks the user. Returns
@@ -1008,7 +1029,8 @@ impl Worker {
             // A summary keeps this, so the model still finds the files afterwards.
             let asked = attachments::mention(&input.text, files);
             if self.steer.asked(&asked) {
-                self.looks = Looks::starting_at(self.messages.len());
+                self.looks.begin_request(self.messages.len());
+                self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());
                 }

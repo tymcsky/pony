@@ -117,6 +117,11 @@ impl ToolContext {
         self.sees.store(sees, Ordering::Relaxed);
     }
 
+    /// The model has finished its work, so the person may use what it left open.
+    pub async fn leave_apps_open(&self) {
+        self.apps.leave_to_person().await;
+    }
+
     fn mark_seen(&self, path: &Path, bytes: Vec<u8>) {
         self.seen.lock().unwrap().insert(path.into(), bytes);
     }

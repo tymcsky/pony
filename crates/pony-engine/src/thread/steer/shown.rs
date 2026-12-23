@@ -13,7 +13,8 @@ const NOT_OPENED: &str = "You changed what a person sees or uses, but you have n
 const NOT_USED: &str = "You opened what you changed, but you did not use it. That shows only that it \
                         starts. Go now with use_app to what you changed, use it as a person would, \
                         and see that it has its effect. Fix what is wrong. Then answer, and say what \
-                        you tried. If it cannot be used here, say what you did not try.";
+                        you tried. A click that missed does not mean that it cannot be used: \
+                        look where it is in the picture, or try the keys.";
 
 /// What a project makes that can be opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
