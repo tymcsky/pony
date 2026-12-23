@@ -45,7 +45,7 @@ pub enum Request {
         /// Whether the session gets its own copy of the project.
         #[serde(default)]
         copy: bool,
-        /// The [`Project`] that it belongs to.
+        /// The [`Project`] that it belongs to. The one of the folder if it is missing.
         #[serde(default)]
         project: Option<String>,
     },
@@ -93,8 +93,8 @@ pub enum Request {
     /// Marks a session as one that lists can leave out, or takes the mark away.
     #[serde(rename = "sessions/archive")]
     Archive { session_id: String, archived: bool },
-    /// Puts sessions into a [`Project`], or takes them out of the one that they are in. They keep
-    /// their folder.
+    /// Puts sessions into a [`Project`], or into the one of their folder if none is named. They
+    /// keep their folder.
     #[serde(rename = "sessions/move")]
     Move {
         session_ids: Vec<String>,
@@ -107,7 +107,8 @@ pub enum Request {
     /// The projects that the user has set up. The answer is a list of [`Project`].
     #[serde(rename = "projects/list")]
     Projects {},
-    /// Adds a project, or changes one. The answer is the [`Project`].
+    /// Adds a project, or changes one. The first that the user makes for a folder takes the place
+    /// of the one that Pony made there. The answer is the [`Project`].
     #[serde(rename = "projects/save")]
     SaveProject {
         /// The project to change. A new one if it is missing.
@@ -116,7 +117,7 @@ pub enum Request {
         project: ProjectText,
     },
     /// Deletes a project with its files, and pauses its scheduled tasks. The folder that it works
-    /// in stays as it is, and its sessions stay too, without a project.
+    /// in stays as it is, and its sessions go to the archive.
     #[serde(rename = "projects/delete")]
     DeleteProject { id: String },
     /// Adds a file that all sessions of a project can read, in place of one with the same name.

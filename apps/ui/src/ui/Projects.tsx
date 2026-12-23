@@ -2,7 +2,7 @@ import { ArrowLeft, Ellipsis, ExternalLink, FileText, FolderKanban, FolderOpen, 
 import { type DragEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Effort, FileContent, FileData, Mode, Project, ProjectFile, SessionInfo } from "../api";
 import { isPhone } from "../platform";
-import { canOpen, fileSize, isMarkdown, looseSessions } from "../projects";
+import { canOpen, fileSize, isMarkdown, latestProjects } from "../projects";
 import { loadSettings, useValues } from "../settingsStore";
 import { addProjectFiles, changeProject, closeProjects, deleteProject, deleteProjectFile, makeProject, moveSessions, openProjects } from "../projectStore";
 import {
@@ -63,7 +63,7 @@ function AllProjects() {
   const sessions = useStore((state) => state.sessions);
   const own = (project: Project) => Object.values(sessions).filter((session) => session.project === project.id && !session.archived);
   const latest = (project: Project) => Math.max(project.created_ms, ...own(project).map((session) => session.updated_ms));
-  const sorted = Object.values(projects).sort((a, b) => latest(b) - latest(a));
+  const sorted = latestProjects(projects, Object.values(sessions));
   return (
     <>
       <Header>
@@ -79,7 +79,7 @@ function AllProjects() {
           <p>
             A project is a folder with its own instructions and files. Each session in it knows them, and what Pony makes there, such as plans and reports, is kept for the next sessions.
           </p>
-          <p>{isPhone ? "You can make one on your computer." : "The sessions that you have stay where they are until you move them into a project."}</p>
+          <p>{isPhone ? "You can make one on your computer." : "Each folder that you work in gets one with its first session."}</p>
         </div>
       ) : (
         <ul className="project-cards">
@@ -128,16 +128,14 @@ function FolderChoice({ id, value, onChange }: { id: string; value: string; onCh
 }
 
 function NewProject() {
-  const { newProjectFolder, folder, sessions, projectList } = useStore();
-  const [cwd, setCwd] = useState(newProjectFolder ?? folder ?? "");
+  const folder = useStore((state) => state.folder);
+  const [cwd, setCwd] = useState(folder ?? "");
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
-  const [bring, setBring] = useState(true);
   const [busy, setBusy] = useState(false);
-  const loose = looseSessions(Object.values(sessions), cwd, projectList);
   const save = async () => {
     setBusy(true);
-    const made = await makeProject({ name: name.trim() || folderName(cwd), cwd, instructions }, bring ? loose.map((session) => session.session_id) : []);
+    const made = await makeProject({ name: name.trim() || folderName(cwd), cwd, instructions });
     if (!made) setBusy(false);
   };
   return (
@@ -153,11 +151,6 @@ function NewProject() {
         <Row label="Instructions" hint="Each new session of the project starts with them. You can change them later." wide>
           {(id) => <textarea id={id} rows={6} value={instructions} placeholder={PLACEHOLDER} onChange={(event) => setInstructions(event.target.value)} />}
         </Row>
-        {loose.length > 0 && (
-          <Row label={`Bring in the ${count(loose.length, "session")} of this folder`} hint="Otherwise they stay in the list under the name of the folder. You can move each one later.">
-            {(id) => <Toggle id={id} value={bring} onChange={setBring} />}
-          </Row>
-        )}
         <div className="form-buttons">
           <button type="button" className="primary" disabled={!cwd || busy} onClick={() => void save()}>
             Make the project
@@ -364,11 +357,9 @@ function FileList({ project, files, none }: { project: Project; files: ProjectFi
 
 function SessionList({ project }: { project: Project }) {
   const sessions = useStore((state) => state.sessions);
-  const projects = useStore((state) => state.projectList);
   const [all, setAll] = useState(false);
   const latest = (list: SessionInfo[]) => list.toSorted((a, b) => b.updated_ms - a.updated_ms);
   const own = latest(Object.values(sessions).filter((session) => session.project === project.id && !session.archived));
-  const loose = looseSessions(Object.values(sessions), project.cwd, projects).filter((session) => !session.archived);
   return (
     <Section title="Sessions">
       {own.length === 0 && <p className="nothing">None yet.</p>}
@@ -387,11 +378,6 @@ function SessionList({ project }: { project: Project }) {
         {!all && own.length > SHOWN_SESSIONS && (
           <button type="button" onClick={() => setAll(true)}>
             Show all {own.length}
-          </button>
-        )}
-        {!isPhone && loose.length > 0 && (
-          <button type="button" onClick={() => void moveSessions(loose.map((session) => session.session_id), project.id)}>
-            Bring in {count(loose.length, "other session")} of this folder
           </button>
         )}
       </div>
@@ -485,9 +471,8 @@ export function DeleteDialog() {
 /** Says exactly what goes and what stays. */
 function Delete({ project: { id, name, cwd, files } }: { project: Project }) {
   const sessions = useStore((state) => state.sessions);
-  const own = Object.values(sessions).filter((session) => session.project === id).length;
+  const own = Object.values(sessions).filter((session) => session.project === id && !session.archived).length;
   const [tasks, setTasks] = useState(0);
-  const [archived, setArchived] = useState(false);
   useEffect(() => {
     call("schedule/list", {}).then(
       (tasks) => setTasks(tasks.filter(({ task, enabled }) => enabled && task.project === id).length),
@@ -511,21 +496,16 @@ function Delete({ project: { id, name, cwd, files } }: { project: Project }) {
             <li>
               The instructions{files.length > 0 && ` and ${files.length === 1 ? "the file" : `all ${files.length} files`} in the project, yours and Pony's,`} are deleted for good.
             </li>
-            {own > 0 && <li>{own === 1 ? "Its session stays" : `Its ${own} sessions stay`} in the list, under the name of the folder.</li>}
+            {own > 0 && <li>{own === 1 ? "Its session goes" : `Its ${own} sessions go`} to the archive. You find {own === 1 ? "it" : "them"} again with “Show archived sessions”.</li>}
             {tasks > 0 && <li>{tasks === 1 ? "Its scheduled task is" : `Its ${tasks} scheduled tasks are`} paused.</li>}
           </ul>
-          {own > 0 && (
-            <Row label="Also archive the sessions" hint="You find them again with “Show archived sessions”.">
-              {(field) => <Toggle id={field} value={archived} onChange={setArchived} />}
-            </Row>
-          )}
           <footer className="form-buttons">
             <button
               type="button"
               className="danger"
               onClick={() => {
                 close();
-                void deleteProject(id, archived);
+                void deleteProject(id);
               }}
             >
               Delete the project
@@ -553,7 +533,7 @@ function Move({ ids }: { ids: string[] }) {
   return (
     <Dialog label="Move to a project" onClose={() => useStore.setState({ moving: null })}>
       {(close) => {
-        const go = (project: string | null) => {
+        const go = (project: string) => {
           close();
           if (project !== now) void moveSessions(ids, project);
         };
@@ -572,16 +552,11 @@ function Move({ ids }: { ids: string[] }) {
                   <FolderKanban size={16} /> <span className="cut">{name}</span> <small className="cut">{folderName(cwd)}</small>
                 </button>
               ))}
-              {now && (
-                <button type="button" onClick={() => go(null)}>
-                  <X size={16} /> Take it out of its project
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
                   close();
-                  openProjects("new", null, first?.cwd);
+                  openProjects("new");
                 }}
               >
                 <Plus size={16} /> New project

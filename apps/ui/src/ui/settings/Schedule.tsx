@@ -1,6 +1,7 @@
 import { FolderOpen, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { Mode, ScheduledTask, SessionInfo, TaskRun, TaskText, When } from "../../api";
+import { projectIn } from "../../projects";
 import { DAYS, dayOf, describeWhen, type Kind, kindOf, moment, split, type Unit, UNITS, WEEKDAYS } from "../../schedule";
 import { useValues } from "../../settingsStore";
 import { attempt, call, describeError, openSession, startWithComputer, useOwnProject, useProject, useStore } from "../../store";
@@ -129,10 +130,8 @@ function Run({ run: { at_ms, session_id, problem } }: { run: TaskRun }) {
 }
 
 function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (task: TaskText) => Promise<void>; onClose: () => void }) {
-  const known = useStore((state) => state.sessions);
   const shown = useProject();
   const shownProject = useOwnProject();
-  const projects = useStore((state) => state.projectList);
   const newMode = useStore((state) => state.mode);
   const values = useValues();
   const hasLocal = Object.values<{ server?: unknown }>(values.models ?? {}).some(({ server }) => server);
@@ -141,13 +140,13 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
   const [prompt, setPrompt] = useState(before?.prompt ?? "");
   const [name, setName] = useState(before?.name ?? "");
   const [cwd, setCwd] = useState(before?.cwd ?? shown ?? "");
+  const projects = useStore((state) => state.projectList);
   const [project, setProject] = useState((before ? before.project : shownProject?.id) ?? "");
-  // Both are in one list: a project has a folder of its own.
-  const own = projects[project];
-  const setPlace = (place: string) => {
-    const picked = projects[place];
-    setProject(picked ? place : "");
-    setCwd(picked?.cwd ?? place);
+  // A task of an older Pony names only the folder.
+  const own = projects[project] ?? projectIn(cwd, projects);
+  const setPlace = (id: string) => {
+    setProject(id);
+    setCwd(projects[id]?.cwd ?? id);
   };
   const [kind, setKind] = useState<Kind>(when ? kindOf(when) : "daily");
   const [time, setTime] = useState(when?.type === "daily" ? when.time : "09:00");
@@ -164,7 +163,6 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
 
   const firstLine = prompt.trim().split("\n")[0]!;
   const ownName = firstLine.length > 50 ? `${firstLine.slice(0, 49)}…` : firstLine;
-  const folders = [...new Set([cwd, ...Object.values(known).map((session) => session.cwd)])].filter(Boolean);
   const readWhen = (): When => {
     if (kind === "once") {
       if (!at) throw new Error("Choose a day and a time.");
@@ -183,7 +181,7 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
     setFound(null);
     try {
       if (!prompt.trim()) throw new Error("Write what Pony should do.");
-      if (!cwd) throw new Error("Choose a project folder.");
+      if (!cwd) throw new Error("Choose a project.");
       await onSave({ name: name.trim() || ownName, prompt: prompt.trim(), cwd: own?.cwd ?? cwd, project: own?.id ?? null, when: readWhen(), model: model || null, effort: before?.effort ?? null, mode, copy, start_model: startModel });
       onClose();
     } catch (error) {
@@ -193,7 +191,9 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
   };
   const pick = async () => {
     const picked = await attempt(() => call("app/pick_folder", {}));
-    if (picked) setPlace(picked);
+    if (!picked) return;
+    setProject("");
+    setCwd(picked);
   };
   return (
     <Section title={before ? "Change a task" : "New task"}>
@@ -201,13 +201,14 @@ function TaskForm({ before, onSave, onClose }: { before?: TaskText; onSave: (tas
         {(id) => <textarea id={id} rows={4} autoFocus={!before} value={prompt} placeholder="Look for packages with a newer version, and say which updates are safe." onChange={(event) => setPrompt(event.target.value)} />}
       </Row>
       <Row label="Name">{(id) => <input id={id} value={name} placeholder={ownName || "The start of the text"} onChange={(event) => setName(event.target.value)} />}</Row>
-      <Row label="Project or folder" hint={own?.cwd ?? cwd}>
+      <Row label="Project" hint={own?.cwd ?? cwd}>
         {(id) => (
           <>
             <Select
               id={id}
               value={own?.id ?? cwd}
-              options={[...Object.values(projects).map(({ id, name }): [string, string] => [id, `${name} (project)`]), ...folders.map((folder): [string, string] => [folder, folderName(folder)])]}
+              // A folder gets its project with the first session.
+              options={[...(own || !cwd ? [] : [[cwd, folderName(cwd)] as [string, string]]), ...Object.values(projects).map(({ id, name }): [string, string] => [id, name])]}
               onChange={setPlace}
             />
             <IconButton label="Choose another folder" onClick={() => void pick()}>

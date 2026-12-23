@@ -1,26 +1,26 @@
 // What the user does with their projects.
 import type { FileData, Project, ProjectText } from "./api";
 import { isPhone } from "./platform";
-import { textOf } from "./projects";
-import { archive, attempt, call, chooseProject, closeSettings, renewAll, useStore } from "./store";
+import { projectIn, textOf } from "./projects";
+import { attempt, call, chooseProject, closeSettings, openSession, renewAll, useStore } from "./store";
 
 /** Also after each change, because the terminal and the agent change them too. */
 export async function loadProjects() {
   // A computer with an older Pony does not know them.
   const projects = await call("projects/list", {}).catch((): Project[] => []);
   const projectList = Object.fromEntries(projects.map((project) => [project.id, project]));
-  const { project, projectPage } = useStore.getState();
+  const { project, projectPage, folder } = useStore.getState();
   useStore.setState({
     projectList,
-    project: project && projectList[project] ? project : null,
+    project: project && projectList[project] ? project : ((folder && projectIn(folder, projectList)?.id) ?? null),
     projectPage: projectPage && !["all", "new"].includes(projectPage) && !projectList[projectPage] ? "all" : projectPage,
   });
 }
 
 /** Shows all projects, the form for a new one, or one of them, with one of its files. */
-export function openProjects(projectPage = "all", projectFile: string | null = null, newProjectFolder: string | null = null) {
+export function openProjects(projectPage = "all", projectFile: string | null = null) {
   closeSettings();
-  useStore.setState({ projectPage, projectFile, newProjectFolder, drawer: false });
+  useStore.setState({ projectPage, projectFile, drawer: false });
   // The user may have put files into its folder.
   void loadProjects();
 }
@@ -41,11 +41,13 @@ export async function changeProject(id: string, change: Partial<ProjectText>): P
   return !!saved;
 }
 
-export async function makeProject(project: ProjectText, sessions: string[]): Promise<boolean> {
+export async function makeProject(project: ProjectText): Promise<boolean> {
   const made = await attempt(() => call("projects/save", { project }));
   if (!made) return false;
   showProject(made);
-  if (sessions.length > 0) await moveSessions(sessions, made.id);
+  // It can take the place of the one that Pony made, and then has sessions.
+  const { sessions } = useStore.getState();
+  renewAll(Object.keys(sessions).filter((id) => sessions[id]?.project === made.id));
   chooseProject(made.id);
   openProjects(made.id);
   return true;
@@ -55,28 +57,32 @@ function showProject(project: Project) {
   useStore.setState(({ projectList }) => ({ projectList: { ...projectList, [project.id]: project } }));
 }
 
-/** Puts sessions into a project, or takes them out of theirs. */
-export async function moveSessions(ids: string[], project: string | null) {
+/** Puts sessions into a project. */
+export async function moveSessions(ids: string[], project: string) {
   // Those that could be moved are in the list of sessions that follows.
   await attempt(() => call("sessions/move", { session_ids: ids, project }));
-  const sessions = await attempt(() => call("sessions/list", {}));
-  if (sessions) useStore.setState({ sessions: Object.fromEntries(sessions.map((session) => [session.session_id, session])) });
+  await loadSessions();
   renewAll(ids);
 }
 
-/** Deletes a project with its files. Its sessions stay, in the archive if the user wants that. */
-export async function deleteProject(id: string, archiveSessions: boolean) {
-  const own = Object.values(useStore.getState().sessions).filter((session) => session.project === id);
+async function loadSessions() {
+  const sessions = await attempt(() => call("sessions/list", {}));
+  if (sessions) useStore.setState({ sessions: Object.fromEntries(sessions.map((session) => [session.session_id, session])) });
+}
+
+/** Deletes a project with its files. Its sessions go to the archive. */
+export async function deleteProject(id: string) {
+  const { active, sessions } = useStore.getState();
+  const isOpen = !!active && sessions[active]?.project === id;
   const done = await attempt(async () => {
     await call("projects/delete", { id });
     return true;
   });
   await loadProjects();
   if (!done) return;
-  if (archiveSessions) for (const session of own) if (!session.archived) await archive(session.session_id, true);
-  // Archiving the open session would show the page for a new one.
-  if (useStore.getState().projectPage === null) openProjects();
-  renewAll(own.filter((session) => !archiveSessions || session.archived).map((session) => session.session_id));
+  await loadSessions();
+  if (isOpen) openSession(null);
+  else if (useStore.getState().projectPage === null) openProjects();
 }
 
 export async function addProjectFiles(id: string, files: FileData[]) {

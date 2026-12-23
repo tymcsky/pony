@@ -145,15 +145,9 @@ pub async fn take(folders: &Folders, task: &str) -> anyhow::Result<SessionInfo> 
     Ok(session)
 }
 
-/// Deletes a project. If there are scheduled tasks, the background process has to pause its own.
-pub async fn delete_project(
-    folders: &Folders,
-    projects: &Projects,
-    id: &str,
-) -> anyhow::Result<()> {
-    if !folders.home.join("schedule.json").exists() {
-        return projects.delete(id).map_err(anyhow::Error::msg);
-    }
+/// Deletes a project. The background process archives its sessions, which can be open there, and
+/// pauses its tasks.
+pub async fn delete_project(folders: &Folders, id: &str) -> anyhow::Result<()> {
     let program = Program::new(env::current_exe()?);
     let (client, ..) = Client::connect(&folders.home, &program, "projects").await?;
     let request = Request::DeleteProject { id: id.into() };
@@ -177,14 +171,13 @@ pub async fn run(folders: &Folders, action: Action) -> anyhow::Result<String> {
         Action::Add { options, text } => {
             let text = text.join(" ");
             let (when, prompt) = read(&text, &ZonedDateTime::now()).context(WHEN)?;
+            let project = Projects::new(&folders.home).of_folder(&folders.root);
             let first = prompt.lines().next().unwrap_or_default();
             let task = TaskText {
                 name: options.name.unwrap_or_else(|| text::shorten(first, 50)),
                 prompt: prompt.into(),
                 cwd: folders.root.clone(),
-                project: Projects::new(&folders.home)
-                    .only_in(&folders.root)
-                    .map(|project| project.id),
+                project: Some(project.map_err(anyhow::Error::msg)?.id),
                 when,
                 model: options.model,
                 effort: options.effort,

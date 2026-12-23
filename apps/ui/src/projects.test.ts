@@ -1,22 +1,32 @@
 import { expect, test } from "vitest";
 import type { Project, SessionInfo } from "./api";
-import { canOpen, fileSize, groupByProject, latestAnd, looseSessions, projectIn } from "./projects";
+import { canOpen, fileSize, groupByProject, latestAnd, isWanted, latestProjects, projectIn } from "./projects";
 import { groupRows, type ToolEntry } from "./session";
 
 const project = (id: string, created_ms: number): Project => ({ id, name: id, cwd: "/work", created_ms, folder: `/pony/${id}`, files: [] });
 const session = (session_id: string, updated_ms: number, project?: string) => ({ session_id, cwd: "/work", updated_ms, project }) as SessionInfo;
 
-test("sessions are in their project, and the others in their folder", () => {
+test("sessions are in their project, and the others in the one of their folder", () => {
   const list = { a: project("a", 1), empty: project("empty", 50) };
-  const sessions = [session("3", 30, "a"), session("2", 20), session("1", 10, "deleted")];
-  const shown = (withEmpty: boolean) => groupByProject(sessions, list, withEmpty).map(({ key, sessions }) => [key, sessions.map((one) => one.session_id)]);
-  expect(shown(false)).toEqual([
-    ["a", ["3"]],
-    ["/work", ["2", "1"]],
+  const sessions = [session("3", 30, "a"), session("2", 20), session("1", 10, "deleted"), { ...session("0", 5), cwd: "/other" }];
+  const shown = (empty: Project[]) => groupByProject(sessions, list, empty).map(({ key, sessions }) => [key, sessions.map((one) => one.session_id)]);
+  expect(shown([])).toEqual([
+    ["a", ["3", "2", "1"]],
+    ["/other", ["0"]],
   ]);
-  expect(shown(true)[0]).toEqual(["empty", []]);
-  expect(looseSessions(sessions, "/work", list).map((one) => one.session_id)).toEqual(["2", "1"]);
-  expect(looseSessions(sessions, "/other", list)).toEqual([]);
+  expect(shown([list.empty])[0]).toEqual(["empty", []]);
+});
+
+test("a project without sessions stays in the list if it is new or has something in it", () => {
+  const archived = [session("1", 10, "a")];
+  expect(isWanted(project("a", 1), [])).toBe(true);
+  expect(isWanted(project("a", 1), archived)).toBe(false);
+  expect(isWanted({ ...project("a", 1), instructions: "Be brief." }, archived)).toBe(true);
+});
+
+test("the project that was used last is the first", () => {
+  const list = { a: project("a", 1), b: project("b", 2), new: project("new", 25) };
+  expect(latestProjects(list, [session("1", 30, "a"), session("2", 20, "b")]).map(({ id }) => id)).toEqual(["a", "new", "b"]);
 });
 
 test("a long list shows its latest sessions, and those that need the user", () => {
@@ -28,9 +38,9 @@ test("a long list shows its latest sessions, and those that need the user", () =
   expect(shown(9, "")).toHaveLength(5);
 });
 
-test("a folder leads to its project, unless it has several", () => {
+test("a folder leads to the first project that it got", () => {
   expect(projectIn("/work", { a: project("a", 1) })?.id).toBe("a");
-  expect(projectIn("/work", { a: project("a", 1), b: project("b", 2) })).toBeUndefined();
+  expect(projectIn("/work", { a: project("a", 1), b: project("b", 2) })?.id).toBe("a");
   expect(projectIn("/other", { a: project("a", 1) })).toBeUndefined();
 });
 

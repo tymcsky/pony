@@ -16,24 +16,23 @@ export function projectOf(session: Pick<SessionInfo, "project"> | undefined, lis
 export interface Group {
   key: string;
   project?: Project;
-  /** The folder of sessions that are in no project. */
-  folder?: string;
   sessions: SessionInfo[];
 }
 
-/** Sorts sessions, the latest first, into their projects, and those without one into their folders. */
-export function groupByProject(sessions: SessionInfo[], list: ProjectList, withEmpty: boolean): Group[] {
+/**
+ * Sorts sessions, the latest first, into their projects, and adds the empty projects. A session of
+ * an older Pony can be in none for a moment, and is under its folder until then.
+ */
+export function groupByProject(sessions: SessionInfo[], list: ProjectList, empty: Project[]): Group[] {
   const groups = new Map<string, Group>();
   for (const session of sessions) {
-    const project = projectOf(session, list);
+    const project = projectOf(session, list) ?? projectIn(session.cwd, list);
     const key = project?.id ?? session.cwd;
-    const group = groups.get(key) ?? { key, project, folder: project ? undefined : session.cwd, sessions: [] };
+    const group = groups.get(key) ?? { key, project, sessions: [] };
     group.sessions.push(session);
     groups.set(key, group);
   }
-  if (withEmpty)
-    for (const project of Object.values(list))
-      if (!groups.has(project.id)) groups.set(project.id, { key: project.id, project, sessions: [] });
+  for (const project of empty) if (!groups.has(project.id)) groups.set(project.id, { key: project.id, project, sessions: [] });
   // A new project is on top before it has a session.
   const latest = ({ project, sessions }: Group) => sessions[0]?.updated_ms ?? project?.created_ms ?? 0;
   return [...groups.values()].sort((a, b) => latest(b) - latest(a));
@@ -45,16 +44,24 @@ export function latestAnd(sessions: SessionInfo[], max: number, isNeeded: (sessi
   return shown.length + 1 >= sessions.length ? sessions : shown;
 }
 
-/** Where a new session in a folder belongs if nobody says it: to its project, as in the terminal. */
-export function projectIn(cwd: string, list: ProjectList): Project | undefined {
-  const own = Object.values(list).filter((project) => project.cwd === cwd);
-  // Between several, only the user can choose.
-  return own.length === 1 ? own[0] : undefined;
+/** Whether an empty project is worth a place in the list: it is new, or the user has put something into it. */
+export function isWanted({ id, instructions, files }: Project, sessions: SessionInfo[]): boolean {
+  return !!instructions || files.length > 0 || !sessions.some((session) => session.project === id);
 }
 
-/** The sessions of a folder that are in no project yet. */
-export function looseSessions(sessions: SessionInfo[], cwd: string, list: ProjectList): SessionInfo[] {
-  return sessions.filter((session) => session.cwd === cwd && !projectOf(session, list));
+/** The project of a folder. Between several, it is the first one that was made, as in the terminal. */
+export function projectIn(cwd: string, list: ProjectList): Project | undefined {
+  return Object.values(list)
+    .filter((project) => project.cwd === cwd)
+    .sort((a, b) => a.created_ms - b.created_ms)[0];
+}
+
+/** The projects, those with the latest session first. */
+export function latestProjects(list: ProjectList, sessions: SessionInfo[]): Project[] {
+  const latest: Record<string, number> = {};
+  for (const { project, updated_ms } of sessions) if (project) latest[project] = Math.max(latest[project] ?? 0, updated_ms);
+  const used = ({ id, created_ms }: Project) => Math.max(latest[id] ?? 0, created_ms);
+  return Object.values(list).sort((a, b) => used(b) - used(a));
 }
 
 const ending = (name: string) => /\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? "";

@@ -83,6 +83,7 @@ const model = await startModel([
   call("save_artifact", { name: "sum-plan.md", content: "# Sums\n\nAdd **carefully**.\n" }),
   say("The plan is saved."),
   say("I know the plan."),
+  say("Hello again."),
 ], ["NEXT: Add a harder sum\nTASK: Name the file better | Rename sums.txt to addition.txt."]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -554,7 +555,7 @@ try {
     await page.getByRole("button", { name: "Make the project" }).click();
     const heading = page.locator(".group-heading").getByRole("button", { name: "Sum club", exact: true });
     await heading.waitFor();
-    // All sessions of the folder come along, a moment after the project is there.
+    // It takes the place of the one that Pony made for the folder, with all its sessions.
     await page.waitForFunction(() => document.querySelectorAll(".group-heading").length === 1);
     assert.equal(await page.locator(".session-list .session").count(), before);
     const fold = page.getByRole("button", { name: "Sessions of Sum club" });
@@ -585,10 +586,20 @@ try {
     await page.getByRole("menuitem", { name: "Delete the project" }).click();
     await shot("15-delete");
     await page.getByRole("dialog").getByRole("button", { name: "Delete the project" }).click();
-    await page.locator(".group-heading h2", { hasText: "sums" }).waitFor();
-    assert.equal(await page.locator(".session-list .session").count(), before + 2);
+    await page.getByText("Your sessions appear here.").waitFor();
     assert.ok(existsSync(join(project, "sums.txt")));
-    assert.deepEqual(readdirSync(join(home, "projects")), []);
+    const kept = () => readdirSync(join(home, "projects")).filter((name) => !name.startsWith("."));
+    assert.deepEqual(kept(), []);
+    await page.getByRole("button", { name: "Group and filter" }).click();
+    await page.getByRole("menuitem", { name: "Show archived sessions" }).click();
+    await page.waitForFunction((count) => document.querySelectorAll(".session-list .session").length === count, before + 2);
+    // The next session makes a new one for the folder.
+    await page.getByRole("button", { name: "Group and filter" }).click();
+    await page.getByRole("menuitem", { name: "Show current sessions" }).click();
+    await page.getByRole("button", { name: "New session" }).first().click();
+    await send("Hello again");
+    await page.locator(".group-heading").getByRole("button", { name: "sums", exact: true }).waitFor();
+    assert.equal(kept().length, 1);
   });
   assert.deepEqual(errors, []);
 } catch (error) {

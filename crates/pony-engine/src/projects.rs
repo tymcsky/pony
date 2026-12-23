@@ -5,6 +5,8 @@
 //! there, and what the agent saves is in `artifacts`. The folder that the sessions work in is
 //! somewhere else, and nothing here changes it.
 
+mod folders;
+
 use std::{
     fmt::Write as _,
     fs, io,
@@ -29,6 +31,7 @@ use serde_json::{Value, json};
 const ABOUT: &str = "project.json";
 const FILES: &str = "files";
 const ARTIFACTS: &str = "artifacts";
+const MAX_NAME: usize = 80;
 /// Every session of the project starts with the instructions, so they cannot be endless.
 const MAX_INSTRUCTIONS: usize = 32_000;
 /// How many files the model is told about at the start. It can list the others.
@@ -41,6 +44,9 @@ pub(crate) const SAVE_ARTIFACT: &str = "save_artifact";
 struct Saved {
     created_ms: u64,
     project: ProjectText,
+    /// Whether Pony made it for the folder, and the user has not changed it yet.
+    #[serde(default)]
+    automatic: bool,
 }
 
 /// All projects of the user.
@@ -90,46 +96,48 @@ impl Projects {
         }
     }
 
-    /// The project of a folder, if it has exactly one.
-    pub fn only_in(&self, cwd: &Path) -> Option<Project> {
-        let mut found = self
-            .list()
-            .into_iter()
-            .filter(|project| project.text.cwd == cwd);
-        let project = found.next()?;
-        found.next().is_none().then_some(project)
-    }
-
     /// Adds a project, or changes the one with this identifier. The folder has to exist, with its
     /// links resolved.
-    pub fn save(&self, id: Option<&str>, mut text: ProjectText) -> Result<Project, String> {
-        let name = text.name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.is_empty() {
-            return Err("A project needs a name.".into());
-        }
-        if name.chars().any(char::is_control) || name.chars().count() > 80 {
-            return Err("The name of a project can have up to 80 characters.".into());
-        }
-        text.name = name;
-        text.instructions = text.instructions.trim().into();
-        if text.instructions.len() > MAX_INSTRUCTIONS {
-            return Err(format!(
-                "The instructions can have up to {MAX_INSTRUCTIONS} bytes. Add longer texts as files."
-            ));
-        }
+    ///
+    /// The first project that the user makes for a folder takes the place of the one that Pony
+    /// made, with its sessions.
+    pub fn save(&self, id: Option<&str>, text: ProjectText) -> Result<Project, String> {
+        let text = checked(text)?;
         let (id, created_ms) = match id {
             Some(id) => (id.to_owned(), self.find(id)?.created_ms),
-            None => (self.make_folder(&text.name)?, now_ms()),
+            None => match self.automatic_in(&text.cwd) {
+                // It counts as a new one, also for the sessions that are open.
+                Some(id) => (id, now_ms()),
+                None => (self.make_folder(&text.name)?, now_ms()),
+            },
         };
-        let saved = Saved {
-            created_ms,
-            project: text,
+        self.write(
+            &id,
+            &Saved {
+                created_ms,
+                project: text,
+                automatic: false,
+            },
+        )
+    }
+
+    /// The project that Pony made for a folder, if the user has put nothing into it.
+    fn automatic_in(&self, cwd: &Path) -> Option<String> {
+        let is_automatic = |project: &Project| {
+            project.text.cwd == cwd
+                && project.files.iter().all(|file| file.by_pony)
+                && saved(&project.folder).is_some_and(|saved| saved.automatic)
         };
-        let json = serde_json::to_vec_pretty(&saved).map_err(|error| error.to_string())?;
-        let folder = self.folder.join(&id);
+        let found = self.list().into_iter().find(is_automatic)?;
+        Some(found.id)
+    }
+
+    fn write(&self, id: &str, saved: &Saved) -> Result<Project, String> {
+        let json = serde_json::to_vec_pretty(saved).map_err(|error| error.to_string())?;
+        let folder = self.folder.join(id);
         write_private(&folder, &folder.join(ABOUT), &json)
             .map_err(|error| format!("Cannot save the project: {error}."))?;
-        self.find(&id)
+        self.find(id)
     }
 
     /// Makes the folder of a new project, and returns the identifier. It starts with the name, so
@@ -192,12 +200,37 @@ impl Projects {
     }
 }
 
+/// Tidies what the user wrote, and says what cannot be saved.
+fn checked(mut text: ProjectText) -> Result<ProjectText, String> {
+    let name = text.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("A project needs a name.".into());
+    }
+    if name.chars().any(char::is_control) || name.chars().count() > MAX_NAME {
+        return Err(format!(
+            "The name of a project can have up to {MAX_NAME} characters."
+        ));
+    }
+    text.name = name;
+    text.instructions = text.instructions.trim().into();
+    if text.instructions.len() > MAX_INSTRUCTIONS {
+        return Err(format!(
+            "The instructions can have up to {MAX_INSTRUCTIONS} bytes. Add longer texts as files."
+        ));
+    }
+    Ok(text)
+}
+
+fn saved(folder: &Path) -> Option<Saved> {
+    serde_json::from_slice(&fs::read(folder.join(ABOUT)).ok()?).ok()
+}
+
 /// Reads the project in a folder. `None` if there is none.
 fn read(folder: &Path, id: &str) -> Option<Project> {
     if id.starts_with('.') {
         return None;
     }
-    let saved: Saved = serde_json::from_slice(&fs::read(folder.join(ABOUT)).ok()?).ok()?;
+    let saved = saved(folder)?;
     let folder = paths::canonical(folder).ok()?;
     let mut files = files_in(&folder, FILES);
     files.extend(files_in(&folder, ARTIFACTS));
@@ -499,7 +532,7 @@ impl Action for Save {
 mod tests {
     use super::*;
 
-    fn text(name: &str, cwd: &Path) -> ProjectText {
+    pub(super) fn text(name: &str, cwd: &Path) -> ProjectText {
         ProjectText {
             name: name.into(),
             cwd: cwd.into(),
@@ -511,7 +544,7 @@ mod tests {
         }
     }
 
-    fn file(name: &str, bytes: &[u8]) -> FileData {
+    pub(super) fn file(name: &str, bytes: &[u8]) -> FileData {
         FileData {
             name: name.into(),
             data: BASE64_STANDARD.encode(bytes),
@@ -531,7 +564,6 @@ mod tests {
         let made = projects.save(None, text(" Trail  Map ", &work)).unwrap();
         assert_eq!(made.text.name, "Trail Map");
         assert!(made.id.starts_with("trail-map-"));
-        assert_eq!(projects.only_in(&work).unwrap().id, made.id);
         let changed = ProjectText {
             instructions: "Use meters.\n".into(),
             ..text("Maps", &work)
@@ -549,7 +581,6 @@ mod tests {
         let other = projects.save(None, text("Maps", &work)).unwrap();
         assert!(projects.named("maps").unwrap_err().contains("Several"));
         assert_eq!(projects.named(&other.id).unwrap().id, other.id);
-        assert!(projects.only_in(&work).is_none());
 
         projects.delete(&made.id).unwrap();
         assert!(projects.delete(&made.id).is_err());

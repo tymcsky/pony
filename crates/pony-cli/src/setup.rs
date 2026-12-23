@@ -170,6 +170,10 @@ impl Session {
             }
         };
         let projects = Projects::new(&folders.home);
+        if options.project.is_none() && resume.is_none() {
+            let own = projects.of_folder(&folders.root);
+            options.project = Some(own.map_err(anyhow::Error::msg)?.id);
+        }
         let mut project = None;
         if let Some(name) = &options.project {
             let own = projects.named(name).map_err(anyhow::Error::msg)?;
@@ -186,7 +190,6 @@ impl Session {
         if let Some(id) = &resume {
             // The conversation is about the files in its own folder.
             let meta = store.read(id)?.meta;
-            // The user may have deleted it since then.
             project = meta.project.and_then(|id| projects.find(&id).ok());
             copy = meta.copy.map(|copy| copy.id);
             let own = folder(&meta.cwd).context("the folder of the session is gone")?;
@@ -198,6 +201,13 @@ impl Session {
         if options.branch {
             let id = resume.context("--branch needs --continue or --resume")?;
             resume = Some(store.branch(&id, None)?);
+        }
+        if let (Some(id), None) = (&resume, &project) {
+            // It is older than its project, or the user deleted the one that it had.
+            let own = projects.of_folder(&folders.root);
+            let own = own.map_err(anyhow::Error::msg)?;
+            store.move_to(id, Some(own.id.clone()))?;
+            project = Some(own);
         }
         let mut settings = Settings::load(&folders.home, &folders.root)?;
         // Commands can use its files too.

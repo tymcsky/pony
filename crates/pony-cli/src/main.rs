@@ -318,8 +318,8 @@ async fn start(folders: Folders, mut options: Options) -> anyhow::Result<ExitCod
         schedule::wake(&folders.home);
     }
     if options.project.is_none() && !options.continue_latest && options.resume.is_none() {
-        let only = Projects::new(&folders.home).only_in(&folders.root);
-        options.project = only.map(|project| project.id);
+        let own = Projects::new(&folders.home).of_folder(&folders.root);
+        options.project = Some(own.map_err(anyhow::Error::msg)?.id);
     }
     if let Some(name) = &options.project {
         let project = Projects::new(&folders.home).named(name);
