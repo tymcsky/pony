@@ -15,8 +15,8 @@ use std::{
 };
 
 use pony_protocol::{
-    AgentInfo, Approval, Checkpoint, Command, Decision, Effort, Event, EventEnvelope, ImageData,
-    Mode, NoticeLevel, TurnStatus, Usage,
+    AgentInfo, Approval, Command, Decision, Effort, Event, EventEnvelope, ImageData, Mode,
+    NoticeLevel, TurnStatus, Usage,
     model::{Message, ToolSpec},
     new_id, now_ms,
 };
@@ -152,7 +152,14 @@ struct Input {
 
 /// Something to do between turns.
 enum Job {
-    Undo { conversation: bool },
+    Undo {
+        conversation: bool,
+    },
+    GoBack {
+        turn_id: String,
+        files: bool,
+        conversation: bool,
+    },
     Redo,
     Compact,
     BringBack,
@@ -305,7 +312,15 @@ impl Thread {
                 None => agents.push(agent.clone()),
             },
             event => {
-                if matches!(event, Event::Compacted { .. }) {
+                let forgets = matches!(
+                    event,
+                    Event::Compacted { .. }
+                        | Event::FilesRestored {
+                            conversation: true,
+                            ..
+                        }
+                );
+                if forgets {
                     used = 0;
                 }
                 history.follow(event);
@@ -461,6 +476,15 @@ impl Thread {
                 }
             }
             Command::Undo { conversation } => self.between_turns(Job::Undo { conversation }),
+            Command::GoBack {
+                turn_id,
+                files,
+                conversation,
+            } => self.between_turns(Job::GoBack {
+                turn_id,
+                files,
+                conversation,
+            }),
             Command::Redo => self.between_turns(Job::Redo),
             Command::Compact => self.between_turns(Job::Compact),
             Command::AskAside { text } => self.aside.ask(shared, text),
@@ -599,40 +623,77 @@ fn offered_tools(tools: &[Arc<dyn Tool>], specs: &[ToolSpec]) -> HashMap<String,
         .collect()
 }
 
+/// A turn that the session can go back to the start of.
+struct Point {
+    turn_id: String,
+    /// The copy of the files. `None` if there is none that can be used.
+    files: Option<String>,
+}
+
 /// What can be undone and redone.
 #[derive(Default)]
 struct History {
-    checkpoints: Vec<Checkpoint>,
-    /// How many of them are from before the last summary. The conversation cannot go back there.
-    summarized: usize,
-    /// The files as they were before the last undo.
-    undone: Option<String>,
+    /// The turns that are still in the conversation.
+    turns: Vec<Point>,
+    /// How many of them have their changes in the files. The others were taken back there.
+    applied: usize,
+    /// The turn that started last.
+    turn_id: String,
+    /// The files as they were before the last undo, and `applied` at that time.
+    undone: Option<(String, usize)>,
 }
 
 impl History {
     fn follow(&mut self, event: &Event) {
         match event {
+            Event::TurnStarted { turn_id } => self.turn_id.clone_from(turn_id),
             Event::CheckpointSaved { checkpoint } => {
-                self.checkpoints.push(checkpoint.clone());
+                self.turns.push(Point {
+                    turn_id: self.turn_id.clone(),
+                    files: checkpoint.files.clone(),
+                });
+                self.applied = self.turns.len();
                 self.undone = None;
             }
-            Event::Compacted { .. } => self.summarized = self.checkpoints.len(),
-            // An undo would also take back what came from the project, and the next time that would
-            // be taken for a change of this chat.
+            // Going back would also take back what came from the project, and the next time that
+            // would be taken for a change of this chat.
             Event::CopyMerged { .. } => {
-                for checkpoint in &mut self.checkpoints {
-                    checkpoint.files = None;
+                for turn in &mut self.turns {
+                    turn.files = None;
                 }
                 self.undone = None;
             }
-            Event::FilesRestored { redo: true, .. } => self.undone = None,
-            Event::FilesRestored { before, .. } => {
-                self.checkpoints.pop();
-                self.summarized = self.summarized.min(self.checkpoints.len());
-                self.undone = (!before.is_empty()).then(|| before.clone());
+            Event::FilesRestored { redo: true, .. } => {
+                if let Some((_, applied)) = self.undone.take() {
+                    self.applied = applied.min(self.turns.len());
+                }
+            }
+            Event::FilesRestored {
+                before,
+                conversation,
+                turn_id,
+                ..
+            } => {
+                let last = self.applied.saturating_sub(1);
+                let turn_id = turn_id.as_ref();
+                let to = turn_id.map_or(Some(last), |id| self.find(id));
+                let to = to.unwrap_or(last);
+                if before.is_empty() {
+                    self.applied = self.applied.min(to);
+                } else {
+                    self.undone = Some((before.clone(), self.applied));
+                    self.applied = to;
+                }
+                if *conversation {
+                    self.turns.truncate(to);
+                }
             }
             _ => {}
         }
+    }
+
+    fn find(&self, turn_id: &str) -> Option<usize> {
+        self.turns.iter().position(|turn| turn.turn_id == turn_id)
     }
 }
 
@@ -675,7 +736,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) {
         let cancel = closing.child_token();
         *shared.turn.lock().unwrap() = Some(cancel.clone());
         let turn_id = new_id();
-        shared.hub.emit(Event::TurnStarted {
+        worker.emit(Event::TurnStarted {
             turn_id: turn_id.clone(),
         });
         worker.find_limit().await;

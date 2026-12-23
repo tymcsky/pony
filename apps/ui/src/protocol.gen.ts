@@ -38,6 +38,18 @@ export type Command =
       conversation: boolean;
     }
   | {
+      type: "go_back";
+      turn_id: string;
+      /**
+       * Bring back the project's files.
+       */
+      files: boolean;
+      /**
+       * Forget that turn and all later ones, so that the model does not know about them.
+       */
+      conversation: boolean;
+    }
+  | {
       type: "redo";
     }
   | {
@@ -132,14 +144,18 @@ export type Event =
        */
       files: string[];
       /**
-       * The files as they were just before.
+       * The files as they were just before. Empty if only the conversation went back.
        */
       before: string;
       /**
-       * Whether the last turn was also taken out of the conversation.
+       * Whether the turn and all later ones were also taken out of the conversation.
        */
       conversation: boolean;
       redo: boolean;
+      /**
+       * The turn that the session went back to the start of. Without it, that is the last one.
+       */
+      turn_id?: string | null;
     }
   | {
       type: "copy_merged";

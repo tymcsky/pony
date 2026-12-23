@@ -30,6 +30,7 @@ use super::{
 };
 use crate::{
     agents::TOOL_NAMES,
+    checkpoints::Restored,
     hooks::{HookEvent, Outcome},
     instructions,
     permissions::Verdict,
@@ -147,65 +148,114 @@ impl Worker {
     }
 
     pub async fn job(&mut self, job: Job) -> Result<(), String> {
-        let (tree, messages, redo) = match job {
+        match job {
+            Job::Compact => Ok(()),
+            Job::BringBack => self.bring_back().await,
             Job::Undo { conversation } => {
-                let last = self.history.checkpoints.last().cloned();
+                let last = self.history.applied.checked_sub(1);
                 let last = last.ok_or("There is nothing to undo.")?;
-                if last.files.is_none() && !conversation {
-                    return Err("The files from before the last turn are not kept.".into());
-                }
-                let reachable = self.history.checkpoints.len() > self.history.summarized;
-                if conversation && !reachable {
-                    let message = "The conversation was summarized since then, so only the files \
-                                   go back.";
-                    self.shared.hub.notice(NoticeLevel::Info, message);
-                }
-                let conversation = conversation && reachable;
-                (last.files, conversation.then_some(last.messages), false)
+                // Without a copy of the files, at least the conversation can go back.
+                let files = !conversation || self.history.turns[last].files.is_some();
+                self.go_back(last, files, conversation).await
             }
-            Job::Compact => return Ok(()),
-            Job::BringBack => return self.bring_back().await,
+            Job::GoBack {
+                turn_id,
+                files,
+                conversation,
+            } => {
+                let turn = self.history.find(&turn_id);
+                let turn = turn.ok_or("That message is no longer part of the conversation.")?;
+                self.go_back(turn, files, conversation).await
+            }
             Job::Redo => {
-                let tree = self.history.undone.clone();
-                (Some(tree.ok_or("There is nothing to redo.")?), None, true)
+                let undone = self.history.undone.as_ref();
+                let tree = undone.map(|(tree, _)| tree.clone());
+                let restored = self
+                    .restore(&tree.ok_or("There is nothing to redo.")?)
+                    .await?;
+                if !restored.files.is_empty() {
+                    let files = restored.files.join(", ");
+                    self.notes.push(format!(
+                        "The person brought back the changes to files that they had undone. These \
+                         files changed: {files}"
+                    ));
+                }
+                self.emit(Event::FilesRestored {
+                    files: restored.files,
+                    before: restored.before,
+                    conversation: false,
+                    redo: true,
+                    turn_id: None,
+                });
+                Ok(())
             }
+        }
+    }
+
+    async fn restore(&self, tree: &str) -> Result<Restored, String> {
+        let checkpoints = self.config.checkpoints.as_ref();
+        let checkpoints = checkpoints.ok_or("Files are not saved in this session.")?;
+        let restored = checkpoints.restore(tree).await;
+        restored
+            .map_err(|error| format!("The files could not be brought back completely: {error}."))
+    }
+
+    /// Goes back to where the session was before one of its turns.
+    async fn go_back(
+        &mut self,
+        turn: usize,
+        files: bool,
+        conversation: bool,
+    ) -> Result<(), String> {
+        if !files && !conversation {
+            return Ok(());
+        }
+        let point = &self.history.turns[turn];
+        let turn_id = point.turn_id.clone();
+        let restored = match (files, &point.files) {
+            (false, _) => None,
+            (true, Some(tree)) => Some(self.restore(tree).await?),
+            (true, None) => return Err("The files from before that turn are not kept.".into()),
         };
-        let (mut files, mut before) = (Vec::new(), String::new());
-        if let Some(tree) = tree {
-            let checkpoints = self.config.checkpoints.as_ref();
-            let checkpoints = checkpoints.ok_or("Files are not saved in this session.")?;
-            let restored = checkpoints.restore(&tree).await;
-            let restored = restored.map_err(|error| {
-                format!("The files could not be brought back completely: {error}.")
-            })?;
-            (files, before) = (restored.files, restored.before);
-        }
-        match messages {
-            Some(messages) => self.rewind(messages)?,
-            None if files.is_empty() => {}
-            None => {
-                let what = match redo {
-                    true => "brought back the changes to files that they had undone",
-                    false => "undid the changes to files from the last turn",
-                };
-                let files = files.join(", ");
-                self.notes
-                    .push(format!("The person {what}. These files changed: {files}"));
+        if conversation {
+            self.forget_from(&turn_id)?;
+            if restored.is_none() && !self.messages.is_empty() {
+                let note = "The person took the conversation back to this point. The project's \
+                            files stayed as they are now, so they can have changes that you do \
+                            not know about.";
+                self.notes.push(note.into());
             }
+        } else if let Some(restored) = &restored
+            && !restored.files.is_empty()
+        {
+            let since = match self.history.turns.len() - turn {
+                1 => "the last turn".to_owned(),
+                count => format!("the last {count} turns"),
+            };
+            let files = restored.files.join(", ");
+            self.notes.push(format!(
+                "The person brought the project's files back to how they were before {since}. \
+                 These files changed: {files}"
+            ));
         }
+        let (files, before) = match restored {
+            Some(restored) => (restored.files, restored.before),
+            None => Default::default(),
+        };
         self.emit(Event::FilesRestored {
             files,
             before,
-            conversation: messages.is_some(),
-            redo,
+            conversation,
+            redo: false,
+            turn_id: Some(turn_id),
         });
         Ok(())
     }
 
-    fn rewind(&mut self, messages: usize) -> Result<(), String> {
-        let saved = self.shared.hub.rewind(messages);
-        saved.map_err(|error| error.to_string())?;
-        self.messages.truncate(messages);
+    /// Takes a turn and all later ones out of the conversation.
+    fn forget_from(&mut self, turn_id: &str) -> Result<(), String> {
+        let messages = self.shared.hub.go_back(turn_id);
+        self.messages = messages.map_err(|error| error.to_string())?;
         self.publish();
         self.steer = Steer::resume(&self.messages);
         self.used = 0;
