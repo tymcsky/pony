@@ -1243,6 +1243,25 @@ async fn open_tasks_survive_a_summary() {
 }
 
 #[tokio::test]
+async fn a_call_that_cannot_be_prepared_still_has_a_title() {
+    let f = Fixture::new(vec![
+        Step::Call(vec![("no_such_tool", json!({}))]),
+        Step::Say("Done."),
+    ]);
+    let mut client = f.start();
+    client.say("Go.");
+    let (_, events) = client.turn().await;
+    let title = events.iter().find_map(|event| match event {
+        Event::ItemCompleted { item } => match &item.kind {
+            ItemKind::ToolCall { title, .. } => Some(title.as_str()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert_eq!(title, Some("No such tool"));
+}
+
+#[tokio::test]
 async fn a_review_ends_with_its_list() {
     let finding = json!({"title": "Off by one", "detail": "x", "severity": "high"});
     let f = Fixture::new(vec![

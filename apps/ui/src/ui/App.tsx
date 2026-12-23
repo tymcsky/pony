@@ -58,6 +58,7 @@ import { MessageList } from "./GoBack";
 import { SidePanel } from "./Panes";
 import { Divider, folderName, IconButton, Menu } from "./parts";
 import { PairPage, PhoneSettings } from "./Phone";
+import { Guard } from "./Guard";
 import { DeleteDialog, MoveDialog, Projects } from "./Projects";
 import { Rail } from "./Rail";
 import { Settings } from "./settings/Settings";
@@ -253,7 +254,9 @@ function Main() {
   return (
     <div className={`app ${drawer ? "drawer" : ""} ${sidebar ? "" : "no-sidebar"}`}>
       <div className="sidebar-place" style={{ width: sidebarWidth }}>
-        <Sidebar />
+        <Guard what="The list of sessions">
+          <Sidebar />
+        </Guard>
       </div>
       {drawer && <button type="button" className="shade" aria-label="Close the list" onClick={toggleSidebar} />}
       {sidebar && (
@@ -269,32 +272,33 @@ function Main() {
       <div className="stage">
         {!covered && <TitleBar title={title} showKeys={showKeys} />}
         {connection === "lost" && <Lost />}
-        {settingsPage && (isPhone ? <PhoneSettings /> : <Settings page={settingsPage} />)}
-        {projectPage && <Projects page={projectPage} />}
+        <Guard what="This page" of={settingsPage ?? projectPage}>
+          {settingsPage && (isPhone ? <PhoneSettings /> : <Settings page={settingsPage} />)}
+          {projectPage && <Projects page={projectPage} />}
+        </Guard>
         <div hidden={covered} className={`columns ${pane ? "with-pane" : ""} ${pane && paneWide ? "wide" : ""}`}>
           <main>
-            {session && agent ? (
-              <AgentChat session={session} agent={agent} key={agent.id} />
-            ) : session && view ? (
-              <>
-                <Chat id={session.session_id} view={view} key={session.session_id} />
-                <div className="bottom">
-                  {question && (
-                    <Card
-                      key={question.id}
-                      session={session.session_id}
-                      approval={question}
-                      more={view.approvals.length - 1}
-                    />
-                  )}
-                  <RunningBar session={session} view={view} />
-                  <Composer view={view} />
-                </div>
-                {rewinding && <MessageList session={session.session_id} view={view} />}
-              </>
-            ) : (
-              <NewSession />
-            )}
+            <Guard what="This chat" of={agentId ?? active}>
+              {session && agent ? (
+                <AgentChat session={session} agent={agent} key={agent.id} />
+              ) : session && view ? (
+                <>
+                  <Chat id={session.session_id} view={view} key={session.session_id} />
+                  <div className="bottom">
+                    {question && (
+                      <Guard key={question.id} what="Pony's question">
+                        <Card session={session.session_id} approval={question} more={view.approvals.length - 1} />
+                      </Guard>
+                    )}
+                    <RunningBar session={session} view={view} />
+                    <Composer view={view} />
+                  </div>
+                  {rewinding && <MessageList session={session.session_id} view={view} />}
+                </>
+              ) : (
+                <NewSession />
+              )}
+            </Guard>
           </main>
           {pane ? (
             <>
@@ -309,11 +313,19 @@ function Main() {
                 />
               )}
               <aside className="panel" style={paneWide ? undefined : { width: panelWidth }} aria-label={PANES.find(([id]) => id === pane)?.[1]}>
-                <SidePanel pane={pane} />
+                <Guard what="This panel" of={`${pane} ${active}`}>
+                  <SidePanel pane={pane} />
+                </Guard>
               </aside>
             </>
           ) : (
-            rail && session && view && <Rail session={session} view={view} />
+            rail &&
+            session &&
+            view && (
+              <Guard what="The details" of={active}>
+                <Rail session={session} view={view} />
+              </Guard>
+            )
           )}
         </div>
       </div>

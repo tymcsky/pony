@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { connect } from "./backend";
 import { describeError, goBack, start, useStore } from "./store";
 import { App } from "./ui/App";
+import { Guard } from "./ui/Guard";
 import { isPhone } from "./platform";
 
 if (isPhone) {
@@ -23,6 +24,8 @@ connect()
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <Guard what="The window">
+      <App />
+    </Guard>
   </StrictMode>,
 );
