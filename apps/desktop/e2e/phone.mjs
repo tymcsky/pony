@@ -93,6 +93,14 @@ try {
   });
   await step("a new session asks the phone before it writes", async () => {
     await page.getByRole("button", { name: "New session", exact: true }).tap();
+    for (const name of [/Permission mode/, /Model and effort/]) {
+      await page.getByRole("button", { name }).tap();
+      const menu = await page.getByRole("menu", { name }).boundingBox();
+      const screen = page.viewportSize();
+      assert.ok(menu.x >= 0 && menu.x + menu.width <= screen.width, `The menu ${name} is wider than the screen.`);
+      assert.ok(menu.y >= 0 && menu.y + menu.height <= screen.height, `The menu ${name} is higher than the screen.`);
+      await page.keyboard.press("Escape");
+    }
     await page.getByLabel("Message", { exact: true }).fill("Plant a tree");
     await page.getByRole("button", { name: "Send" }).tap();
     await page.getByText("Write this file?").waitFor();
