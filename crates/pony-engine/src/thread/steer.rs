@@ -152,6 +152,11 @@ impl Steer {
         }
     }
 
+    /// Agents are no longer there in the middle of a turn.
+    pub fn works_alone(&mut self) {
+        self.alone = None;
+    }
+
     /// Remembers what the user wrote. Returns whether it begins a new request.
     pub fn asked(&mut self, text: &str) -> bool {
         let text = text.trim();

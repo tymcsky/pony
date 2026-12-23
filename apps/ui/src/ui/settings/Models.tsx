@@ -68,7 +68,7 @@ export function ModelsPage() {
           )}
         </ul>
       </Section>
-      <ModelRoles />
+      <ModelRoles local={local} />
       <details className="advanced" open={names.length === 0}>
         <summary>Default server and saved keys</summary>
         <MainServer />
@@ -86,11 +86,12 @@ function whereIs(table: Table): string {
 }
 
 function Roles({ name }: { name: string }) {
-  const { model, agents } = useValues();
+  const { model, agents, models } = useValues();
   return (
     <>
       {model === name && <span className="tag">Main agent</span>}
       {agents?.model === name && <span className="tag">Sub-agents</span>}
+      {models?.[name]?.sub_agents === false && <span className="tag">Works alone</span>}
     </>
   );
 }

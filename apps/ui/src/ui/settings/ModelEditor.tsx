@@ -5,7 +5,7 @@ import { isLlamaServer, type ModelForm, modelForm, type ModelNumber, modelTable,
 import { change, saveKey, useSettings, useValues } from "../../settingsStore";
 import { attempt, call, describeError } from "../../store";
 import { IconButton, shortNumber } from "../parts";
-import { Confirm, effortOptions, type Found, Result, Row, Section, Select } from "./fields";
+import { Confirm, effortOptions, type Found, Result, Row, Section, Select, Toggle } from "./fields";
 import { describeServer } from "./Models";
 
 const PLACES: [Place, string][] = [
@@ -131,13 +131,22 @@ export function ModelEditor({ name: before, table, isNew, notes, onClose }: { na
             {path("vision", "File for pictures", "With it, a model that can see gets pictures and screenshots. It belongs to the model, and often has mmproj in its name.", "None")}
             {text("context", "Context of each conversation", { number: true, placeholder: "From the model", hint: "In tokens. More needs more graphics memory." })}
             {text("slots", "Conversations at once", { number: true, placeholder: "Automatic", hint: "Each sub-agent that works needs one, and so does the main agent." })}
-            {total > 0 && Number(form.slots) > 1 && (
+            {total > 0 && Number(form.slots) > 1 && form.subAgents && (
               <p className="setting-note">
                 Together they need room for {shortNumber(total)} tokens. If the graphics memory is not enough, give each one less.
               </p>
             )}
           </>
         )}
+        <Row label="Work with sub-agents" hint="Turn this off for a model that should have its server to itself, with one conversation and all of the context.">
+          {(id) => <Toggle id={id} value={form.subAgents} onChange={(subAgents) => put({ subAgents })} />}
+        </Row>
+        {isLlama && !form.subAgents && Number(form.slots) > 1 && (
+          <p className="setting-note">
+            Without sub-agents, one conversation at once is enough{total > 0 && <>, and it can have all {shortNumber(total)} tokens</>}.
+          </p>
+        )}
+        {values.agents?.enabled === false && form.subAgents && <p className="setting-note">Sub-agents are off for all models now, under Agents.</p>}
       </Section>
       {/* A server that Pony does not know may need more than the command says. */}
       <details className="advanced" open={isNew && isLocal && !isLlama && !table.model}>

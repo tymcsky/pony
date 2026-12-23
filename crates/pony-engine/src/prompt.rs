@@ -83,6 +83,17 @@ pub fn system(has_agents: bool) -> String {
     }
 }
 
+/// The same prompt for a model that works without agents. It may come from an older session, so the
+/// part is found by its title.
+pub fn without_agents(system: &str) -> String {
+    let Some(start) = system.find("# Agents\n") else {
+        return system.into();
+    };
+    let (before, part) = system.split_at(start);
+    let after = part.find("\n# ").map_or("", |end| &part[end + 1..]);
+    format!("{before}{after}")
+}
+
 /// Asks for the summary that replaces a conversation.
 pub const SUMMARIZE: &str = "\
 <note>
@@ -420,6 +431,14 @@ pub fn conflicts(files: &[String]) -> String {
         files.join("\n- ")
     )
 }
+
+/// What a thread is told in the middle of a session if its model works without agents.
+pub const NO_AGENTS: &str = "\
+You cannot start agents now, because the person turned them off for the model of this session. Do the \
+work yourself. Agents that already work go on, and you still get their answers.";
+
+/// What it is told if it can start them now.
+pub const AGENTS_AGAIN: &str = "You can start agents now, with the agent tool.";
 
 /// Tells a thread how many of its agents work at the same time.
 pub fn at_once(count: usize) -> String {

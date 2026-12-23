@@ -26,7 +26,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    model_info, server_context, server_slots,
+    model_info, server_context, server_file, server_slots,
 };
 
 const NAME: &str = "anthropic";
@@ -161,6 +161,13 @@ impl Provider for Anthropic {
             return Some(true);
         }
         self.props().await?["modalities"]["vision"].as_bool()
+    }
+
+    async fn model_file(&self) -> Option<String> {
+        if self.is_first_party() {
+            return None;
+        }
+        server_file(&self.props().await?)
     }
 
     async fn parallel_requests(&self) -> Option<usize> {
