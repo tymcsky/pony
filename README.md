@@ -533,6 +533,13 @@ llama-server shares its context between the conversations that it works on at on
 and `--parallel 2`, each one has 32K tokens. More sub-agents than `--parallel` allows only wait, so a
 higher `agents.max_running` does not make them faster.
 
+A model that can see also needs its file for pictures, which is often called `mmproj-….gguf`. Add
+`--mmproj <file>` to the command. The file takes graphics memory too, unless you also add
+`--no-mmproj-offload`. Then the processor reads the pictures, which is slower. A lower
+`--image-max-tokens` makes that faster, but small details get lost. Pony notices with the next
+message whether the server takes pictures. If it does not, or refuses one, the conversation goes on
+without them.
+
 A server that Pony started goes on when Pony ends. Pony only stops servers that it started itself, or
 that are a llama-server.
 
