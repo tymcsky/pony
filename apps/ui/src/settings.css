@@ -150,7 +150,7 @@ button.danger { border-color: var(--removed); color: var(--removed); }
 .phone button.icon, .phone .menu-button.icon { min-width: 42px; height: 42px; }
 .phone .menu button { padding: 11px 10px; }
 .phone .title-bar { height: 54px; padding: 0 4px; }
-.phone .title-bar .menu { position: fixed; top: 52px; right: 6px; left: auto; }
+.phone .title-bar .menu { position: fixed; top: 52px; right: 6px; left: auto; max-height: calc(100dvh - 70px); }
 .phone .sidebar .new.active { background: var(--raised); }
 .phone .card { gap: 10px; }
 .phone .sidebar-place { width: 100% !important; }
