@@ -27,6 +27,7 @@ import { FollowUps } from "./FollowUps";
 import { GoBack } from "./GoBack";
 import { Markdown } from "./Markdown";
 import { duration, IconButton, shortNumber } from "./parts";
+import { ReviewCard } from "./Review";
 
 /** More output than this is cut in the middle. */
 const MAX_OUTPUT = 20_000;
@@ -210,6 +211,8 @@ const RowView = memo(
             <Markdown text={String(row.input?.plan ?? row.output)} />
           </div>
         );
+      case "review":
+        return <ReviewCard {...row} />;
       case "notice":
         return (
           <div className={`notice ${row.level}`}>

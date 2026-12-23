@@ -5,6 +5,8 @@
 //! answered here. Nothing in this crate knows about windows, so that another client, such as a
 //! phone, can be served the same way.
 
+mod editors;
+
 use std::{
     collections::HashMap,
     env,
@@ -170,6 +172,11 @@ impl App {
                 let work = tokio::task::spawn_blocking(move || workspace(&name, params));
                 work.await.map_err(|error| error.to_string())?
             }
+            "editor" => {
+                let name = name.to_owned();
+                let work = tokio::task::spawn_blocking(move || editor(&name, params));
+                work.await.map_err(|error| error.to_string())?
+            }
             "terminal" => self.terminal(name, params),
             _ => Err(unknown(method)),
         }
@@ -295,6 +302,28 @@ fn workspace(method: &str, params: Value) -> Result<Value, String> {
     })
 }
 
+fn editor(method: &str, params: Value) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct Open {
+        cwd: PathBuf,
+        path: String,
+        #[serde(default)]
+        line: Option<u32>,
+        editor: String,
+    }
+    match method {
+        "list" => Ok(json!(editors::installed())),
+        "open" => {
+            let wanted: Open = parse(params)?;
+            let project = Workspace::open(&wanted.cwd)?;
+            let file = project.resolve(&wanted.path)?;
+            editors::open(&wanted.editor, project.root(), &file, wanted.line)?;
+            Ok(Value::Null)
+        }
+        _ => Err(unknown(method)),
+    }
+}
+
 async fn keep_connected(
     home: PathBuf,
     program: Program,
@@ -383,6 +412,39 @@ mod tests {
         assert_eq!(changes["repository"], false);
         let outside = json!({ "cwd": cwd, "path": "../a.txt" });
         assert!(app.call("workspace/read", outside).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_opens_in_the_program_that_the_user_chose() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (folder, app, _) = app();
+        // Nothing in a name may count as a command.
+        let name = "a $(touch oops); b.txt";
+        std::fs::write(folder.path().join(name), "a").unwrap();
+        let editor = folder.path().join("nvim");
+        let told = folder.path().join("told");
+        let script = "#!/bin/sh\nfor one; do echo \"$one\"; done > told.new\nmv told.new told\n";
+        std::fs::write(&editor, script).unwrap();
+        std::fs::set_permissions(&editor, PermissionsExt::from_mode(0o755)).unwrap();
+        let open = |path: &str| {
+            let params =
+                json!({ "cwd": folder.path(), "path": path, "line": 3, "editor": &editor });
+            app.call("editor/open", params)
+        };
+        open(name).await.unwrap();
+        for _ in 0..500 {
+            if told.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let file = paths::canonical(folder.path()).unwrap().join(name);
+        let expected = format!("+3\n{}\n", file.display());
+        assert_eq!(std::fs::read_to_string(told).unwrap(), expected);
+        assert!(open("missing.txt").await.is_err());
+        assert!(open("../outside.txt").await.is_err());
     }
 
     #[tokio::test]

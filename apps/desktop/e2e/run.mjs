@@ -69,6 +69,16 @@ const model = await startModel([
   say("The sums are sorted."),
   // The scheduled task.
   say("Nothing is wrong today."),
+  // The review. Pony asks for the list, because the model forgets it at first.
+  say("The first sum is wrong."),
+  call("report_findings", {
+    findings: [
+      { title: "There is no third sum", detail: "Two are few.", severity: "low", path: "sums.txt" },
+      { title: "The first sum is wrong", detail: "It is **2**.", severity: "high", path: "sums.txt", line: 2, code: "1 + 1 = 3" },
+    ],
+  }),
+  say("I looked at everything."),
+  say("I corrected the sum."),
 ], ["NEXT: Add a harder sum\nTASK: Name the file better | Rename sums.txt to addition.txt."]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
@@ -499,6 +509,31 @@ try {
     assert.equal(sums().trim(), "1 + 1 = 3\n2 + 2 = 4");
     assert.equal(await prompt.inputValue(), "Fix the sums");
     await shot("13-start");
+  });
+  await step("the user goes through the findings of a review", async () => {
+    const prompt = page.getByLabel("Message", { exact: true });
+    await prompt.fill("/review sums.txt");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    await page.getByText("I looked at everything.").waitFor();
+    assert.match(JSON.stringify(model.requests.at(-2).messages.at(-1)), /have not called report_findings/);
+    await page.getByRole("button", { name: "Go through them" }).click();
+    const panel = page.locator(".panel");
+    // The most serious one comes first, at the line where its text is.
+    await panel.locator(".finding").first().locator(".at-line", { hasText: "1 + 1 = 3" }).waitFor();
+    await shot("14-review");
+    await panel.getByRole("button", { name: "Fix", exact: true }).click();
+    await panel.locator(".finding.sent", { hasText: "The first sum is wrong" }).waitFor();
+    await panel.getByText("Two are few.").waitFor();
+    await panel.getByRole("button", { name: "Dismiss" }).click();
+    await panel.getByText("2 findings, all handled").waitFor();
+    await page.getByText("I corrected the sum.").waitFor();
+    assert.match(JSON.stringify(model.requests.at(-1).messages.at(-1)), /Fix this finding.*sums\.txt:2.*The first sum is wrong/);
+    await page.reload();
+    await page.getByRole("button", { name: /Fix the sums|review/i }).first().click();
+    await page.locator(".review-card .sent").waitFor();
+    await page.locator(".review-card .dismissed").waitFor();
+    await shot("14-handled");
   });
   assert.deepEqual(errors, []);
 } catch (error) {

@@ -551,6 +551,15 @@ impl Thread {
                 shared.hub.emit(Event::ThreadConfigured { model, effort });
             }
             Command::Rename { name } => shared.hub.emit(Event::ThreadRenamed { name }),
+            Command::MarkFinding {
+                item_id,
+                index,
+                mark,
+            } => shared.hub.emit(Event::FindingMarked {
+                item_id,
+                index,
+                mark,
+            }),
             Command::SetMode { mode } => {
                 if shared.gate.mode() != mode {
                     shared.gate.set_mode(mode);

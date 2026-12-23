@@ -196,3 +196,26 @@ test("suggestions last until the next turn, and the work stays in the chat", () 
   expect(startedFor(task, "/a", [session("/b", own.preview), session("/a", "In"), own])).toBe(own);
   expect(startedFor(task, "/c", [own])).toBeUndefined();
 });
+
+test("a turn has one review, whose findings keep their marks", () => {
+  const report = (id: string, ...findings: [string, string][]): Item => ({
+    ...{ id, kind: "tool_call", tool: "report_findings", title: "", status: "succeeded", output: "" },
+    input: { findings: findings.map(([title, severity]) => ({ title, severity, detail: "" })) },
+  });
+  const shown = (view: ReturnType<typeof run>) =>
+    view.entries.flatMap((entry) => (entry.kind === "review" ? [entry.findings.map(({ title, mark }) => `${title} ${mark}`)] : []));
+  const first = report("a", ["Slow", "low"], ["Crash", "high"]);
+  const events: Event[] = [
+    { type: "turn_started", turn_id: "1" },
+    { type: "item_started", item: { ...first, status: "running" } as Item },
+    done(first),
+    done(report("b", ["Slow", "low"], ["Leak", "medium"])),
+    { type: "finding_marked", item_id: "a", index: 0, mark: "sent" },
+    { type: "finding_marked", item_id: "b", index: 1, mark: "dismissed" },
+    { type: "turn_completed", turn_id: "1", status: { type: "completed" }, usage: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, cost_usd: null },
+  ];
+  const view = run(...events);
+  expect(shown(view)).toEqual([["Crash open", "Leak dismissed", "Slow sent"]]);
+  expect(view.entries.map(({ kind }) => kind)).toEqual(["review", "turn"]);
+  expect(shown(run(...events, done(report("c"))))).toHaveLength(2);
+});

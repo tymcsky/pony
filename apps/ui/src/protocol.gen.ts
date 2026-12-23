@@ -31,6 +31,18 @@ export type Command =
       name: string;
     }
   | {
+      type: "mark_finding";
+      /**
+       * The call that reported it.
+       */
+      item_id: string;
+      /**
+       * Its place in the list of that call, from 0.
+       */
+      index: number;
+      mark: FindingMark;
+    }
+  | {
       type: "set_mode";
       mode: Mode;
     }
@@ -105,6 +117,10 @@ export type Decision =
  */
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 /**
+ * What the user decided about a finding of a review.
+ */
+export type FindingMark = "dismissed" | "open" | "sent";
+/**
  * What the agent may do without asking.
  */
 export type Mode = "ask" | "accept_edits" | "plan" | "auto";
@@ -119,6 +135,12 @@ export type Event =
   | {
       type: "thread_renamed";
       name: string;
+    }
+  | {
+      type: "finding_marked";
+      item_id: string;
+      index: number;
+      mark: FindingMark;
     }
   | {
       type: "thread_archived";

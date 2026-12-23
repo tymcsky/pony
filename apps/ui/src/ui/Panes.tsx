@@ -16,7 +16,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileChange, FileContent, FileEntry, Launch, Scope } from "../api";
 import { isPhone } from "../platform";
-import { countLines } from "../diff";
+import { countLines, firstChange } from "../diff";
 import {
   attempt,
   bringBack,
@@ -35,8 +35,10 @@ import { TasksPane } from "./Activity";
 import { Diff, LineCounts } from "./Diff";
 import { highlightLines, languageOf } from "./highlight";
 import { openUrl } from "./Markdown";
+import { EditorButton, EditorIcon } from "./Editor";
 import { Empty, IconButton, Menu, PaneHeader } from "./parts";
 import { Pull } from "./Pull";
+import { ReviewPane } from "./Review";
 import { SideChat } from "./SideChat";
 import { TerminalView } from "./TerminalView";
 
@@ -55,6 +57,7 @@ export function SidePanel({ pane }: { pane: Pane }) {
         <TasksPane />
       </>
     );
+  if (pane === "review") return <ReviewPane onClose={close} key={active} />;
   if (!cwd)
     return (
       <>
@@ -168,23 +171,27 @@ function ChangesPane({ cwd }: { cwd: string }) {
             const slash = file.path.lastIndexOf("/") + 1;
             return (
               <section className="change" key={`${file.path}${index}`} data-path={file.path}>
-                <button
-                  type="button"
-                  className="change-head"
-                  data-file={file.path}
-                  aria-expanded={!shut}
-                  onClick={() => setClosed({ ...closed, [file.path]: !shut })}
-                >
-                  <ChevronRight size={14} className="chevron" />
-                  <span className="path" title={file.old_path ? `${file.old_path} is now ${file.path}` : file.path}>
-                    <bdi>
-                      <span>{file.path.slice(0, slash)}</span>
-                      {file.path.slice(slash)}
-                    </bdi>
-                  </span>
-                  {file.status !== "modified" && <em>{file.status}</em>}
-                  <LineCounts added={file.added} removed={file.removed} />
-                </button>
+                <div className="change-bar">
+                  <button
+                    type="button"
+                    className="change-head"
+                    data-line={file.patch ? firstChange(file.patch) : undefined}
+                    data-file={file.path}
+                    aria-expanded={!shut}
+                    onClick={() => setClosed({ ...closed, [file.path]: !shut })}
+                  >
+                    <ChevronRight size={14} className="chevron" />
+                    <span className="path" title={file.old_path ? `${file.old_path} is now ${file.path}` : file.path}>
+                      <bdi>
+                        <span>{file.path.slice(0, slash)}</span>
+                        {file.path.slice(slash)}
+                      </bdi>
+                    </span>
+                    {file.status !== "modified" && <em>{file.status}</em>}
+                    <LineCounts added={file.added} removed={file.removed} />
+                  </button>
+                  {file.status !== "deleted" && <EditorIcon path={file.path} patch={file.patch} />}
+                </div>
                 {!shut &&
                   (file.patch ? (
                     <Diff
@@ -533,10 +540,15 @@ function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: ()
             </button>
           </>
         ) : (
-          file?.text != null && !isPhone && (
-            <button type="button" onClick={() => setEdited(file.text!.replace(/\r\n/g, "\n"))}>
-              Edit
-            </button>
+          !isPhone && (
+            <>
+              {file?.text != null && (
+                <button type="button" onClick={() => setEdited(file.text!.replace(/\r\n/g, "\n"))}>
+                  Edit
+                </button>
+              )}
+              {file && <EditorButton path={path} line={line ?? undefined} />}
+            </>
           )
         )}
       </PaneHeader>
@@ -566,7 +578,7 @@ function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: ()
           <table>
             <tbody>
               {lines.map((html, index) => (
-                <tr key={index} className={index + 1 === line ? "at-line" : undefined}>
+                <tr key={index} className={index + 1 === line ? "at-line" : undefined} data-file={path} data-line={index + 1}>
                   <td className="number">{index + 1}</td>
                   <td className="line" dangerouslySetInnerHTML={{ __html: html || " " }} />
                 </tr>

@@ -60,7 +60,8 @@ session do. `suggestions = false` in the settings turns it off.
 
 `/help` lists the commands, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
-there without changing anything.
+there without changing anything. In the app, what it finds is a list that you go through: let Pony fix
+a finding, dismiss it, or ask about it.
 `pony --continue` goes on with the latest session of the folder, and `pony --resume` lets you
 choose one.
 
@@ -240,6 +241,11 @@ preview of your dev server and the project's files beside the chat. On Windows, 
 from the latest run of [Desktop app](https://github.com/tymcsky/pony/actions/workflows/app.yml) on
 `main`, under "Artifacts". It is not signed, so Windows warns about it: choose "More info" and "Run
 anyway". It brings its own `pony`, and uses the same settings and sessions as the one in the terminal.
+
+Files also open in your own editor: with the button above a file, the one beside each changed file, a
+right click, or Ctrl+click on a file name or a line. Pony finds the usual editors, such as VS Code,
+Cursor, Zed, Notepad++ and those of JetBrains, and most of them go to the right line. The arrow beside
+the button and the settings let you choose one, or any other program.
 
 Ctrl+/ shows the keyboard shortcuts. [apps/desktop](apps/desktop) says how to build it.
 

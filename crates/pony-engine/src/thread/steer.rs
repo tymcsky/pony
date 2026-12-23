@@ -43,6 +43,13 @@ const NOT_OPENED: &str = "You changed what a person sees, but you have not opene
                           changed. Fix what is wrong. Then answer, and say what you tried. If it \
                           cannot be opened here, or if there is nothing to see, only say so.";
 
+/// The tool for the findings of a review. The prompt of `/review` names it.
+pub const REPORT: &str = "report_findings";
+
+const NOT_REPORTED: &str = "You have not called report_findings yet. Call it now with everything \
+                            that you found, so that the person gets it as a list, or with an empty \
+                            list if there is nothing. Then answer in a sentence or two.";
+
 /// What the next step is after a reply with calls.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Course {
@@ -70,6 +77,10 @@ pub struct Steer {
     unopened: bool,
     /// Whether the model was asked to open it.
     asked_to_open: bool,
+    /// Whether the model has the tool for the findings of a review.
+    pub can_report: bool,
+    /// Whether the user asked for a review whose findings the model has not reported yet.
+    owes_findings: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
 }
@@ -115,6 +126,9 @@ impl Steer {
         if text.is_empty() {
             return;
         }
+        // More about the same request does not end the review.
+        self.owes_findings &= !self.requests.is_empty();
+        self.owes_findings |= text.contains(REPORT);
         self.requests.truncate(1);
         self.requests.push(text.into());
     }
@@ -191,6 +205,7 @@ impl Steer {
             // Without a kind, an agent only looks.
             "agent" => self.unopened |= input["kind"].as_str().is_some_and(|k| k != "explore"),
             "open_app" | "use_app" => self.unopened = false,
+            REPORT => self.owes_findings = false,
             _ => {}
         }
     }
@@ -316,6 +331,11 @@ impl Steer {
             // The model may be waiting for the person.
             if text.ends_with('?') {
                 return None;
+            }
+            if self.owes_findings && self.can_report {
+                self.owes_findings = false;
+                self.nudges += 1;
+                return Some(NOT_REPORTED.into());
             }
             let open = |tasks: &&mut Tasks| tasks.is_open && !tasks.asked && tasks.age > 0;
             let Some(tasks) = self.tasks.as_mut().filter(open) else {
@@ -541,6 +561,31 @@ mod tests {
         steer.after_calls(false);
         assert_eq!(steer.nudge("All done.", false, false), None);
         assert_eq!(steer.state(), "");
+    }
+
+    #[test]
+    fn the_findings_of_a_review_are_asked_for_once() {
+        let mut steer = Steer::default();
+        let nudge = |steer: &mut Steer| steer.nudge("I found two bugs.", false, false);
+        steer.can_report = true;
+        steer.asked("Review it. Use report_findings.");
+        steer.asked("Also look at the tests.");
+        // The answers of its agents start a new turn.
+        steer.start_turn(false);
+        assert_eq!(nudge(&mut steer).as_deref(), Some(NOT_REPORTED));
+        assert_eq!(nudge(&mut steer), None);
+
+        steer.asked("Review it. Use report_findings.");
+        steer.follow(REPORT, &json!({}));
+        assert_eq!(nudge(&mut steer), None);
+        // Something else in a later turn.
+        steer.asked("Review it. Use report_findings.");
+        steer.start_turn(false);
+        steer.asked("What is this?");
+        assert_eq!(nudge(&mut steer), None);
+        steer.can_report = false;
+        steer.asked("Review it. Use report_findings.");
+        assert_eq!(nudge(&mut steer), None);
     }
 
     #[test]

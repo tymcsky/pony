@@ -282,6 +282,19 @@ button.icon.copy { flex: none; height: 24px; min-width: 24px; color: var(--ink-3
 .step .diff { margin: 4px 0 10px 7px; max-height: 420px; border: 1px solid var(--line); border-radius: 8px; }
 .plan { padding: 14px 18px; border: 1px solid var(--line-strong); border-radius: 10px; }
 .plan h3 { margin-bottom: 6px; color: var(--ink-2); font-size: 14px; }
+.review-card { overflow: hidden; border: 1px solid var(--line-strong); border-radius: 10px; font-size: 14px; }
+.review-card header { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 13px; }
+.review-card header button { padding: 3px 10px; font-size: 13px; }
+.review-card small, .review-left { color: var(--ink-3); font-size: 13px; }
+.finding-head { gap: 10px; width: 100%; padding: 8px 13px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; font-size: 14px; line-height: 1.45; text-align: left; }
+.finding-head:focus-visible { outline-offset: -2px; }
+.finding-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.finding-title small { display: block; color: var(--ink-3); font-size: 12.5px; }
+.finding-head em { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--ink-3); font-size: 12.5px; font-style: normal; }
+:is(.sent, .dismissed) .finding-title, :is(.sent, .dismissed) > .finding-title { color: var(--ink-3); }
+.severity { flex: none; width: 58px; border-radius: 5px; background: var(--hover); color: var(--ink-2); font-size: 12px; font-weight: 600; line-height: 19px; text-align: center; }
+.severity.high { background: var(--removed-soft); color: var(--removed); }
+.severity.medium { background: var(--straw-soft); color: var(--straw-ink); }
 .notice { display: flex; gap: 8px; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .notice svg { margin-top: 4px; }
 .notice.warning svg { color: var(--straw-ink); }
@@ -437,6 +450,8 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 /* Panel */
 .pane-header { display: flex; flex: none; align-items: center; gap: 5px; height: 42px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
 .pane-header > button:not(.icon) { padding: 2px 9px; font-size: 13px; }
+.pane-header .editor-button { display: flex; }
+.editor-button > button { padding: 2px 9px; font-size: 13px; white-space: nowrap; }
 .pane-body { position: relative; flex: 1; overflow: auto; }
 .aside-chat { padding: 16px 18px; }
 .aside-chat article { margin-bottom: 22px; }
@@ -450,7 +465,8 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .path bdi span { color: var(--ink-3); }
 .empty { display: grid; justify-items: center; gap: 4px; max-width: 340px; margin: 18vh auto 0; padding: 0 20px; color: var(--ink-3); text-align: center; }
 .empty strong { color: var(--ink); }
-.change-head { position: sticky; z-index: 2; top: 0; left: 0; width: 100%; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--sunken); font-size: 13px; text-align: left; }
+.change-bar { position: sticky; z-index: 2; top: 0; left: 0; display: flex; align-items: center; padding-right: 8px; border-bottom: 1px solid var(--line); background: var(--sunken); }
+.change-head { flex: 1; min-width: 0; padding: 8px 12px; border: 0; border-radius: 0; background: none; font-size: 13px; text-align: left; }
 .change-head .path { flex: 1; }
 .change-head em { color: var(--ink-3); font-style: normal; }
 .no-patch { padding: 12px 16px; color: var(--ink-3); font-size: 13px; }
@@ -496,6 +512,15 @@ tr:hover > .number .add-comment, .add-comment:focus-visible { opacity: 1; }
 .tree p { color: var(--ink-3); font-size: 13px; }
 .source { padding: 6px 0; }
 .source .at-line { background: var(--selected); }
+.finding { border-bottom: 1px solid var(--line); }
+.finding .finding-head { border-top: 0; }
+.finding-body { padding: 2px 14px 14px; }
+.finding-body .buttons { margin-top: 12px; }
+.finding-code { margin-top: 10px; }
+.finding-code .link { max-width: 100%; padding: 0; border: 0; background: none; color: var(--ribbon); font-size: 13px; overflow-wrap: anywhere; text-align: left; }
+.finding-code .link:hover { text-decoration: underline; }
+.finding-code p { color: var(--ink-3); font-size: 13px; }
+.finding-code .source { margin-top: 5px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
 .editor { flex: 1; width: 100%; padding: 6px 14px; border: 0; outline: 0; background: var(--surface); font: 12.5px/1.6 var(--mono); tab-size: 4; white-space: pre; resize: none; }
 .picture { display: grid; flex: 1; place-items: center; overflow: auto; padding: 20px; background: var(--sunken); }
 .picture img { max-width: 100%; }
@@ -548,6 +573,7 @@ kbd { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 5px
   .on-hover { opacity: 1; }
   .session-age { margin-right: 24px; visibility: visible !important; }
   .buttons button { flex: 1 1 100%; justify-content: center; }
+  .finding-body .buttons button { flex: 1; margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { transition: none !important; animation-duration: 4s !important; }

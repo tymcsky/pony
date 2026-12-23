@@ -50,7 +50,7 @@ const MAX_AGENTS: usize = 100;
 /// How much of an answer the parent gets.
 const MAX_ANSWER_BYTES: usize = 20_000;
 /// Tools that only make sense for the thread that talks with the user.
-const NOT_FOR_AGENTS: [&str; 3] = ["present_plan", "remember", "ask_user"];
+const NOT_FOR_AGENTS: [&str; 4] = ["present_plan", "remember", "ask_user", "report_findings"];
 /// Tools that an agent does not need if it may not change anything.
 const FOR_CHANGES: [&str; 2] = ["edit_file", "write_file"];
 

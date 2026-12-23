@@ -60,6 +60,14 @@ pub enum Command {
     Rename {
         name: String,
     },
+    /// Remembers what the user decided about a finding of a review.
+    MarkFinding {
+        /// The call that reported it.
+        item_id: String,
+        /// Its place in the list of that call, from 0.
+        index: usize,
+        mark: FindingMark,
+    },
     /// Changes what is allowed without asking, from the next tool call on.
     SetMode {
         mode: Mode,
@@ -105,6 +113,17 @@ pub enum Command {
     StopAgent {
         name: String,
     },
+}
+
+/// What the user decided about a finding of a review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingMark {
+    /// Nothing yet.
+    Open,
+    /// The agent was asked to fix it.
+    Sent,
+    Dismissed,
 }
 
 /// What the agent may do without asking.
@@ -201,6 +220,12 @@ pub enum Event {
     },
     ThreadRenamed {
         name: String,
+    },
+    /// The user decided what to do about a finding of a review.
+    FindingMarked {
+        item_id: String,
+        index: usize,
+        mark: FindingMark,
     },
     /// The user no longer wants to see the session in lists, or wants to again.
     ThreadArchived {

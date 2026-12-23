@@ -296,6 +296,10 @@ impl Session {
             None => gate,
         };
         let mut tools = builtin(&shell, sandbox);
+        // A script only gets the answer, so the findings of a review have to be in it.
+        if matches!(approvals, Approvals::Decline) {
+            tools.retain(|tool| tool.spec().name != "report_findings");
+        }
         if let Some(search) = &self.search {
             tools.push(Arc::new(search.clone()));
         }
