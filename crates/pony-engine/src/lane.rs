@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, OwnedMutexGuard},
+    time::Instant,
+};
 
 /// How long the server is kept free for the agent that used it last.
 const KEEP: Duration = Duration::from_millis(1500);
@@ -23,6 +26,7 @@ const MAX_IN_A_ROW: u32 = 12;
 pub struct Lane {
     state: Mutex<State>,
     changed: Notify,
+    checks: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Default)]
@@ -82,7 +86,7 @@ impl Lane {
                 limit,
                 ..State::default()
             }),
-            changed: Notify::new(),
+            ..Lane::default()
         }
     }
 
@@ -111,6 +115,14 @@ impl Lane {
         if changed {
             self.set_limit(limit);
         }
+    }
+
+    /// Waits until no other check of a call uses the server. A server keeps as many conversations at
+    /// hand as it works on at once, and each check takes the place of one. One after the other, they
+    /// all fit in the same place. There is no need to wait if the server has no limit.
+    pub async fn check(&self) -> Option<OwnedMutexGuard<()>> {
+        self.limit()?;
+        Some(self.checks.clone().lock_owned().await)
     }
 
     /// Waits until fewer agents work than the server takes requests. If more of them took turns, each

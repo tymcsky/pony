@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, parse,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, outcome, parse,
     process::{self, End},
 };
 
@@ -21,6 +21,9 @@ const MAX_TIMEOUT: u64 = 1800;
 const MAX_OUTPUT_BYTES: usize = 30_000;
 /// Output beyond this is not even kept in memory.
 const MAX_KEPT_BYTES: usize = 8 * 1024 * 1024;
+
+const SANDBOX_HINT: &str = "\n[The sandbox may have caused this. If the command needs more than the \
+                            sandbox allows, run it again with outside_sandbox.]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellKind {
@@ -67,7 +70,15 @@ impl Shell {
 
     /// A command that runs the script in `root`.
     pub fn command(&self, script: &str, root: &Path, sandbox: Option<&Sandbox>) -> Command {
-        let args = self.args(script);
+        self.start(self.args(script, false), root, sandbox)
+    }
+
+    /// Like [`Shell::command`], for the model: PowerShell also prints notes about what it hides.
+    fn command_with_notes(&self, script: &str, root: &Path, sandbox: Option<&Sandbox>) -> Command {
+        self.start(self.args(script, true), root, sandbox)
+    }
+
+    fn start(&self, args: Vec<OsString>, root: &Path, sandbox: Option<&Sandbox>) -> Command {
         let mut command = match sandbox {
             Some(sandbox) => Command::from(sandbox.command(&self.program, &args)),
             None => {
@@ -83,7 +94,7 @@ impl Shell {
         command
     }
 
-    fn args(&self, script: &str) -> Vec<OsString> {
+    fn args(&self, script: &str, notes: bool) -> Vec<OsString> {
         match self.kind {
             ShellKind::Posix => vec!["-c".into(), script.into()],
             ShellKind::PowerShell => {
@@ -107,21 +118,13 @@ impl Shell {
                 };
                 args.extend(["-OutputFormat", "Text", "-Command"].map(OsString::from));
                 // Write UTF-8, and report whether the last command failed, as Bash does. `exit` would
-                // throw away a table that is not printed yet, so the code is only set. Windows
-                // PowerShell counts messages of a program as an error if they are redirected, even
-                // if the program succeeded.
+                // throw away a table that is not printed yet, so the code is only set.
+                let after = outcome::after_powershell(notes);
                 args.push(
                     format!(
                         "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n\
-                     $ProgressPreference = 'SilentlyContinue'\n\
-                     {encoding}\
-                     {script}\n\
-                     if ($? -and -not $PonyStopped) {{ $PonyExit = 0 }}\n\
-                     elseif ($LASTEXITCODE) {{ $PonyExit = $LASTEXITCODE }}\n\
-                     elseif ($LASTEXITCODE -eq 0 -and $Error.Count -and \
-                     $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*') {{ $PonyExit = 0 }}\n\
-                     else {{ $PonyExit = 1 }}\n\
-                     $Host.SetShouldExit($PonyExit)"
+                         $ProgressPreference = 'SilentlyContinue'\n\
+                         {encoding}{script}\n{after}"
                     )
                     .into(),
                 );
@@ -452,7 +455,7 @@ pub(crate) async fn command(
         }
     };
     let shell = &context.shell;
-    let mut command = shell.command(script, &context.root, sandbox.as_deref());
+    let mut command = shell.command_with_notes(script, &context.root, sandbox.as_deref());
     for name in &context.hidden_env {
         command.env_remove(name);
     }
@@ -511,30 +514,31 @@ impl Action for Run {
         }
         let changes = context.report_changes(&known).unwrap_or_default();
         let note = match end {
-            End::Exited(status) if status.success() => {
-                if text.trim().is_empty() {
-                    text = "The command succeeded without output.".into();
+            End::Exited(status) => {
+                let shell = context.shell.kind;
+                let outcome = outcome::describe(&self.command, shell, status, &text);
+                // PowerShell was told to ignore an error, but it may be why there is no result.
+                let hides_block = outcome::only_ignored_errors(&text) && looks_blocked(&text);
+                if !outcome.is_error && !(sandboxed && hides_block) {
+                    return ToolOutput::ok(outcome.text + &changes);
                 }
-                return ToolOutput::ok(text + &changes);
+                if !outcome.is_error {
+                    return ToolOutput::ok(outcome.text + SANDBOX_HINT + &changes);
+                }
+                text = outcome.text;
+                String::new()
             }
-            End::Exited(status) => match status.code() {
-                Some(code) => format!("[exit code {code}]"),
-                None => format!("[{status}]"),
-            },
             End::TimedOut => format!("[stopped after {} seconds]", self.timeout.as_secs()),
             End::Cancelled => format!(
                 "[stopped by the user after {:.1} seconds]",
                 started.elapsed().as_secs_f32()
             ),
         };
-        if !text.is_empty() && !text.ends_with('\n') {
+        if !note.is_empty() && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
         let hint = match sandboxed && looks_blocked(&text) {
-            true => {
-                "\n[The sandbox may have caused this. If the command needs more than the sandbox \
-                 allows, run it again with outside_sandbox.]"
-            }
+            true => SANDBOX_HINT,
             false => "",
         };
         ToolOutput::error(text + &note + hint + &changes)
@@ -720,6 +724,165 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Runs each command in every PowerShell that there is. A result has to contain the first text,
+    /// not contain the second one, and be a failure or not.
+    async fn check_powershells(cases: &[(&str, &str, &str, bool)]) {
+        let mut wrong = Vec::new();
+        for program in ["powershell.exe", "pwsh.exe", "pwsh"] {
+            let Some(program) = find(program) else {
+                continue;
+            };
+            let project = Project::new(&[("here.txt", "one\ntwo\n")]);
+            let shell = Shell::new(program.clone());
+            let tool = RunCommand::new(&shell, None);
+            let context = ToolContext::new(project.context.root.clone(), shell, Vec::new());
+            for (command, expected, unwanted, is_error) in cases {
+                let prepared = tool.prepare(json!({"command": command}), &context).unwrap();
+                let (output, _receiver) = tokio::sync::mpsc::unbounded_channel();
+                let cancel = CancellationToken::new();
+                let result = prepared.run(&context, Running { cancel, output }).await;
+                let has_unwanted = !unwanted.is_empty() && result.text.contains(unwanted);
+                if !result.text.contains(expected) || has_unwanted || result.is_error != *is_error {
+                    wrong.push((program.clone(), *command, result.text));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn errors_that_powershell_ignores_are_no_failure_but_are_named() {
+        check_powershells(&[
+            (
+                "Get-Command nope -ErrorAction SilentlyContinue | Select-Object Source",
+                "[Ignored 1 error, as the command asked: ",
+                "exit code",
+                false,
+            ),
+            ("echo a; Get-Item nope -ea 0", "nope", "exit code", false),
+            ("Get-Item nope 2>$null", "[Ignored 1 error", "", false),
+            (
+                "Get-Item nope -ErrorAction:Ignore",
+                "exit code 0",
+                "",
+                false,
+            ),
+            (
+                "$ErrorActionPreference = 'SilentlyContinue'\nGet-Item nope",
+                "[Ignored 1 error",
+                "",
+                false,
+            ),
+            // Nothing depends on this error, and nobody needs to know.
+            (
+                "Remove-Item nope -ea 0; echo done",
+                "done",
+                "Ignored",
+                false,
+            ),
+            (
+                "Get-Item nope -ea 0; Get-Item no2",
+                "exit code 1",
+                "Ignored",
+                true,
+            ),
+            (
+                "Get-Item nope; Get-Item here.txt -ea 0",
+                "here.txt",
+                "exit code",
+                false,
+            ),
+            (
+                "Get-Item nope -ErrorAction Continue",
+                "exit code 1",
+                "Ignored",
+                true,
+            ),
+            (
+                "echo SilentlyContinue; Get-Item nope",
+                "exit code 1",
+                "Ignored",
+                true,
+            ),
+            (
+                "Get-Item nope -ea 0 && echo two",
+                "exit code 1",
+                "two\n",
+                true,
+            ),
+        ])
+        .await;
+    }
+
+    #[tokio::test]
+    async fn searches_without_a_match_are_explained() {
+        check_powershells(&[
+            (
+                "Get-Content here.txt | Select-String 'one|two' -SimpleMatch",
+                "leave out -SimpleMatch",
+                "",
+                false,
+            ),
+            (
+                "Get-Content here.txt | sls 'one|two' | % Line",
+                "two",
+                "[",
+                false,
+            ),
+        ])
+        .await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn exit_codes_of_programs_are_explained() {
+        let many = "cmd /c 'for /l %i in (1,1,30000) do @echo line %i' | Select-Object -First 2";
+        check_powershells(&[
+            (many, "line 2", "exit code", false),
+            // The code of an older command does not count.
+            (
+                "cmd /c 'exit 7'; Get-Command nope -ea 0",
+                "[Ignored",
+                "exit code",
+                false,
+            ),
+            ("cmd /c 'exit 7'; Get-Item nope", "[exit code 1]", "", true),
+            (
+                "cmd /c 'exit 7' | Select-String x",
+                "[exit code 7]",
+                "",
+                true,
+            ),
+            ("cmd /c 'exit 7' 2>$null", "[exit code 7]", "", true),
+            ("cmd /c 'exit 7'; echo a", "a", "exit code", false),
+            (
+                "where.exe nope-nope",
+                "[exit code 1: nothing was found",
+                "",
+                false,
+            ),
+            (
+                "findstr zzz here.txt",
+                "[exit code 1: nothing was found",
+                "",
+                false,
+            ),
+            (
+                "notepad.exe; echo a",
+                "did not wait for notepad.exe",
+                "",
+                false,
+            ),
+            (
+                "Set-Content f.ps1 'exit 5'; ./f.ps1",
+                "[exit code 5]",
+                "",
+                true,
+            ),
+        ])
+        .await;
     }
 
     #[test]
