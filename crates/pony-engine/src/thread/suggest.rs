@@ -93,6 +93,7 @@ impl Worker {
                     max_thinking: MAX_THINKING,
                     last_thought: prompt::WRITE_SUGGESTIONS,
                     gives_way: true,
+                    comes_back: false,
                 };
                 let reply = asker.ask(&shared, question, |_| {}, || {}, &stop).await;
                 if stop.is_cancelled() {

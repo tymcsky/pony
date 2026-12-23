@@ -135,6 +135,7 @@ impl SideChat {
             max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_ASIDE,
             gives_way: false,
+            comes_back: false,
         };
         let on_part = |part| {
             if let StreamPart::Text(text) = part {
