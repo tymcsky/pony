@@ -543,6 +543,22 @@ impl LocalServers {
         self.end(port, Some(&model.server)).await
     }
 
+    /// Stops all servers that Pony started, and no others.
+    pub async fn stop_started(&self) -> Result<(), String> {
+        let _changing = self.changing.lock().await;
+        let _lock = self.lock().await?;
+        self.check_children();
+        for (port, own) in self.started() {
+            // The system may have given its number to another program.
+            if own.runs().await || !own.stop.is_empty() {
+                self.end(port, None).await?;
+            } else {
+                self.change_started(|started| drop(started.remove(&port)));
+            }
+        }
+        Ok(())
+    }
+
     /// Ends what is at a port. `wanted` is the server that the user wants to stop, which may be from
     /// somewhere else.
     async fn end(&self, port: u16, wanted: Option<&ServerProgram>) -> Result<(), String> {
@@ -1009,6 +1025,24 @@ mod tests {
         servers.stop(&models[0]).await.unwrap();
         let status = wait_for(&servers, &models, [Stopped, Stopped]).await;
         assert_eq!(status[0].problem, None);
+    }
+
+    #[tokio::test]
+    async fn only_started_servers_are_stopped_together() {
+        use LocalState::{Running, Stopped};
+        let folder = tempfile::tempdir().unwrap();
+        let servers = LocalServers::new(folder.path().join("local"));
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free_port();
+        let models = [model("own", port, "own"), model("b", port, "b")];
+        servers.start(&models[0], &[]).await.unwrap();
+        wait_for(&servers, &models, [Running, Stopped]).await;
+        // Another process of Pony, such as the next one after a crash, knows it too.
+        let next = LocalServers::new(folder.path().join("local"));
+        next.stop_started().await.unwrap();
+        wait_for(&servers, &models, [Stopped, Stopped]).await;
+        assert!(next.started().is_empty());
+        assert!(TcpListener::bind(other.local_addr().unwrap()).is_err());
     }
 
     #[tokio::test]

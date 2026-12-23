@@ -464,11 +464,7 @@ pub fn is_copy_needed(infos: &[SessionInfo], id: &str, copy: &Path) -> bool {
 }
 
 fn web_search(settings: &Settings) -> Result<Option<WebSearch>, String> {
-    let SearchSettings {
-        service,
-        url,
-        key_env,
-    } = &settings.search;
+    let SearchSettings { url, key_env, .. } = &settings.search;
     let key = match key_env {
         None => None,
         Some(name) => {
@@ -476,7 +472,7 @@ fn web_search(settings: &Settings) -> Result<Option<WebSearch>, String> {
             Some(key.ok_or_else(|| format!("the environment variable {name} is not set"))?)
         }
     };
-    WebSearch::new(*service, url.as_deref(), key)
+    WebSearch::new(settings.search.service(), url.as_deref(), key)
 }
 
 /// Variables with credentials, which neither commands nor MCP servers get to see.

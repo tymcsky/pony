@@ -57,6 +57,9 @@ pub trait Service: Send + Sync + 'static {
         false
     }
 
+    /// Told again and again whether a client is connected or something works. It must not wait.
+    fn in_use(&self, _used: bool) {}
+
     /// Stops all work, and returns once everything is saved.
     async fn close(&self);
 }
@@ -98,8 +101,9 @@ pub async fn serve(
             }
             () = shutdown.notified() => break Ok(()),
             _ = check.tick() => {
-                let used = clients.load(Ordering::Relaxed) > 0 || service.stays();
-                if used || service.welcome().await.busy {
+                let used = clients.load(Ordering::Relaxed) > 0 || service.welcome().await.busy;
+                service.in_use(used);
+                if used || service.stays() {
                     last_used = Instant::now();
                 } else if last_used.elapsed() >= idle {
                     break Ok(());

@@ -183,12 +183,43 @@ impl ModelSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchSettings {
-    #[serde(default)]
-    pub service: SearchService,
+    /// See [`SearchSettings::service`].
+    service: Option<SearchService>,
     /// The address of the user's own server.
     pub url: Option<String>,
     /// The environment variable with the key.
     pub key_env: Option<String>,
+    /// How to start the user's own server. It runs while Pony is in use.
+    pub server: Option<ServerProgram>,
+}
+
+impl SearchSettings {
+    /// The service that the user chose, or else their own server if Pony can start it.
+    pub fn service(&self) -> SearchService {
+        self.service.unwrap_or(match self.program() {
+            Some(_) => SearchService::Searxng,
+            None => SearchService::default(),
+        })
+    }
+
+    /// A table without a program stays behind when the user clears the program.
+    fn program(&self) -> Option<&ServerProgram> {
+        let server = self.server.as_ref();
+        server.filter(|server| server.program.is_some())
+    }
+
+    /// The server that Pony starts for searches.
+    pub fn startable(&self) -> Option<Startable> {
+        if self.service() != SearchService::Searxng {
+            return None;
+        }
+        Some(Startable {
+            name: "search".into(),
+            url: self.url.clone()?,
+            model: None,
+            server: self.program()?.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -726,6 +757,7 @@ mod tests {
         assert!(!settings.sandbox.enabled);
         assert_eq!(settings.base_url, None);
         assert_eq!(settings.search, SearchSettings::default());
+        assert_eq!(settings.search.service(), SearchService::Tavily);
 
         set_trusted(&home, &root, false).unwrap();
         assert!(!is_trusted(&home, &root).unwrap());
@@ -773,5 +805,18 @@ mod tests {
             let result = Settings::load(dir.path(), &dir.path().join("project"));
             assert!(matches!(result, Err(SettingsError::Invalid(..))), "{text}");
         }
+    }
+
+    #[test]
+    fn a_search_server_that_pony_starts_is_the_default() {
+        let search = |text: &str| toml::from_str::<SearchSettings>(text).unwrap();
+        let own = "url = 'http://127.0.0.1:8888'\n[server]\n";
+        let set = search(&format!("{own}program = 'searxng'"));
+        assert_eq!(set.service(), SearchService::Searxng);
+        assert_eq!(set.startable().unwrap().url, "http://127.0.0.1:8888");
+        let other = search(&format!("service = 'brave'\n{own}program = 'searxng'"));
+        assert!(other.service() == SearchService::Brave && other.startable().is_none());
+        let cleared = search(own);
+        assert!(cleared.service() == SearchService::Tavily && cleared.startable().is_none());
     }
 }

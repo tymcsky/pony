@@ -135,6 +135,22 @@ const KEYS: &[(&str, Kind, &str)] = &[
         "the environment variable with the key for searches",
     ),
     (
+        "search.server.program",
+        Text,
+        "the program of your own search server, which runs while Pony is in use",
+    ),
+    ("search.server.args", List, "its options"),
+    (
+        "search.server.folder",
+        Text,
+        "where it runs, if not in the folder of the program",
+    ),
+    (
+        "search.server.stop",
+        List,
+        "the command that stops it, if it goes on without the program",
+    ),
+    (
         "models.<name>.model",
         Text,
         "what the server calls the model",
@@ -320,6 +336,9 @@ fn split(key: &str) -> anyhow::Result<(Vec<String>, Option<Kind>)> {
     };
     if let Some((_, kind, _)) = KEYS.iter().find(|(known, ..)| *known == key) {
         return Ok((path(&key.split('.').collect::<Vec<_>>()), Some(*kind)));
+    }
+    if let Some(name) = key.strip_prefix("search.server.env.") {
+        return Ok((path(&["search", "server", "env", name]), Some(Text)));
     }
     for table in ["models", "mcp"] {
         let Some(rest) = key

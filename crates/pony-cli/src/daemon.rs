@@ -2,6 +2,7 @@
 
 mod projects;
 mod schedule;
+mod search;
 mod times;
 
 use std::{
@@ -125,6 +126,7 @@ pub struct Daemon {
     known: Mutex<KnownInfos>,
     lanes: Lanes,
     local: LocalServers,
+    search: Arc<search::SearchServer>,
     changes: broadcast::Sender<SessionInfo>,
     /// Held while the settings file is changed.
     changing_settings: Mutex<()>,
@@ -190,6 +192,7 @@ impl Daemon {
             store: Store::new(home.join("sessions")),
             phones: phones::host(&home),
             schedule: schedule::Schedule::new(&home),
+            search: Arc::new(search::SearchServer::new(&home)),
             own: OnceLock::new(),
             home,
             build: build_of(&program),
@@ -812,10 +815,16 @@ impl Service for Daemon {
         self.phones.is_enabled() || self.schedule.is_active() || self.all().iter().any(follows)
     }
 
+    fn in_use(&self, used: bool) {
+        let search = self.search.clone();
+        tokio::spawn(async move { search.keep(used).await });
+    }
+
     async fn close(&self) {
         let ids: Vec<_> = self.loaded.lock().unwrap().keys().cloned().collect();
         let closing = ids.iter().map(|id| self.unload(id));
         futures_util::future::join_all(closing).await;
         self.phones.stop().await;
+        self.search.close().await;
     }
 }

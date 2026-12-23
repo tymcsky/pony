@@ -81,7 +81,8 @@ function About() {
 function GeneralPage() {
   const { theme, notify } = useStore();
   const [service, putService] = useSetting("search", "service");
-  const search = service ?? "tavily";
+  const [server] = useSetting("search", "server", "program");
+  const search = service ?? (server ? "searxng" : "tavily");
   const put = useStore.setState;
   return (
     <>
@@ -118,6 +119,7 @@ function GeneralPage() {
           )}
         </Row>
         {search === "searxng" && <TextSetting path={["search", "url"]} label="Address of your server" placeholder="http://127.0.0.1:8888" />}
+        {search === "searxng" && <TextSetting path={["search", "server", "program"]} label="Program of your server" hint="Pony starts it with the app, and stops it when the app is closed and no session works." placeholder="You start it yourself" />}
         {search !== "off" && (
           <TextSetting path={["search", "key_env"]} label="Variable with the key" hint="The name of an environment variable, not the key itself." placeholder={search === "brave" ? "Brave needs one" : "None"} />
         )}
