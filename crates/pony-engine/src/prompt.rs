@@ -383,6 +383,8 @@ pub fn opening(
         let head = head.trim();
         let branch = head.strip_prefix("ref: refs/heads/").unwrap_or(head);
         writeln!(text, "Git branch: {branch}").unwrap();
+    } else if !root.ancestors().any(|folder| folder.join(".git").exists()) {
+        text.push_str("Git: this folder is not in a Git repository, so Git commands fail here\n");
     }
     text.push_str("</environment>\n");
     if let Some(project) = project {
@@ -435,6 +437,24 @@ mod tests {
             assert_eq!(without_notes(&text), "Fix <note>\n it");
         }
         assert_eq!(without_notes("Fix it"), "Fix it");
+    }
+
+    #[test]
+    fn a_folder_without_git_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = Shell::detect();
+        let opening = |root: &Path| {
+            let (instructions, skills) = (Instructions::default(), Skills::default());
+            opening(root, None, &shell, &instructions, "", &skills, "")
+        };
+        assert!(opening(dir.path()).contains("not in a Git repository"));
+        // A worktree has a file there, and a part of a project has nothing.
+        fs::write(dir.path().join(".git"), "gitdir: elsewhere").unwrap();
+        let part = dir.path().join("part");
+        fs::create_dir(&part).unwrap();
+        for root in [dir.path(), &part] {
+            assert!(!opening(root).contains("not in a Git repository"));
+        }
     }
 
     #[test]
