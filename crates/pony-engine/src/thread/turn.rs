@@ -1228,7 +1228,8 @@ impl Worker {
         let mut item = ToolItem {
             id: new_id(),
             tool: call.name.clone(),
-            title: String::new(),
+            // It counts until the tool says what this call does, or if it never can.
+            title: in_words(&call.name),
             input: call.input.clone(),
             diff: None,
         };
@@ -1524,6 +1525,16 @@ impl ToolItem {
             },
         }
     }
+}
+
+/// The name of a tool as a title, such as "Background output".
+fn in_words(tool: &str) -> String {
+    let words: Vec<_> = tool.split('_').filter(|word| !word.is_empty()).collect();
+    let mut letters = words.join(" ");
+    if let Some(first) = letters.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    letters
 }
 
 fn repeats_itself(repeats: &mut Repeats, part: &StreamPart) -> bool {

@@ -313,6 +313,8 @@ button.icon.copy { flex: none; height: 24px; min-width: 24px; color: var(--ink-3
 .notice svg { margin-top: 4px; }
 .notice.warning svg { color: var(--straw-ink); }
 .notice.error { padding: 9px 12px; border-radius: 8px; background: var(--removed-soft); color: var(--ink); }
+.broken { align-items: flex-start; margin: 8px; min-width: 0; }
+.broken span { flex: 1; min-width: 0; }
 .notice.error svg { color: var(--removed); }
 .event { color: var(--ink-2); font-size: 14px; }
 .event summary { display: flex; align-items: center; gap: 7px; cursor: pointer; }

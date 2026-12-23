@@ -231,7 +231,9 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
           entry = { id: item.id, kind: "reasoning", text: item.text, streaming: !done };
           break;
         case "tool_call": {
-          const { tool, title, input, output, diff } = item;
+          const { tool, input, output, diff } = item;
+          // A call that failed before Pony knew what it would do has none in older sessions.
+          const title = item.title || nameOf(tool);
           // For the model it is an error that the answer is missing. For the user nothing failed.
           const stopped = item.status === "failed" && /^\[(?:The person stopped this agent|It was stopped)[. ]/.test(output);
           const status = stopped ? "cancelled" : item.status;
@@ -325,6 +327,12 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       break;
     }
   }
+}
+
+/** The name of a tool in words, such as "Background output". */
+function nameOf(tool: string): string {
+  const words = tool.split("_").filter(Boolean).join(" ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** The steps in the input of a call. `undefined` if it is not checked yet and has something else. */
@@ -479,8 +487,8 @@ export function summarize(tools: ToolEntry[]): string {
   }
   if (left.length === 1 && left[0]) parts.push(left[0].title);
   else if (left.length > 1) parts.push(`Used ${left.length} other tools`);
-  const [first = "", ...rest] = parts;
-  return [first, ...rest.map((part) => part[0]!.toLowerCase() + part.slice(1))].join(", ");
+  const [first = "", ...rest] = parts.filter(Boolean);
+  return [first, ...rest.map((part) => part.charAt(0).toLowerCase() + part.slice(1))].join(", ");
 }
 
 const LOCAL = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):\d{2,5}(?:\/[\w\-./]*)?/g;

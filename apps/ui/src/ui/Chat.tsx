@@ -26,6 +26,7 @@ import { copy, type Detail, openAgent, useOwnProject, useStore } from "../store"
 import { Diff, LineCounts } from "./Diff";
 import { FollowUps } from "./FollowUps";
 import { GoBack } from "./GoBack";
+import { Guard } from "./Guard";
 import { Markdown } from "./Markdown";
 import { duration, IconButton, shortNumber } from "./parts";
 import { FileIcon } from "./Projects";
@@ -78,14 +79,15 @@ export function Chat({ id, view }: { id: string; view: SessionView }) {
       >
         <div className="chat-content" ref={content}>
           {rows.map((row, index) => (
-            <RowView
-              key={row.id}
-              row={row}
-              session={isMain ? id : undefined}
-              detail={detail}
-              last={index === rows.length - 1}
-              answer={row.kind === "turn" ? answerBefore(rows, index) : undefined}
-            />
+            <Guard key={row.id} what="This part of the chat" of={row}>
+              <RowView
+                row={row}
+                session={isMain ? id : undefined}
+                detail={detail}
+                last={index === rows.length - 1}
+                answer={row.kind === "turn" ? answerBefore(rows, index) : undefined}
+              />
+            </Guard>
           ))}
           {view.queued.map((text, index) => (
             <div className="user queued" key={index}>

@@ -130,6 +130,13 @@ test("tool calls between two answers are one row with a summary", () => {
   expect(summarize(steps)).toBe("Read a file, searched, ran a command, remember ");
 });
 
+test("a call that failed before it had a title is in the line above the steps", () => {
+  const failed = { ...tool("c", "background_output"), title: "", status: "failed", output: "There is no background command 2." } as Item;
+  const { entries } = run(done(tool("a", "write_file", "a")), done(tool("b", "write_file", "b")), done(failed));
+  expect(summarize(entries as ToolEntry[])).toBe("Edited 2 files, background output");
+  expect(summarize([...entries.slice(0, 1), { ...entries[2], title: "" }] as ToolEntry[])).toBe("Edited a file");
+});
+
 test("addresses of local servers are found in colored output", () => {
   const output = "  Local: \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\nhttps://example.com:80/";
   expect(localAddresses(output)).toEqual(["http://localhost:5173"]);
