@@ -554,9 +554,9 @@ try {
     await page.getByRole("button", { name: "Make the project" }).click();
     const heading = page.locator(".group-heading").getByRole("button", { name: "Sum club", exact: true });
     await heading.waitFor();
-    // All sessions of the folder came along.
+    // All sessions of the folder come along, a moment after the project is there.
+    await page.waitForFunction(() => document.querySelectorAll(".group-heading").length === 1);
     assert.equal(await page.locator(".session-list .session").count(), before);
-    assert.equal(await page.locator(".group-heading").count(), 1);
     await page.locator('.drop input[type="file"]').setInputFiles({ name: "brief.md", mimeType: "text/markdown", buffer: Buffer.from("Be exact.") });
     await page.getByRole("button", { name: /brief\.md/ }).waitFor();
     await shot("15-project");
