@@ -32,6 +32,9 @@
 .path-field { display: flex; flex: 1; gap: 4px; }
 .path-field input { flex: 1; }
 .setting-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; padding: 9px 13px; border-radius: 8px; background: var(--sunken); color: var(--ink-2); font-size: 13px; }
+.install { flex-direction: column; align-items: flex-start; }
+.install ol { margin: 0; padding-left: 20px; }
+.add-hint { margin: 8px 0; color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
 .setting-note.warn { background: var(--straw-soft); }
 .setting-note button { font-size: 13px; }
 .wrong, .result.bad { color: var(--removed); }

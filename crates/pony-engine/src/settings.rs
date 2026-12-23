@@ -423,6 +423,7 @@ impl Settings {
             Some(Startable {
                 name: name.clone(),
                 url: own.base_url.clone()?,
+                model: own.model.clone(),
                 server: own.server.clone()?,
             })
         });

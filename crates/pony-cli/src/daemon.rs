@@ -534,7 +534,7 @@ impl Daemon {
             }
             Request::LocalStop { name } => {
                 let model = models::find(&self.settings()?, &name)?;
-                json!(self.local.stop(&model.url).await?)
+                json!(self.local.stop(&model).await?)
             }
             Request::LocalLog { name } => json!(self.local.log(&name)),
             Request::LocalFiles {} => {

@@ -573,11 +573,15 @@ pub struct LocalModel {
     pub instead: Option<String>,
     /// Why it ended by itself.
     pub problem: Option<String>,
+    /// The names that its server has, if it runs but has no model with the name in the settings.
+    pub offers: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct LocalStatus {
     pub models: Vec<LocalModel>,
+    /// Where llama-server is, if Pony finds it.
+    pub llama_server: Option<PathBuf>,
     pub gpu: Option<Gpu>,
 }
 
@@ -595,11 +599,15 @@ pub struct ModelFile {
     pub bytes: u64,
 }
 
-/// A command that starts a server.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What Pony makes of a command that starts a server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ServerCommand {
-    pub program: String,
-    pub args: Vec<String>,
+    /// Where a name for the model can come from: a file, or the name that the server has for it.
+    pub name: String,
+    /// The table of the model for the settings.
+    pub table: Value,
+    /// What the user should know about this server.
+    pub notes: Vec<String>,
 }
 
 /// The phones that can use Pony on this computer.

@@ -61,7 +61,13 @@ export function splitWords(line: string): string[] {
 }
 
 export function joinWords(words: string[]): string {
-  return words.map((word) => (word === "" || /[\s']/.test(word) ? `"${word}"` : word.includes('"') ? `'${word}'` : word)).join(" ");
+  const quote = (word: string) => {
+    if (word && !/[\s'"]/.test(word)) return word;
+    if (!word.includes('"')) return `"${word}"`;
+    if (!word.includes("'")) return `'${word}'`;
+    return word.split('"').map((part) => `"${part}"`).join(`'"'`);
+  };
+  return words.map(quote).join(" ");
 }
 
 /** What a server gives each conversation. llama-server shares its context between the slots. */
@@ -94,6 +100,8 @@ export interface ModelForm {
   layers: string;
   cache: string;
   draft: string;
+  /** Lines such as `NAME=value`. */
+  env: string;
   port: string;
   more: string;
   effort: string;
@@ -120,7 +128,9 @@ export type ModelNumber = (typeof MODEL_NUMBERS)[number];
 const WHOLE: ModelNumber[] = ["context_tokens", "max_output_tokens", "max_thinking_tokens", "parallel_requests", "top_k"];
 
 export function modelForm(name: string, table: Table): ModelForm {
-  const args: string[] = table.server?.args ?? [];
+  const all: string[] = table.server?.args ?? [];
+  // The fields are for the options of llama-server, and the same names mean other things elsewhere.
+  const args = isLlamaServer({ program: table.server?.program ?? "" }) ? all : [];
   const place: Place = table.server
     ? "local"
     : table.base_url
@@ -134,7 +144,7 @@ export function modelForm(name: string, table: Table): ModelForm {
   const cacheV = readOption(args, "cacheV") ?? "";
   // Two different ones have no choice in the form.
   const sameCache = cacheK === cacheV;
-  const more = otherOptions(args);
+  const more = args === all ? otherOptions(all) : [...all];
   if (!sameCache) more.push(...(cacheK ? ["-ctk", cacheK] : []), ...(cacheV ? ["-ctv", cacheV] : []));
   return {
     name,
@@ -150,6 +160,7 @@ export function modelForm(name: string, table: Table): ModelForm {
     layers: readOption(args, "layers") ?? "",
     cache: sameCache ? cacheK : "",
     draft: readOption(args, "draft") ?? "",
+    env: writePairs(table.server?.env, "="),
     port: readOption(args, "port") ?? portOf(table.base_url) ?? "",
     more: joinWords(more),
     effort: table.effort ?? "",
@@ -211,7 +222,12 @@ export function modelTable(form: ModelForm, before: Table): Table {
   if (form.place === "local") {
     const port = form.port.trim() || "8080";
     if (!/^\d+$/.test(port)) throw new Error("The port has to be a number.");
-    table.server = { ...before.server, args: serverArgs(form, before.server?.args ?? [], port) };
+    table.server = { ...before.server, args: serverArgs(form, before.server ?? {}, port) };
+    const env = readPairs(form.env, "=");
+    if (!isLlamaServer(form) && env.OLLAMA_HOST) env.OLLAMA_HOST = env.OLLAMA_HOST.replace(/:\d+(?=\/?$)/, `:${port}`);
+    else if (/ollama/i.test(form.program) && port !== "11434") env.OLLAMA_HOST = `127.0.0.1:${port}`;
+    if (Object.keys(env).length) table.server.env = env;
+    else delete table.server.env;
     if (form.program.trim()) table.server.program = form.program.trim();
     else delete table.server.program;
     const version = form.api === "openai" ? "/v1" : "";
@@ -223,15 +239,31 @@ export function modelTable(form: ModelForm, before: Table): Table {
 }
 
 /** Other servers have other options, so the form only passes theirs on. */
-export const isLlamaServer = (form: Pick<ModelForm, "file" | "program">) =>
-  !!form.file || !form.program || /llama/i.test(form.program.replace(/ollama/gi, ""));
+export function isLlamaServer({ program }: Pick<ModelForm, "program">): boolean {
+  const name = program.trim().split(/[\\/]/).at(-1)!.toLowerCase();
+  return !name || (name.includes("llama") && !/^(ollama|ramalama|llama-swap)/.test(name));
+}
 
-function serverArgs(form: ModelForm, before: string[], port: string): string[] {
+/** Changes the port in the options of a server that Pony does not know. */
+function withPort(args: string[], port: string): string[] {
+  return args.map((arg, at) => {
+    if (args[at - 1] === "--port") return port;
+    if (arg.startsWith("--port=")) return `--port=${port}`;
+    // The one of this computer, not the one in the container.
+    if (["-p", "--publish"].includes(args[at - 1]!)) return arg.replace(/\d+(?=:\d+$)/, port);
+    return arg;
+  });
+}
+
+function serverArgs(form: ModelForm, server: Table, port: string): string[] {
+  const before: string[] = server.args ?? [];
   const more = splitWords(form.more);
   // The order stays as it was, unless the other options were changed.
-  const untouched = modelForm("", { server: { args: before } }).more === form.more;
+  const untouched = modelForm("", { server }).more === form.more;
   let args = untouched ? before : more;
-  if (!isLlamaServer(form)) return args;
+  if (!isLlamaServer(form)) return form.port.trim() ? withPort(args, port) : args;
+  // It was another server before, so its options are not in the fields.
+  if (!isLlamaServer({ program: server.program ?? "" })) return writeOption(args, "port", port);
   const slots = form.slots.trim();
   for (const [name, text] of [["Context", form.context], ["Conversations at once", slots]] as const) {
     if (text && !/^[1-9]\d*$/.test(text.trim())) throw new Error(`${name} has to be a whole number.`);
