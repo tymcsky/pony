@@ -143,7 +143,7 @@ button.danger { border-color: var(--removed); color: var(--removed); }
 
 /* Fingers need more room than a pointer, and 16px keeps the page from zooming into a field. */
 .phone { -webkit-tap-highlight-color: transparent; }
-.phone body { font-size: 15.5px; overscroll-behavior: none; }
+.phone body { font-size: 15.5px; overscroll-behavior: none; touch-action: pan-x pan-y; }
 .phone :is(input, textarea, select) { font-size: 16px !important; }
 .phone button.icon, .phone .menu-button.icon { min-width: 42px; height: 42px; }
 .phone .menu button { padding: 11px 10px; }

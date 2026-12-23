@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
             javaScriptEnabled = true
             // For the preferences of the page.
             domStorageEnabled = true
+            setSupportZoom(false)
             allowFileAccess = false
             allowContentAccess = false
         }

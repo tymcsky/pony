@@ -333,7 +333,7 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .suggestions li[aria-selected="true"] { background: var(--selected); }
 .suggestions span { flex: none; max-width: 100%; overflow: hidden; font-weight: 600; text-overflow: ellipsis; }
 .suggestions small { overflow: hidden; color: var(--ink-3); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.new-session { display: grid; flex: 1; align-items: center; overflow: auto; padding: 24px; }
+.new-session { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; align-items: center; overflow: auto; padding: 24px; }
 .new-session > div { width: 100%; max-width: 700px; margin: -8vh auto 0; }
 .new-session h2 { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; font-size: 27px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; }
 .hint { margin-top: 14px; color: var(--ink-3); font-size: 13px; }
@@ -533,7 +533,9 @@ kbd { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 5px
   .chat-content { padding: 14px 10px 20px; }
   .bottom { padding: 0 10px 8px; }
   .new-session { padding: 16px 12px; }
-  .model-name { max-width: 90px; }
+  .controls { flex-wrap: wrap; }
+  .controls .menu-place { max-width: 100%; }
+  .composer-area .menu { position: fixed; inset: auto 8px 8px; max-width: none; max-height: 70vh; }
   .on-hover { opacity: 1; }
   .session-age { margin-right: 24px; visibility: visible !important; }
   .buttons button { flex: 1 1 100%; justify-content: center; }

@@ -430,7 +430,7 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
           className="control"
           button={
             <>
-              <Folder size={14} /> {folder ? folderName(folder) : "Choose a folder"} <ChevronDown size={13} />
+              <Folder size={14} /> <span className="cut">{folder ? folderName(folder) : "Choose a folder"}</span> <ChevronDown size={13} />
             </>
           }
           items={folderItems}
