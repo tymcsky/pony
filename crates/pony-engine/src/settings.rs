@@ -62,6 +62,7 @@ struct File {
     context_tokens: Option<u64>,
     checkpoints: Option<bool>,
     memory: Option<bool>,
+    suggestions: Option<bool>,
     parallel_requests: Option<usize>,
     #[serde(default)]
     agents: FileAgents,
@@ -312,6 +313,8 @@ pub struct Settings {
     pub checkpoints: bool,
     /// Whether the model can keep notes for later sessions.
     pub memory: bool,
+    /// Whether the model suggests what to do next after a turn.
+    pub suggestions: bool,
     /// How many requests the model's server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
     pub agents: AgentSettings,
@@ -341,6 +344,7 @@ impl Default for Settings {
             context_tokens: None,
             checkpoints: true,
             memory: true,
+            suggestions: true,
             parallel_requests: None,
             agents: AgentSettings::default(),
             auto: AutoSettings::default(),
@@ -487,6 +491,7 @@ impl Settings {
             self.context_tokens = file.context_tokens.or(self.context_tokens);
             self.checkpoints = file.checkpoints.unwrap_or(self.checkpoints);
             self.memory = file.memory.unwrap_or(self.memory);
+            self.suggestions = file.suggestions.unwrap_or(self.suggestions);
             self.parallel_requests = file.parallel_requests.or(self.parallel_requests);
             let agents = &mut self.agents;
             agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
@@ -529,6 +534,9 @@ impl Settings {
         }
         if file.memory.is_some() {
             ignored.push("memory setting");
+        }
+        if file.suggestions.is_some() {
+            ignored.push("suggestions setting");
         }
         if file.agents.enabled.is_some()
             || file.agents.max_running.is_some()

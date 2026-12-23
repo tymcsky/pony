@@ -25,9 +25,10 @@ const model = await startModel([
   say("Hello from the computer."),
   call("write_file", { path: "trees.txt", content: "oak\n" }),
   say("I planted an oak."),
+  say("The flowers have water."),
   hang(),
   call("write_file", { path: "more.txt", content: "elm\n" }),
-]);
+], ["NEXT: Water it\nTASK: Water the flowers | The flowers are dry. Give them water."]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 // Without the public services, only computers in the same network find each other.
 // With a relay in PONY_RELAY, the phone has to find the computer through that one.
@@ -102,6 +103,19 @@ try {
     await page.getByText("I planted an oak.").waitFor();
     assert.ok(existsSync(join(project, "trees.txt")));
     await told("Done");
+  });
+  await step("suggested work starts in a session of its own", async () => {
+    await page.getByRole("button", { name: "Use suggestion" }).tap();
+    const box = page.getByLabel("Message", { exact: true });
+    assert.equal(await box.inputValue(), "Water it");
+    await box.fill("");
+    await page.getByRole("button", { name: "Start", exact: true }).tap();
+    await page.getByRole("button", { name: "Open", exact: true }).tap();
+    await page.getByText("The flowers have water.").waitFor();
+    await back();
+    await page.getByRole("button", { name: /Water the flowers/ }).first().waitFor();
+    await page.getByRole("button", { name: /Plant a tree/ }).first().tap();
+    await page.getByText("I planted an oak.").waitFor();
   });
   await step("the changes and the files can be seen", async () => {
     await page.getByRole("button", { name: "Changes" }).tap();

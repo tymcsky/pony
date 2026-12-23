@@ -125,6 +125,7 @@ impl Worker {
             messages: &messages,
             max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_CHECK,
+            gives_way: false,
         };
         let reply = self
             .asker
