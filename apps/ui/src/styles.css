@@ -237,7 +237,11 @@ main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height:
 .title-bar { display: flex; flex: none; align-items: center; gap: 3px; height: 46px; padding: 0 9px; border-bottom: 1px solid var(--line); }
 .title-bar h1 { overflow: hidden; margin: 0 4px 0 5px; font-size: 14px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .title-folder { overflow: hidden; margin-right: 2px; color: var(--ink-3); text-overflow: ellipsis; white-space: nowrap; }
-.title-bar .named { width: auto; gap: 6px; padding-inline: 8px; font-size: 13px; }
+/* On a phone, a container would move the menu that is fixed there. */
+html:not(.phone) .title-bar { container-type: inline-size; }
+.title-bar .named { flex: none; width: auto; gap: 6px; padding-inline: 8px; font-size: 13px; white-space: nowrap; }
+.phone .title-bar .name { display: none; }
+@container (max-width: 860px) { .title-bar .name { display: none; } }
 .rename { width: min(420px, 50%); padding: 3px 8px; border: 1px solid var(--ribbon); border-radius: 6px; background: var(--surface); }
 .lost { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 16px; background: var(--removed-soft); }
 
