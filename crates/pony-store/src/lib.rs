@@ -194,6 +194,7 @@ impl Store {
         let mut writer = SessionWriter {
             file,
             path,
+            cut_at: None,
             _lock: lock,
         };
         writer.append(&Record::Meta(meta))?;
@@ -214,6 +215,7 @@ impl Store {
         let mut writer = SessionWriter {
             file,
             path,
+            cut_at: None,
             _lock: lock,
         };
         if let Some(results) = answer_open_calls(&session.messages) {
@@ -273,6 +275,11 @@ impl Store {
 
     /// Finds the one session whose identifier or name is `query`, or whose identifier contains it.
     pub fn resolve(&self, query: &str) -> Result<String, StoreError> {
+        // Mostly it is a whole identifier, and reading all sessions would take long.
+        let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if query.chars().all(is_plain) && self.path(query).is_file() {
+            return Ok(query.into());
+        }
         let sessions = self.list()?;
         let exact = |s: &&SessionSummary| s.id == query || s.name.as_deref() == Some(query);
         let mut matches: Vec<_> = sessions.iter().filter(exact).collect();
@@ -607,6 +614,8 @@ fn answer_open_calls(messages: &[Message]) -> Option<Message> {
 pub struct SessionWriter {
     file: File,
     path: PathBuf,
+    /// Where the file has to end again, after a line that could only be written in part.
+    cut_at: Option<u64>,
     _lock: File,
 }
 
@@ -646,8 +655,21 @@ impl SessionWriter {
     fn append(&mut self, record: &Record) -> Result<(), StoreError> {
         let mut line = serde_json::to_vec(record).map_err(io::Error::from)?;
         line.push(b'\n');
+        // The next line would be added to a cut off one, and nobody could read the session again.
+        if let Some(len) = self.cut_at {
+            OpenOptions::new()
+                .write(true)
+                .open(&self.path)?
+                .set_len(len)?;
+            self.cut_at = None;
+        }
+        let len = self.file.metadata()?.len();
         // One write per record, so that a crash can only cut off the last line.
-        Ok(self.file.write_all(&line)?)
+        let written = self.file.write_all(&line);
+        if written.is_err() {
+            self.cut_at = Some(len);
+        }
+        Ok(written?)
     }
 }
 
@@ -868,6 +890,42 @@ mod tests {
         writer.event(&event(1, said("later"))).unwrap();
         drop(writer);
         assert_eq!(store.read(&meta.id).unwrap().events.len(), 1);
+    }
+
+    /// Such as on a full disk.
+    #[test]
+    fn a_line_that_was_written_in_part_does_not_damage_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let meta = meta();
+        let mut writer = store.create(meta.clone()).unwrap();
+        let path = store.path(&meta.id);
+        let len = fs::metadata(&path).unwrap().len();
+        // A file that is only open for reading refuses to be written.
+        let file = std::mem::replace(&mut writer.file, File::open(&path).unwrap());
+        assert!(writer.event(&event(1, said("lost"))).is_err());
+        assert_eq!(writer.cut_at, Some(len));
+        writer.file = file;
+        writer.file.write_all(b"{\"record\":\"mess").unwrap();
+
+        writer.event(&event(1, said("later"))).unwrap();
+        writer.event(&event(2, said("last"))).unwrap();
+        assert_eq!(store.read(&meta.id).unwrap().events.len(), 2);
+    }
+
+    #[test]
+    fn an_identifier_comes_before_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let (first, second) = (meta(), meta());
+        drop(store.create(first.clone()).unwrap());
+        let mut writer = store.create(second.clone()).unwrap();
+        let name = first.id.clone();
+        writer
+            .event(&event(1, Event::ThreadRenamed { name }))
+            .unwrap();
+        assert_eq!(store.resolve(&first.id).unwrap(), first.id);
+        assert_eq!(store.resolve(&second.id[20..]).unwrap(), second.id);
     }
 
     #[test]
