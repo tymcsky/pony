@@ -511,6 +511,37 @@ async fn a_reply_that_breaks_off_is_requested_again() {
     assert!(matches!(client.turn().await.0, TurnStatus::Failed { .. }));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_only_repeats_itself_is_stopped() {
+    let same = "Let me check that again. ".repeat(200);
+    let f = Fixture::new(vec![Step::Hang(same.leak()), Step::Say("Whole.")]);
+    // Git takes real time, which this test does not have.
+    let mut config = f.config();
+    config.checkpoints = None;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("go");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let told = |event: &Event| matches!(event, Event::Notice { message, .. } if message.contains("over and over"));
+    assert!(events.iter().any(told));
+}
+
+#[tokio::test]
+async fn an_edit_that_keeps_failing_does_not_go_on_for_ever() {
+    let edit = || {
+        let input = json!({"path": "a.txt", "old_text": "missing", "new_text": "x"});
+        Step::Call(vec![("edit_file", input)])
+    };
+    let mut steps = vec![Step::Call(vec![read("a.txt")])];
+    steps.extend((0..20).map(|_| edit()));
+    let f = Fixture::new(steps);
+    let mut client = f.start();
+    client.say("Change it.");
+    let (status, _) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { .. }));
+    assert_eq!(f.requests().len(), 10);
+}
+
 #[tokio::test]
 async fn calls_only_run_when_the_reply_is_complete() {
     let call = || Block::ToolUse {

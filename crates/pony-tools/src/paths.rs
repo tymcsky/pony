@@ -37,6 +37,11 @@ pub fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
             "{path} is a device path or an alternate data stream."
         ));
     }
+    if cfg!(windows) && is_elsewhere(root, &full) {
+        return Err(format!(
+            "{path} is on another computer. Only a command can use it, if the person allows that."
+        ));
+    }
     let mut existing = full.as_path();
     let mut missing: Vec<OsString> = Vec::new();
     loop {
@@ -54,6 +59,12 @@ pub fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
                     Some(Component::Normal(name)) => name.to_owned(),
                     _ => return Err(format!("{path} does not exist.")),
                 };
+                // Windows would leave that out, and so change another file than the one checked.
+                if cfg!(windows) && name.to_string_lossy().ends_with(['.', ' ']) {
+                    return Err(format!(
+                        "{path} has a name that ends with a dot or a space."
+                    ));
+                }
                 missing.push(name);
                 existing = existing
                     .parent()
@@ -62,6 +73,25 @@ pub fn resolve(root: &Path, path: &str) -> Result<PathBuf, String> {
             Err(error) => return Err(format!("Cannot open {path}: {error}")),
         }
     }
+}
+
+/// Whether a path is on another computer than the project. Windows signs in there as soon as somebody
+/// only asks whether the file exists, so this has to be known before the permission check.
+fn is_elsewhere(root: &Path, path: &Path) -> bool {
+    let share = network_share(&path.to_string_lossy());
+    share.is_some() && share != network_share(&root.to_string_lossy())
+}
+
+/// The computer and the shared folder of a path such as `\\server\share\file`.
+fn network_share(path: &str) -> Option<String> {
+    let path = path.replace('/', r"\").to_lowercase();
+    let rest = path.strip_prefix(r"\\")?;
+    let rest = match rest.strip_prefix(r"?\") {
+        Some(long) => long.strip_prefix(r"unc\")?,
+        None => rest,
+    };
+    let parts: Vec<_> = rest.split('\\').filter(|part| !part.is_empty()).collect();
+    Some(parts[..parts.len().min(2)].join(r"\"))
 }
 
 /// `C:\dir\file:stream`, `\\.\pipe\name` and `con.txt` are not ordinary files on Windows.
@@ -172,6 +202,39 @@ mod tests {
         let target = resolve(&root, "link/new.txt").unwrap();
         assert!(!target.starts_with(&root));
         assert!(resolve(&root, "broken").is_err());
+    }
+
+    #[test]
+    fn other_computers_are_recognized() {
+        let root = Path::new(r"C:\project");
+        for path in [
+            r"\\server\share\a.txt",
+            "//server/share",
+            r"\\?\UNC\server\share\a.txt",
+            r"\\server@80\x",
+        ] {
+            assert!(is_elsewhere(root, Path::new(path)), "{path}");
+        }
+        for path in [r"C:\project\a.txt", "/home/a", r"\\?\C:\project"] {
+            assert!(!is_elsewhere(root, Path::new(path)), "{path}");
+        }
+        // The project itself can be there.
+        let root = Path::new(r"\\?\UNC\Server\share\project");
+        assert!(!is_elsewhere(root, Path::new(r"\\server\share\other")));
+        assert!(is_elsewhere(root, Path::new(r"\\server\private\other")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_that_windows_changes_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical(dir.path()).unwrap();
+        for path in [".pony./config.toml", "a.txt.", "a ", "//localhost/none/a"] {
+            assert!(resolve(&root, path).is_err(), "{path}");
+        }
+        // Such a name can also mean a file that is there, which is then checked.
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        assert_eq!(resolve(&root, "a.txt.").unwrap(), root.join("a.txt"));
     }
 
     #[test]
