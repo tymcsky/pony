@@ -144,11 +144,10 @@ function ChangesPane({ cwd }: { cwd: string }) {
         )}
         {files.length > 0 && <LineCounts {...total} />}
         <span className="space" />
-        {session?.copy && (
+        {session?.copy && session.state === "idle" && (
           <button
             type="button"
             title="Bring the changes from this copy into the project (/merge)"
-            disabled={session.state !== "idle"}
             onClick={() => bringBack(session.session_id)}
           >
             Bring into the project
