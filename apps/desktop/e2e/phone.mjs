@@ -26,9 +26,10 @@ const model = await startModel([
   call("write_file", { path: "trees.txt", content: "oak\n" }),
   say("I planted an oak."),
   say("The flowers have water."),
+  say("The weeds are gone."),
   hang(),
   call("write_file", { path: "more.txt", content: "elm\n" }),
-], ["NEXT: Water it\nTASK: Water the flowers | The flowers are dry. Give them water."]);
+], ["NEXT: Water it\nTASK: Water the flowers | The flowers are dry. Give them water.\nTASK: Pull the weeds | The weeds are high. Pull them out."]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 // Without the public services, only computers in the same network find each other.
 // With a relay in PONY_RELAY, the phone has to find the computer through that one.
@@ -104,16 +105,20 @@ try {
     assert.ok(existsSync(join(project, "trees.txt")));
     await told("Done");
   });
-  await step("suggested work starts in a session of its own", async () => {
+  await step("suggested work goes on here, or in a session of its own", async () => {
     await page.getByRole("button", { name: "Use suggestion" }).tap();
     const box = page.getByLabel("Message", { exact: true });
     assert.equal(await box.inputValue(), "Water it");
     await box.fill("");
-    await page.getByRole("button", { name: "Start", exact: true }).tap();
-    await page.getByRole("button", { name: "Open", exact: true }).tap();
+    await page.getByRole("button", { name: "Do it here" }).first().tap();
     await page.getByText("The flowers have water.").waitFor();
+    await page.getByText("Sent to Pony").waitFor();
+    await page.getByText("I planted an oak.").waitFor();
+    await page.getByRole("button", { name: "New session", exact: true }).filter({ visible: true }).last().tap();
+    await page.getByRole("button", { name: "Open its session" }).tap();
+    await page.getByText("The weeds are gone.").waitFor();
     await back();
-    await page.getByRole("button", { name: /Water the flowers/ }).first().waitFor();
+    await page.getByRole("button", { name: /Pull the weeds/ }).first().waitFor();
     await page.getByRole("button", { name: /Plant a tree/ }).first().tap();
     await page.getByText("I planted an oak.").waitFor();
   });

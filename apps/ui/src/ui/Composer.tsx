@@ -305,7 +305,7 @@ export function Composer({ view }: { view?: SessionView }) {
             // The arrows still move in a text of several lines.
             const atEdge = selectionStart === selectionEnd && !value.slice(...(by === 1 ? [0, selectionStart] : [selectionEnd])).includes("\n");
             if (by && atEdge && recall(by)) return event.preventDefault();
-            if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.altKey && next) {
+            if (["Tab", "ArrowRight"].includes(event.key) && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && next) {
               event.preventDefault();
               return takeNext();
             }

@@ -441,6 +441,11 @@ export function running(agents: AgentInfo[], background: BackgroundCommand[]) {
   };
 }
 
+/** Whether the user sent some suggested work in the session that it was suggested in. */
+export function wasSent({ prompt }: FollowUp, { entries, queued }: Pick<SessionView, "entries" | "queued">): boolean {
+  return queued.includes(prompt) || entries.some((entry) => entry.kind === "user" && entry.text === prompt);
+}
+
 /** The session that does some suggested work. A session shows the start of its first message. */
 export function startedFor(task: FollowUp, cwd: string, sessions: SessionInfo[]): SessionInfo | undefined {
   const preview = [...task.prompt].slice(0, 80).join("");

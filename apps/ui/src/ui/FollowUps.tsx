@@ -1,9 +1,9 @@
 import { useState } from "react";
 import type { FollowUp } from "../api";
-import { startedFor } from "../session";
-import { openSession, startFollowUp, useStore } from "../store";
+import { startedFor, wasSent } from "../session";
+import { openSession, sendTo, startFollowUp, useStore } from "../store";
 
-/** Other work that Pony came across. Each can start in a session of its own. */
+/** Other work that Pony came across. It can go on here, or in a session of its own. */
 export function FollowUps({ session, tasks }: { session: string; tasks: FollowUp[] }) {
   return (
     <section className="follow-ups" aria-label="Follow-up work">
@@ -23,26 +23,38 @@ function Task({ session, task }: { session: string; task: FollowUp }) {
     const cwd = sessions[session]?.cwd;
     return cwd && startedFor(task, cwd, Object.values(sessions))?.session_id;
   });
-  const start = async () => {
+  const sent = useStore(({ views }) => !!views[session] && wasSent(task, views[session]));
+  const run = async (work: () => Promise<unknown>) => {
     setStarting(true);
-    await startFollowUp(session, task);
+    await work();
     setStarting(false);
   };
   return (
     <li>
-      <div>
-        <strong>{task.title}</strong>
-        {/* The new session takes this as the user's words, so they have to see all of it. */}
-        <p>{task.prompt}</p>
-      </div>
+      <strong>{task.title}</strong>
+      {/* Pony takes this as the user's words, so they have to see all of it. */}
+      <p>{task.prompt}</p>
       {started ? (
         <button type="button" onClick={() => openSession(started)}>
-          Open
+          Open its session
         </button>
+      ) : sent ? (
+        <small>Sent to Pony</small>
       ) : (
-        <button type="button" disabled={starting} title="Starts a session of its own. This one stays open" onClick={() => void start()}>
-          Start
-        </button>
+        <div>
+          <button type="button" disabled={starting} title="Sends this to Pony in this session" onClick={() => void run(() => sendTo(session, task.prompt))}>
+            Do it here
+          </button>
+          <button
+            type="button"
+            className="quiet"
+            disabled={starting}
+            title="Starts a session of its own. This one stays open"
+            onClick={() => void run(() => startFollowUp(session, task))}
+          >
+            New session
+          </button>
+        </div>
       )}
     </li>
   );
