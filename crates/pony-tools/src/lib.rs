@@ -7,8 +7,10 @@
 mod app;
 mod ask;
 mod background;
+mod downloads;
 mod edit;
 mod foreground;
+mod github;
 mod input;
 mod kept;
 mod outcome;

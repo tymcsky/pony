@@ -496,6 +496,12 @@ url = "http://127.0.0.1:8888"  # only for a server of your own, with json among 
 key_env = "SEARCH_KEY"         # the environment variable with your key; brave needs one
 ```
 
+If a service refuses a search, Pony looks things up on the official site or on GitHub instead.
+
+When a download from a GitHub release is not found, Pony asks `api.github.com` for the files that the
+release really has, and shows them to the model. It does this only for commands that can reach GitHub
+themselves. If a site sends an error page instead of the file, the command counts as failed.
+
 ## Opening what it builds
 
 Pony opens what it has made and uses it before it says that it is done. It gets back what is on the

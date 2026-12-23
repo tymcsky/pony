@@ -172,13 +172,20 @@ impl WebSearch {
             }
             _ if status.is_server_error() => "Try again later.",
             _ => {
-                "Do not search again now. Go on without it, or tell the person that they can set \
-                 up a key or another service under [search] in Pony's settings."
+                "Do not search again now. The person can set up a key or another service under \
+                 [search] in Pony's settings."
             }
         };
-        format!("{text}\n{hint}")
+        format!("{text}\n{hint}\n{WITHOUT_SEARCH}")
     }
 }
+
+/// What to do instead, so that the model does not start to guess.
+const WITHOUT_SEARCH: &str = "\
+Only the search is refused. The rest of the internet still works, so look up what you need with \
+web_fetch: on the official site or documentation, or for a project on GitHub at \
+https://github.com/OWNER/NAME/releases/latest, which lists the files to download. Do not guess links, \
+file names or versions.";
 
 fn results(list: &Value, text_field: &str) -> String {
     let mut text = String::new();
@@ -374,6 +381,7 @@ mod tests {
         let (output, _) = search(SearchService::Tavily, None, status, body).await;
         assert!(output.is_error && output.text.contains("Too many searches today."));
         assert!(output.text.contains("Do not search again"));
+        assert!(output.text.contains("web_fetch") && output.text.contains("Do not guess"));
         let (output, _) = search(SearchService::Searxng, None, "403 Forbidden", "no").await;
         assert!(output.text.contains("format json"));
         let (output, _) = search(SearchService::Tavily, None, "200 OK", "hello").await;

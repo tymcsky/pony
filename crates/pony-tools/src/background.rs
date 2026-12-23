@@ -17,7 +17,9 @@ use tokio::{process::Command, sync::watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, parse,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip,
+    downloads::Downloads,
+    parse,
     process::{self, End, Live},
     shell::without_colors,
 };
@@ -90,6 +92,7 @@ impl Job {
         self: Arc<Self>,
         mut live: Live,
         guard: Option<Guard>,
+        downloads: Option<Downloads>,
         listener: Arc<OnceLock<Listener>>,
     ) {
         let _guard = guard;
@@ -103,6 +106,10 @@ impl Job {
             },
             Ok(End::TimedOut | End::Cancelled) => "stopped".into(),
             Err(error) => format!("could not run: {error}"),
+        };
+        let end = match downloads.and_then(|downloads| downloads.problem()) {
+            Some(problem) => format!("{end}, but {problem}"),
+            None => end,
         };
         let message = format!(
             "Background command {} ended ({end}): {}",
@@ -150,9 +157,11 @@ impl Background {
         command: Command,
         title: String,
         guard: Option<Guard>,
+        downloads: Option<Downloads>,
     ) -> Result<usize, String> {
         let cancel = self.cancel_token();
-        self.add(title, Output::default(), cancel.clone(), guard, || {
+        let follow = (guard, downloads);
+        self.add(title, Output::default(), cancel.clone(), follow, || {
             process::start(command, cancel)
         })
     }
@@ -170,12 +179,12 @@ impl Background {
         title: String,
         printed: Vec<u8>,
         cancel: CancellationToken,
-        guard: Option<Guard>,
+        follow: (Option<Guard>, Option<Downloads>),
     ) -> Result<usize, String> {
         let mut output = Output::default();
         output.add(&printed);
         output.read = output.printed;
-        let added = self.add(title, output, cancel.clone(), guard, || live);
+        let added = self.add(title, output, cancel.clone(), follow, || live);
         added.inspect_err(|_| cancel.cancel())
     }
 
@@ -185,7 +194,7 @@ impl Background {
         title: String,
         output: Output,
         cancel: CancellationToken,
-        guard: Option<Guard>,
+        (guard, downloads): (Option<Guard>, Option<Downloads>),
         start: impl FnOnce() -> Live,
     ) -> Result<usize, String> {
         let mut jobs = self.jobs.lock().unwrap();
@@ -205,7 +214,7 @@ impl Background {
         });
         jobs.push(job.clone());
         let id = job.id;
-        tokio::spawn(job.follow(start(), guard, self.listener.clone()));
+        tokio::spawn(job.follow(start(), guard, downloads, self.listener.clone()));
         Ok(id)
     }
 
@@ -567,6 +576,23 @@ mod tests {
         assert!(again.starts_with("(no new output)"), "{again}");
         assert_eq!(background.output(1).unwrap(), shown);
         assert!(background.output(2).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_error_page_is_reported_at_the_end() {
+        let project = Project::new(&[]);
+        let shell = RunCommand::new(&project.context.shell, None);
+        let command = match project.context.shell.kind {
+            ShellKind::Posix => "echo Not Found > a.zip; echo https://example.org/a.zip",
+            ShellKind::PowerShell => {
+                "'Not Found' | Set-Content a.zip; echo https://example.org/a.zip"
+            }
+        };
+        let input = json!({"command": command, "background": true});
+        assert!(!project.call(&shell, input).await.is_error);
+        let read = json!({"id": 1, "wait_seconds": 60});
+        let output = project.call(&ReadBackground, read).await.text;
+        assert!(output.contains("the download failed"), "{output}");
     }
 
     #[test]
