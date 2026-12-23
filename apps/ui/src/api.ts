@@ -128,7 +128,7 @@ export interface Methods {
   "settings/keys": [Record<string, never>, KeyInfo[]];
   "settings/save_key": [{ service: string; key?: string | null }, KeyInfo[]];
   "settings/check_server": [
-    { provider?: string | null; base_url?: string | null; api_key_env?: string | null },
+    { provider?: string | null; base_url?: string | null; api_key_env?: string | null; key?: string | null },
     ServerInfo,
   ];
   "settings/check_mcp": [{ name: string }, string[]];

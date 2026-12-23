@@ -579,8 +579,9 @@ settings if its app starts it. If a server has no model with the name in the set
 and the app show the names that it has. vLLM needs `--enable-auto-tool-choice` and a
 `--tool-call-parser` that fits the model.
 
-The desktop app has this under Models in the settings. "Add a model file" is for llama-server, with a
-field for each important option. "From a command" is for all of them. In the file it looks like this:
+In the desktop app, "Add a model" under Models in the settings asks what you use: an online service, a
+server that already runs, or a model that Pony starts from a model file or with a command. In the file
+it looks like this:
 
 ```toml
 [models.small]

@@ -396,7 +396,12 @@ export function demo(): Backend {
       keys = keys.map((info) => (info.service === service ? { service, source: { type: key ? "saved" : "none" } } : info));
       return keys;
     },
-    "settings/check_server": () => wait(400).then(() => ({ models: ["qwen/qwen3-coder", "z-ai/glm-5"], context: 98_304, slots: 2 })),
+    "settings/check_server": async ({ base_url }) => {
+      await wait(400);
+      if (base_url?.includes(":11434")) return { models: ["qwen3:14b", "gemma3:12b"], context: null, slots: null };
+      if (/:(1234|8000)\b/.test(base_url ?? "")) throw new Error(`Nothing answers at ${base_url}.`);
+      return { models: ["qwen/qwen3-coder", "z-ai/glm-5"], context: 98_304, slots: 2 };
+    },
     "settings/check_mcp": () => wait(600).then(() => ["search_docs", "read_page"]),
     "settings/mcp_sign_in": () => wait(1500),
     "settings/mcp_sign_out": () => null,

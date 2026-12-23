@@ -138,6 +138,9 @@ pub enum Request {
         base_url: Option<String>,
         #[serde(default)]
         api_key_env: Option<String>,
+        /// A key to try before it is saved. Without it, the saved one is used.
+        #[serde(default)]
+        key: Option<String>,
     },
     /// Connects to an MCP server of the settings. The answer is the list of the names of its tools.
     #[serde(rename = "settings/check_mcp")]
