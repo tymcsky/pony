@@ -5,6 +5,7 @@ mod asker;
 mod auto;
 mod bring;
 mod hub;
+mod pictures;
 mod steer;
 mod turn;
 
