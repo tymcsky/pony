@@ -47,6 +47,7 @@ import { ContextDialog } from "./ContextUse";
 import { Composer } from "./Composer";
 import { ContextMenu } from "./ContextMenu";
 import { LineCounts } from "./Diff";
+import { MessageList } from "./GoBack";
 import { SidePanel } from "./Panes";
 import { Divider, folderName, IconButton, Menu } from "./parts";
 import { PairPage, PhoneSettings } from "./Phone";
@@ -199,7 +200,7 @@ export function App() {
 }
 
 function Main() {
-  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection, settingsPage } = useStore();
+  const { active, sidebar, sidebarWidth, pane, paneWide, panelWidth, rail, drawer, connection, settingsPage, rewinding } = useStore();
   const session = useStore((state) => (active ? state.sessions[active] : undefined));
   const view = useStore((state) => (active ? (state.views[active] ?? emptyView) : undefined));
   const cwd = useFolder();
@@ -263,6 +264,7 @@ function Main() {
                   <RunningBar session={session} view={view} />
                   <Composer view={view} />
                 </div>
+                {rewinding && <MessageList session={session.session_id} view={view} />}
               </>
             ) : (
               <NewSession />

@@ -18,18 +18,31 @@ pub fn markdown(session: &Session) -> String {
         meta.model
     );
     // Where each turn that can be undone starts.
-    let mut turns = Vec::new();
+    let mut turns: Vec<(&str, usize)> = Vec::new();
+    let mut started = "";
+    // How many of them have their changes in the files.
+    let mut applied = 0;
     for envelope in &session.events {
         match &envelope.event {
-            Event::CheckpointSaved { .. } => turns.push(out.len()),
+            Event::TurnStarted { turn_id } => started = turn_id,
+            Event::CheckpointSaved { .. } => {
+                turns.push((started, out.len()));
+                applied = turns.len();
+            }
             Event::FilesRestored {
                 conversation,
                 redo: false,
+                turn_id,
                 ..
             } => {
+                let named = turn_id.as_deref();
+                let named = named.and_then(|id| turns.iter().position(|turn| turn.0 == id));
+                let to = named.unwrap_or(applied.saturating_sub(1));
+                applied = to;
                 // What was taken back is no longer part of the conversation.
-                if let Some(start) = turns.pop().filter(|_| *conversation) {
-                    out.truncate(start);
+                if let Some((_, start)) = turns.get(to).filter(|_| *conversation) {
+                    out.truncate(*start);
+                    turns.truncate(to);
                 }
             }
             Event::Compacted { .. } => {
@@ -142,6 +155,15 @@ mod tests {
             before: String::new(),
             conversation,
             redo: false,
+            turn_id: None,
+        };
+        let started = |id: &str| Event::TurnStarted { turn_id: id.into() };
+        let back = Event::FilesRestored {
+            files: Vec::new(),
+            before: String::new(),
+            conversation: true,
+            redo: false,
+            turn_id: Some("b".into()),
         };
         let events = [
             saved(),
@@ -149,6 +171,13 @@ mod tests {
             saved(),
             said("two"),
             undo(true),
+            started("b"),
+            saved(),
+            said("two"),
+            started("c"),
+            saved(),
+            said("two and a half"),
+            back,
             saved(),
             said("three"),
             undo(false),

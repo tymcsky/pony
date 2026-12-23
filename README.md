@@ -276,6 +276,13 @@ files, and its messages. `/undo files` leaves the conversation as it is, and `/r
 files back. An undo returns the whole project to how it was before the turn, so it also takes back
 what you changed yourself since then.
 
+You can also go back to any of your messages, and take back the files, the chat, or both. In the
+app, point at the message and choose the arrow beside it, or type `/rewind` for a list. In the
+terminal, `/rewind` lists your messages with numbers. `/rewind 3` goes back to before the third one,
+`/rewind 3 files` changes only the files, and `/rewind 3 chat` only the conversation. Pony puts the
+message back into the prompt box, so that you can change it. `/redo` brings files back, but not the
+chat. To keep the chat as it is, make a copy with `/branch` first.
+
 Files that `.gitignore` names, repositories inside the project, and everything outside it are not
 saved. The copies are in `~/.pony/checkpoints`, apart from your own Git history. You can delete that
 folder at any time, and `checkpoints = false` in the settings turns them off.
@@ -285,8 +292,8 @@ folder at any time, and `checkpoints = false` in the settings turns them off.
 When a conversation nearly fills what the model can take, Pony first drops old results of tools, such
 as files that the model read long ago, and with `llama-server` also most of what the model thought in
 older steps. If that is not enough, it replaces the conversation with a
-summary that the model writes, and goes on. `/compact` does this at once. After that, `/undo` can still take back the
-files of an older turn, but not its messages.
+summary that the model writes, and goes on. `/compact` does this at once. Going back to a message
+from before the summary brings the whole conversation from that time back.
 
 How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
 Pony knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model
