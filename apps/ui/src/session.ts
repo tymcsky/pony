@@ -5,6 +5,7 @@ import type {
   BackgroundCommand,
   Approval,
   Effort,
+  Event,
   EventEnvelope,
   Mode,
   NoticeLevel,
@@ -29,7 +30,7 @@ export type Entry = { id: string } & (
     }
   | { kind: "notice"; level: NoticeLevel; text: string }
   | { kind: "compacted"; summary: string }
-  | { kind: "restored"; files: string[]; conversation: boolean; redo: boolean }
+  | { kind: "restored"; files: string[]; text: string }
   | { kind: "merged"; files: string[]; conflicts: boolean }
   | { kind: "turn"; status: TurnStatus; seconds: number; costUsd?: number | null }
 );
@@ -41,6 +42,18 @@ export interface Task {
   status: "pending" | "in_progress" | "done";
   /** The name of the agent that does it, if the model said so. */
   agent?: string;
+}
+
+/** A turn that the user can go back to the start of. */
+export interface Turn {
+  id: string;
+  /** Where it begins in `entries`. */
+  start: number;
+  /** Whether the project's files from before it are kept. */
+  hasFiles: boolean;
+  /** What the view showed before it. */
+  tasks: Task[];
+  contextUsed: number;
 }
 
 export interface SessionView {
@@ -65,8 +78,9 @@ export interface SessionView {
   asides: Aside[];
   /** Messages that the model has not received yet. */
   queued: string[];
-  /** Where each turn that can be undone begins in `entries`. */
-  turns: number[];
+  turns: Turn[];
+  /** The turn that started last. */
+  turnId: string;
   /** Whether the last undo can be taken back. */
   canRedo: boolean;
 }
@@ -90,6 +104,7 @@ export const emptyView: SessionView = {
   asides: [],
   queued: [],
   turns: [],
+  turnId: "",
   canRedo: false,
 };
 
@@ -128,7 +143,16 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       view.mode = event.mode;
       break;
     case "checkpoint_saved":
-      view.turns = [...view.turns, entries.length];
+      view.turns = [
+        ...view.turns,
+        {
+          id: view.turnId,
+          start: entries.length,
+          hasFiles: event.checkpoint.files != null,
+          tasks: view.tasks,
+          contextUsed: view.contextUsed,
+        },
+      ];
       view.canRedo = false;
       break;
     case "compacted":
@@ -136,23 +160,33 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       entries.push({ id, kind: "compacted", summary: event.summary });
       break;
     case "files_restored": {
-      if (!event.redo) {
-        const start = view.turns.at(-1);
-        view.turns = view.turns.slice(0, -1);
-        if (event.conversation && start !== undefined) entries.length = start;
-      }
-      view.canRedo = !event.redo && event.before !== "";
       const { files, conversation, redo } = event;
-      entries.push({ id, kind: "restored", files, conversation, redo });
+      const text = describeReturn(view, event);
+      if (redo) view.canRedo = false;
+      else if (event.before) view.canRedo = true;
+      if (conversation) {
+        const known = view.turns.findIndex((turn) => turn.id === event.turn_id);
+        const at = known < 0 ? view.turns.length - 1 : known;
+        const turn = view.turns[at];
+        if (turn) {
+          entries.length = turn.start;
+          view.tasks = turn.tasks;
+          view.contextUsed = turn.contextUsed;
+          view.turns = view.turns.slice(0, at);
+        }
+      }
+      entries.push({ id, kind: "restored", files, text });
       break;
     }
     case "copy_merged":
-      // From here on, an undo brings no files back.
+      // From here on, going back brings no files back.
       view.canRedo = false;
+      view.turns = view.turns.map((turn) => ({ ...turn, hasFiles: false }));
       entries.push({ id, kind: "merged", files: event.files, conflicts: event.conflicts });
       break;
     case "turn_started":
       view.workingSince = at_ms;
+      view.turnId = event.turn_id;
       view.activity = "";
       break;
     case "item_started":
@@ -262,6 +296,32 @@ function apply(view: SessionView, { event, seq, at_ms }: EventEnvelope) {
       break;
     }
   }
+}
+
+/** The message that a turn started with. `undefined` if an agent started it. */
+export function firstMessage({ entries, turns }: SessionView, turn: Turn): Extract<Entry, { kind: "user" }> | undefined {
+  const end = turns[turns.indexOf(turn) + 1]?.start ?? entries.length;
+  for (let at = turn.start; at < end; at++) {
+    const entry = entries[at];
+    if (entry?.kind === "user") return entry;
+  }
+  return undefined;
+}
+
+/** The turn that a message belongs to. `undefined` if the session cannot go back there. */
+export function turnOf({ entries, turns }: SessionView, message: string): Turn | undefined {
+  const at = entries.findIndex(({ id }) => id === message);
+  return at < 0 ? undefined : turns.findLast(({ start }) => start <= at);
+}
+
+function describeReturn(view: SessionView, event: Extract<Event, { type: "files_restored" }>): string {
+  const same = event.files.length === 0 ? ". No file changed" : "";
+  if (event.redo) return `Brought the changes back${same}`;
+  const turn = view.turns.find(({ id }) => id === event.turn_id);
+  const message = turn && firstMessage(view, turn)?.text.split("\n")[0];
+  const where = message ? `to before "${message.length > 60 ? `${message.slice(0, 59)}…` : message}"` : "by one turn";
+  if (!event.before) return `The chat went back ${where}`;
+  return `${event.conversation ? "The files and the chat" : "The files"} went back ${where}${same}`;
 }
 
 /** A session that was cut off can also end inside a turn. */

@@ -23,6 +23,7 @@ import { countLines } from "../diff";
 import { type Entry, groupRows, type Row, type SessionView, summarize, type ToolEntry } from "../session";
 import { copy, type Detail, openAgent, useStore } from "../store";
 import { Diff, LineCounts } from "./Diff";
+import { GoBack } from "./GoBack";
 import { Markdown } from "./Markdown";
 import { duration, IconButton, shortNumber } from "./parts";
 
@@ -31,6 +32,7 @@ const MAX_OUTPUT = 20_000;
 
 export function Chat({ id, view }: { id: string; view: SessionView }) {
   const detail = useStore((state) => state.detail);
+  const isMain = useStore((state) => state.active === id);
   const rows = useMemo(() => groupRows(view.entries), [view.entries]);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -75,6 +77,7 @@ export function Chat({ id, view }: { id: string; view: SessionView }) {
             <RowView
               key={row.id}
               row={row}
+              session={isMain ? id : undefined}
               detail={detail}
               last={index === rows.length - 1}
               answer={row.kind === "turn" ? answerBefore(rows, index) : undefined}
@@ -147,12 +150,26 @@ export function Shoe({ size = 18 }: { size?: number }) {
 }
 
 const RowView = memo(
-  function RowView({ row, detail, last, answer }: { row: Row; detail: Detail; last: boolean; answer?: string }) {
+  function RowView({
+    row,
+    session,
+    detail,
+    last,
+    answer,
+  }: {
+    row: Row;
+    /** Not set in the conversation of an agent, which cannot go back. */
+    session?: string;
+    detail: Detail;
+    last: boolean;
+    answer?: string;
+  }) {
     switch (row.kind) {
       case "user":
         return (
           <div className="user">
             <div className="bubble-row">
+              {session && <GoBack session={session} message={row.id} />}
               <CopyButton label="Copy your message" text={row.text} />
               <div className="bubble">{row.text}</div>
             </div>
@@ -206,12 +223,7 @@ const RowView = memo(
           <details className="event">
             <summary>
               <Undo2 size={15} />
-              {row.redo
-                ? "Brought the changes back"
-                : row.conversation
-                  ? "Took back the last turn"
-                  : "Took back the changes of the last turn"}
-              {row.files.length === 0 && ". No file changed"}
+              {row.text}
             </summary>
             {row.files.length > 0 && <pre>{row.files.join("\n")}</pre>}
           </details>
@@ -230,6 +242,7 @@ const RowView = memo(
     }
   },
   (before, after) =>
+    before.session === after.session &&
     before.detail === after.detail &&
     before.last === after.last &&
     before.answer === after.answer &&
