@@ -1,6 +1,7 @@
 import { ArrowUp, ChevronDown, Copy, Folder, ImagePlus, Plus, Settings2, Slash, Square, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Effort, ImageData, Mode } from "../api";
+import { isPhone } from "../platform";
 import type { SessionView } from "../session";
 import {
   call,
@@ -78,7 +79,10 @@ export function Composer({ view }: { view?: SessionView }) {
     area.style.height = "0";
     area.style.height = `${Math.min(area.scrollHeight, window.innerHeight * 0.4)}px`;
   }, [text]);
-  useEffect(() => field.current?.focus(), [key]);
+  useEffect(() => {
+    // On a phone, the keyboard would cover what the user wants to read.
+    if (!isPhone) field.current?.focus();
+  }, [key]);
 
   // What is typed after `/` at the start, or after `@`.
   const update = async (value: string, cursor: number) => {
@@ -266,7 +270,7 @@ export function Composer({ view }: { view?: SessionView }) {
               const mode = view?.mode ?? useStore.getState().mode;
               setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!);
             }
-            if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+            if (event.key === "Enter" && !isPhone && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault();
               void submit();
             }
@@ -372,9 +376,9 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
       checked: cwd === folder,
       onPick: () => chooseFolder(cwd),
     })),
-    ...(folders.length > 0 ? ["line" as const] : []),
-    { label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() },
-    ...(folder && project
+    ...(folders.length > 0 && !isPhone ? ["line" as const] : []),
+    ...(isPhone ? [] : [{ label: "Open another folder", icon: <Folder size={15} />, onPick: () => void pickFolder() }]),
+    ...(folder && project && !isPhone
       ? [
           {
             label: "Trust this project's settings",
@@ -464,8 +468,7 @@ function Controls({ view, folder }: { view?: SessionView; folder: string | null 
             checked: value === effort,
             onPick: () => configure({ effort: value }),
           })),
-          "line",
-          { label: "Set up models", icon: <Settings2 size={15} />, onPick: () => openSettings("models") },
+          ...(isPhone ? [] : ["line" as const, { label: "Set up models", icon: <Settings2 size={15} />, onPick: () => openSettings("models") }]),
         ]}
       />
       {active && limit ? (

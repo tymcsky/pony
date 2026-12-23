@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For the status bar, which only takes the shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <group android:translateX="-8" android:translateY="-6">
+        <path
+            android:pathData="M21.5,48.5C15,41 13.5,34 14.5,27.5C16,17.5 23,12 32,12s16,5.5 17.5,15.5C50.5,34 49,41 42.5,48.5"
+            android:strokeColor="#ffffff"
+            android:strokeWidth="8.5"
+            android:strokeLineCap="round" />
+    </group>
+</vector>

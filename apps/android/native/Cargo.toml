@@ -1,0 +1,25 @@
+# Its own workspace, because it is only built for Android.
+[workspace]
+
+[package]
+name = "pony-android"
+description = "Pony's connection to a computer, for its Android app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[lib]
+name = "pony"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The same version as in pony-phone, for the names of servers on Android.
+iroh = { version = "1.7", default-features = false }
+jni = "0.21"
+pony-phone = { path = "../../../crates/pony-phone", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

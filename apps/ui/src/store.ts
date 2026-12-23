@@ -7,6 +7,7 @@ import type {
   Backend,
   Changes,
   Command,
+  Connection,
   Decision,
   Effort,
   ImageData,
@@ -18,13 +19,14 @@ import type {
   TerminalInfo,
 } from "./api";
 import { type Comment, commentsMessage } from "./diff";
+import { isPhone } from "./platform";
 import { applyEvents, emptyView, localAddresses, type SessionView } from "./session";
 
 export type Pane = "tasks" | "aside" | "changes" | "terminal" | "browser" | "files";
 export type Detail = "normal" | "thinking" | "verbose";
 export type Theme = "system" | "light" | "dark";
 export type Grouping = "project" | "state" | "none";
-export type SettingsPage = "general" | "models" | "agents" | "mcp" | "safety" | "hooks" | "file";
+export type SettingsPage = "general" | "models" | "agents" | "mcp" | "safety" | "hooks" | "phone" | "file";
 
 export interface Draft {
   text: string;
@@ -63,6 +65,8 @@ interface State extends Preferences {
   connection: "connecting" | "ready" | "lost";
   connectionError: string | null;
   otherVersion: boolean;
+  /** The computer that this phone is paired with. `undefined` until that is known. */
+  computer?: string | null;
   sessions: Record<string, SessionInfo>;
   views: Record<string, SessionView>;
   /** `null` shows the page for a new session. */
@@ -151,7 +155,8 @@ export const useStore = create<State>(() => ({
   terminals: [],
   terminal: {},
   unread: {},
-  drawer: false,
+  // On a phone, the list is where everything starts.
+  drawer: isPhone,
   showArchived: false,
   toasts: [],
 }));
@@ -199,7 +204,8 @@ export async function attempt<T>(work: () => Promise<T>): Promise<T | undefined>
 export async function start(connected: Backend) {
   backend = connected;
   await backend.listen(receive);
-  await refresh();
+  if (!isPhone) return refresh();
+  connectionChanged(await call("app/state", {}));
 }
 
 async function refresh() {
@@ -212,23 +218,36 @@ async function refresh() {
     });
     const latest = sessions.toSorted((a, b) => b.updated_ms - a.updated_ms)[0];
     if (!get().folder && latest) set({ folder: latest.cwd });
-    set({ terminals: await call("terminal/list", {}) });
+    if (!isPhone) set({ terminals: await call("terminal/list", {}) });
   } catch (error) {
     set({ connection: "lost", connectionError: describeError(error) });
     return;
   }
   // Only what happened since the connection was lost.
   for (const id of Object.keys(get().views)) await attempt(() => subscribe(id));
+  if (wanted) openSession(wanted);
+  wanted = null;
+}
+
+/** A session from a notification of the phone, until there is a connection. */
+let wanted: string | null = null;
+
+function connectionChanged({ connected, error, other_version: otherVersion = false, computer }: Connection) {
+  if (isPhone) set({ computer: computer ?? null });
+  if (connected) void refresh();
+  // A phone lets go of the connection while nobody looks at it.
+  else set({ connection: isPhone && !error ? "connecting" : "lost", connectionError: error ?? null, otherVersion });
 }
 
 function receive(notification: Notification) {
   switch (notification.method) {
-    case "connection": {
-      const { connected, error, other_version: otherVersion = false } = notification.params;
-      if (connected) void refresh();
-      else set({ connection: "lost", connectionError: error ?? null, otherVersion });
+    case "connection":
+      connectionChanged(notification.params);
       break;
-    }
+    case "open":
+      if (get().connection === "ready") openSession(notification.params.session_id);
+      else wanted = notification.params.session_id;
+      break;
     case "sessions/changed":
       sessionChanged(notification.params);
       break;
@@ -270,7 +289,8 @@ function sessionChanged(session: SessionInfo) {
 }
 
 function notify(session: SessionInfo, what: string) {
-  if (!get().notify) return;
+  // A phone does that by itself, also while the interface sleeps.
+  if (isPhone || !get().notify) return;
   const body = `${sessionTitle(session)} ${what}.`;
   // Without a desktop there is nothing to show it on.
   call("app/notify", { title: "Pony", body }).catch(() => {});
@@ -568,6 +588,24 @@ export function sessionTitle(session: Pick<SessionInfo, "name" | "preview">): st
   return session.name || session.preview.split("\n")[0]?.trim() || "New session";
 }
 
+/** What the back button of a phone does. Returns whether there was something to go back from. */
+export function goBack(): boolean {
+  const { settingsPage, pane, openFile, openChange, agent, drawer, computer } = get();
+  // Dialogs and menus close with this key.
+  if (document.querySelector("dialog[open], [role=menu]")) {
+    const target = document.activeElement?.closest("dialog, [role=menu]") ?? document.querySelector("[role=menu]");
+    target?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    document.querySelector<HTMLDialogElement>("dialog[open]")?.close();
+  } else if (settingsPage) closeSettings();
+  else if (pane === "files" && openFile) set({ openFile: null, openLine: null });
+  else if (pane === "changes" && openChange) set({ openChange: null });
+  else if (pane) set({ pane: null });
+  else if (agent) openAgent(null);
+  else if (!drawer && computer) set({ drawer: true });
+  else return false;
+  return true;
+}
+
 export function togglePane(pane: Pane) {
   set((state) => ({ pane: state.pane === pane ? null : pane }));
 }
@@ -589,7 +627,8 @@ export async function openFile(name: string, line?: number) {
 /** Returns whether it worked. */
 export async function copy(text: string): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(text);
+    if (isPhone) await call("app/copy", { text });
+    else await navigator.clipboard.writeText(text);
     toast("Copied.");
     return true;
   } catch {
@@ -650,6 +689,12 @@ export interface SlashCommand {
   takesText?: boolean;
   run: (text: string) => void;
 }
+
+const settingsCommands: SlashCommand[] = [
+  { name: "config", description: "Open the settings", run: () => openSettings() },
+  { name: "models", description: "Set up models, and start the ones on this computer", run: () => openSettings("models") },
+  { name: "mcp", description: "Set up MCP servers", run: () => openSettings("mcp") },
+];
 
 /** What `/` offers in the prompt box. */
 export function slashCommands(active: string | null, project?: ProjectInfo): SlashCommand[] {
@@ -720,9 +765,7 @@ export function slashCommands(active: string | null, project?: ProjectInfo): Sla
       run: (name) => void (name.trim() ? configure({ model: name.trim() }) : menu("model-menu")),
     },
     { name: "mode", description: "Choose what Pony may do without asking", run: () => void menu("mode-menu") },
-    { name: "config", description: "Open the settings", run: () => openSettings() },
-    { name: "models", description: "Set up models, and start the ones on this computer", run: () => openSettings("models") },
-    { name: "mcp", description: "Set up MCP servers", run: () => openSettings("mcp") },
+    ...(isPhone ? [] : settingsCommands),
   );
   const prompt = (text: string, more: string) => void sendMessage(more.trim() ? `${text}\n\n${more.trim()}` : text);
   own.push(

@@ -8,6 +8,7 @@ mod export;
 mod headless;
 mod hint;
 mod models;
+mod phones;
 mod secrets;
 mod setup;
 mod text;
@@ -167,6 +168,11 @@ enum Command {
         #[command(subcommand)]
         action: Option<models::Action>,
     },
+    /// Use Pony from a phone. The desktop app can do this too
+    Phone {
+        #[command(subcommand)]
+        action: Option<phones::Action>,
+    },
     /// Show which MCP servers work here, and their tools
     Mcp {
         #[command(subcommand)]
@@ -236,6 +242,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Some(Command::Models { action }) => {
             models::run(&folders, &action.unwrap_or(models::Action::List)).await?;
+        }
+        Some(Command::Phone { action }) => {
+            phones::run(&folders.home, &action.unwrap_or(phones::Action::Status)).await?;
         }
         Some(Command::Schema) => {
             println!(

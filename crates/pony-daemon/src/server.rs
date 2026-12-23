@@ -48,6 +48,11 @@ pub trait Service: Send + Sync + 'static {
     /// The changes of all sessions.
     fn changes(&self) -> broadcast::Receiver<SessionInfo>;
 
+    /// Whether the process has to stay, although no client is connected and nothing works.
+    fn stays(&self) -> bool {
+        false
+    }
+
     /// Stops all work, and returns once everything is saved.
     async fn close(&self);
 }
@@ -82,7 +87,8 @@ pub async fn serve(
             }
             () = shutdown.notified() => break Ok(()),
             _ = check.tick() => {
-                if clients.load(Ordering::Relaxed) > 0 || service.welcome().await.busy {
+                let used = clients.load(Ordering::Relaxed) > 0 || service.stays();
+                if used || service.welcome().await.busy {
                     last_used = Instant::now();
                 } else if last_used.elapsed() >= idle {
                     break Ok(());
@@ -97,7 +103,7 @@ pub async fn serve(
 }
 
 /// Talks with one client until it leaves. Returns whether it wants to end the process.
-async fn talk(stream: Stream, service: &Arc<dyn Service>) -> bool {
+pub async fn talk(stream: Stream, service: &Arc<dyn Service>) -> bool {
     let (reader, mut writer) = tokio::io::split(stream);
     let (sender, mut lines) = unbounded_channel::<String>();
     let write = tokio::spawn(async move {

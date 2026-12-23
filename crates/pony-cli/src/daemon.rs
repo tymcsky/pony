@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -16,6 +16,7 @@ use pony_engine::{
     settings::{self, ModelSettings},
 };
 use pony_local::LocalServers;
+use pony_phone::Host;
 use pony_protocol::{
     Effort, Event, EventEnvelope,
     daemon::{
@@ -30,6 +31,7 @@ use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
 
 use crate::{
     Options, auth, config, models,
+    phones::{self, ForPhones},
     setup::{self, Folders, Lanes, Session},
 };
 
@@ -61,6 +63,10 @@ pub async fn run(folders: &Folders, action: &Action) -> anyhow::Result<ExitCode>
             // Another one may have been faster.
             if let Some(listener) = Listener::open(&folders.home)? {
                 let service = Arc::new(Daemon::new(folders.home.clone())?);
+                let _ = service.own.set(Arc::downgrade(&service));
+                // Finding the way into the network must not hold up the clients here.
+                let phones = service.clone();
+                tokio::spawn(async move { phones.phones.start(ForPhones::of(&phones)).await });
                 serve(listener, service, IDLE).await?;
             }
         }
@@ -92,7 +98,7 @@ async fn status(home: &Path) {
     }
 }
 
-struct Daemon {
+pub struct Daemon {
     home: PathBuf,
     store: Store,
     program: PathBuf,
@@ -107,6 +113,9 @@ struct Daemon {
     changes: broadcast::Sender<SessionInfo>,
     /// Held while the settings file is changed.
     changing_settings: Mutex<()>,
+    phones: Host,
+    /// Itself, for the phones that connect later.
+    own: OnceLock<Weak<Daemon>>,
 }
 
 struct Loaded {
@@ -155,11 +164,13 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 impl Daemon {
-    fn new(home: PathBuf) -> anyhow::Result<Self> {
+    pub fn new(home: PathBuf) -> anyhow::Result<Self> {
         let program = std::env::current_exe()?;
         let local = models::servers(&home);
         Ok(Daemon {
             store: Store::new(home.join("sessions")),
+            phones: phones::host(&home),
+            own: OnceLock::new(),
             home,
             build: build_of(&program),
             program,
@@ -182,7 +193,7 @@ impl Daemon {
         self.loaded.lock().unwrap().values().cloned().collect()
     }
 
-    fn list(&self, cwd: Option<PathBuf>) -> Result<Vec<SessionInfo>, String> {
+    pub fn list(&self, cwd: Option<PathBuf>) -> Result<Vec<SessionInfo>, String> {
         let cwd = cwd.map(|cwd| setup::folder(&cwd).unwrap_or(cwd));
         let mut infos = {
             let mut known = self.known.lock().unwrap();
@@ -482,6 +493,22 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    async fn phones_call(&self, request: Request) -> Result<Value, String> {
+        match request {
+            Request::EnablePhones { enabled } => {
+                let own = self.own.get().and_then(Weak::upgrade);
+                let own = own.ok_or("The background process is about to end.")?;
+                self.phones.enable(enabled, ForPhones::of(&own)).await?;
+            }
+            Request::RemovePhone { id } => self.phones.remove(&id).await?,
+            Request::PairPhone {} => return Ok(json!(self.phones.pair().await?)),
+            _ => {}
+        }
+        Ok(json!(self.phones.status().await))
+    }
+}
+
 /// Keeps what the list shows about a session up to date, until the session is closed.
 async fn follow(
     loaded: Arc<Loaded>,
@@ -607,6 +634,18 @@ impl Service for Daemon {
             | Request::Shutdown {} => {
                 return Err("This is about the connection.".into());
             }
+            Request::Phones {}
+            | Request::EnablePhones { .. }
+            | Request::PairPhone {}
+            | Request::RemovePhone { .. } => self.phones_call(request).await?,
+            Request::Changes { .. }
+            | Request::ListFolder { .. }
+            | Request::ReadFile { .. }
+            | Request::FindFiles { .. } => {
+                // These wait for the disk.
+                let work = tokio::task::spawn_blocking(move || phones::look(request));
+                work.await.map_err(text)??
+            }
             request => self.settings_call(request).await?,
         })
     }
@@ -632,9 +671,14 @@ impl Service for Daemon {
         self.changes.subscribe()
     }
 
+    fn stays(&self) -> bool {
+        self.phones.is_enabled()
+    }
+
     async fn close(&self) {
         let ids: Vec<_> = self.loaded.lock().unwrap().keys().cloned().collect();
         let closing = ids.iter().map(|id| self.unload(id));
         futures_util::future::join_all(closing).await;
+        self.phones.stop().await;
     }
 }

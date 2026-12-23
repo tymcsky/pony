@@ -6,8 +6,14 @@ import "./settings.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { connect } from "./backend";
-import { describeError, start, useStore } from "./store";
+import { describeError, goBack, start, useStore } from "./store";
 import { App } from "./ui/App";
+import { isPhone } from "./platform";
+
+if (isPhone) {
+  document.documentElement.classList.add("phone");
+  Object.assign(window, { ponyBack: goBack });
+}
 
 connect()
   .then(start)

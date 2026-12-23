@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileChange, FileContent, FileEntry, Launch, Scope } from "../api";
+import { isPhone } from "../platform";
 import { countLines } from "../diff";
 import {
   attempt,
@@ -530,7 +531,7 @@ function FileView({ cwd, path, onBack }: { cwd: string; path: string; onBack: ()
             </button>
           </>
         ) : (
-          file?.text != null && (
+          file?.text != null && !isPhone && (
             <button type="button" onClick={() => setEdited(file.text!.replace(/\r\n/g, "\n"))}>
               Edit
             </button>

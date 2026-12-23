@@ -487,6 +487,8 @@ pub fn schema() -> Value {
         "agent_files": schemars::schema_for!(daemon::AgentFiles),
         "local_status": schemars::schema_for!(daemon::LocalStatus),
         "model_file": schemars::schema_for!(daemon::ModelFile),
+        "phone_status": schemars::schema_for!(daemon::PhoneStatus),
+        "phone_link": schemars::schema_for!(daemon::PhoneLink),
         "server_command": schemars::schema_for!(daemon::ServerCommand),
     })
 }

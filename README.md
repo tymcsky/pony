@@ -3,8 +3,8 @@
 A coding agent for the terminal, written in Rust. It reads and changes the files of a project, runs
 commands, and asks before it does anything that is not harmless.
 
-Pony is an agent in the terminal, which can start other agents, a desktop app, and a mode for
-scripts. A phone client comes later.
+Pony is an agent in the terminal, which can start other agents, a desktop app, an Android app, and a mode for
+scripts.
 
 ## Install
 
@@ -201,6 +201,35 @@ anyway". It brings its own `pony`, and uses the same settings and sessions as th
 
 Ctrl+/ shows the keyboard shortcuts. [apps/desktop](apps/desktop) says how to build it.
 
+## Phone
+
+The Android app shows the sessions of your computer. You can start one in a folder that already has a
+session, read along, answer, allow or refuse what the agent asks, stop it, and look at the changes and
+files. It tells you when an agent needs you or is done. All work stays on the computer, which has to be
+on and awake.
+
+1. Build the app as [apps/android](apps/android) says, and install the APK on the phone.
+2. On the computer, choose Phone in the settings of the desktop app, or run `pony phone on`.
+3. Scan the code there with the phone, or the one that `pony phone pair` shows. It works once, for five
+   minutes.
+
+`pony phone` lists the phones, `pony phone remove <name>` locks one out, and `pony phone off` ends the
+access. While it is on, the background process keeps running, and the desktop app starts it when you
+sign in to the computer.
+
+The phone and the computer find each other with [iroh](https://www.iroh.computer), without an account
+or an open port. They talk directly if they can. If the network does not allow that, a public relay of
+iroh's makers passes the data on. It is encrypted between the two devices, so a relay sees their
+addresses and the times, but not the content. `PONY_RELAY` names a relay of your own.
+
+A phone can do nothing else on the computer: it cannot change settings, trust a project, open a
+terminal, edit files or pair another phone. But what it asks the agent to do runs with the permissions
+of that session, so treat a paired phone like a key.
+
+To save the battery, the app is only connected while you look at it or while an agent works, for up to
+an hour. Otherwise it looks about every 15 minutes, so news about work that began at the computer can be
+that late.
+
 ## Settings
 
 Everything is in `~/.pony/config.toml`. You can change it in three ways, which all keep your comments:
@@ -225,7 +254,7 @@ Everything is in `~/.pony/config.toml`. You can change it in three ways, which a
 
 `pony daemon` is for the desktop app. This process holds the sessions, so that their work goes on
 when a window closes, and several windows can show the same one. An app starts it when it needs it.
-It ends 15 minutes after the last app has left and all work is done.
+It ends 15 minutes after the last app has left and all work is done, unless phones may connect.
 
 `pony daemon status` lists what it holds, and `pony daemon stop` ends it with everything it works
 on. The sessions stay saved. The process sees the environment variables from when it was started, so
@@ -591,6 +620,8 @@ Hooks and MCP servers in the settings of a project only start after `pony trust`
 Your messages, and the files and command output that the agent looks at, go to the Anthropic API,
 or to the provider or server in your settings. MCP servers get the calls that are meant for them. A site that Pony loads a page from sees the
 address of that page.
+If you turn on access from phones, iroh's servers learn the address of your computer and may pass on
+encrypted data between it and your phone.
 Sessions and notes are stored unencrypted in `~/.pony`. There is no telemetry.
 
 If a safety check of the model declines a request, the API may answer it with another Claude model.
@@ -617,6 +648,7 @@ cargo clippy --all-targets
 | `pony-daemon` | how the background process and its clients talk to each other |
 | `pony-workspace` | changes, files, terminals and dev servers, for the desktop app |
 | `pony-app` | what the desktop app does behind its window |
+| `pony-phone` | the connection between a phone and the background process |
 | `pony-cli` | the `pony` program |
 
 The tests do not use the network or an API key.

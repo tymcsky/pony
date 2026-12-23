@@ -76,6 +76,21 @@ struct Terminal {
     terminal_id: String,
 }
 
+/// The folder with Pony's settings and sessions.
+fn home_folder() -> anyhow::Result<PathBuf> {
+    if let Some(home) = env::var_os("PONY_HOME").filter(|value| !value.is_empty()) {
+        return Ok(home.into());
+    }
+    let user = dirs::home_dir().context("cannot find your home folder")?;
+    Ok(user.join(".pony"))
+}
+
+/// Starts the background process if it does not run, so that phones find it without the app.
+pub async fn start_background(program: PathBuf) -> anyhow::Result<()> {
+    Client::connect(&home_folder()?, &Program::new(program), "sign-in").await?;
+    Ok(())
+}
+
 impl App {
     /// `program` is the path of `pony`, which holds the sessions. `notify` gets everything that
     /// the interface has not asked for.
@@ -83,14 +98,7 @@ impl App {
         program: PathBuf,
         notify: impl Fn(Value) + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
-        let home = match env::var_os("PONY_HOME").filter(|value| !value.is_empty()) {
-            Some(home) => home.into(),
-            None => {
-                let user = dirs::home_dir().context("cannot find your home folder")?;
-                user.join(".pony")
-            }
-        };
-        Self::with_home(&home, program, notify)
+        Self::with_home(&home_folder()?, program, notify)
     }
 
     pub fn with_home(
@@ -150,7 +158,7 @@ impl App {
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let (area, name) = method.split_once('/').unwrap_or_default();
         match area {
-            "sessions" | "project" | "settings" | "local" => {
+            "sessions" | "project" | "settings" | "local" | "phones" => {
                 let request = json!({ "method": method, "params": params });
                 let request: Request = parse(request)?;
                 self.client().await?.call(&request).await

@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+native/target/
+app/src/main/assets/
+app/src/main/jniLibs/
