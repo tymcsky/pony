@@ -492,13 +492,17 @@ impl Daemon {
                 provider,
                 base_url,
                 api_key_env,
+                key,
             } => {
                 let api = match provider.as_deref() {
                     Some("openai") => settings::Api::OpenAi,
                     _ => settings::Api::Anthropic,
                 };
                 let url = base_url.as_deref();
-                let key = auth::key_for(api, url, api_key_env.as_deref()).map_err(text)?;
+                let key = match key {
+                    Some(key) => Some(key),
+                    None => auth::key_for(api, url, api_key_env.as_deref()).map_err(text)?,
+                };
                 let is_openai = api == settings::Api::OpenAi;
                 json!(pony_providers::describe(is_openai, url, key.as_deref()).await?)
             }

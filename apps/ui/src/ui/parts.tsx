@@ -258,6 +258,8 @@ export function Meter({ share }: { share: number }) {
   return <span className={`meter ${shown > 0.75 ? "full" : ""}`} style={style} />;
 }
 
+export const gigabytes = (mb: number) => `${(mb / 1024).toFixed(1)} GB`;
+
 export function shortNumber(value: number): string {
   if (value < 1000) return String(value);
   if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}K`;

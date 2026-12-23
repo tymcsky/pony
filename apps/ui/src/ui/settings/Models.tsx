@@ -1,15 +1,13 @@
-import { FileCode, FileText, Pencil, Play, Plus, Square, Star, TerminalSquare } from "lucide-react";
+import { ChevronDown, FileText, Pencil, Play, Plus, Square } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { KeyInfo, LocalModel, LocalStatus, ModelFile, ServerInfo } from "../../api";
-import { freeName, isLlamaServer, modelForm, nameOfFile, newLocalModel, readOption, type Table } from "../../settings";
+import type { KeyInfo, LocalModel, LocalStatus, ServerInfo } from "../../api";
+import { freeName, modelForm, readOption, type Table } from "../../settings";
 import { change, inTheWay, saveKey, startModel, stopModel, useLocal, useSetting, useSettings, useValues } from "../../settingsStore";
-import { attempt, call, describeError, useStore } from "../../store";
-import { openUrl } from "../Markdown";
-import { IconButton, Menu, shortNumber } from "../parts";
+import { call, describeError, useStore } from "../../store";
+import { gigabytes, IconButton, Menu, shortNumber } from "../parts";
 import { Confirm, type Found, NumberSetting, Result, Row, Section, Select, TextField } from "./fields";
+import { AddModel } from "./AddModel";
 import { ModelEditor } from "./ModelEditor";
-
-export const gigabytes = (mb: number) => `${(mb / 1024).toFixed(1)} GB`;
 
 /** What a check found, in words. */
 export function describeServer({ models, context, slots }: ServerInfo): string {
@@ -23,44 +21,58 @@ export function ModelsPage() {
   const models: Record<string, Table> = values.models ?? {};
   const local = useLocal(4000);
   const [open, setOpen] = useState<{ name: string; table: Table; isNew: boolean; notes?: string[] } | null>(null);
-  if (open) return <ModelEditor {...open} onClose={() => setOpen(null)} />;
+  const [adding, setAdding] = useState(false);
   const add = (name: string, table: Table, notes?: string[]) => setOpen({ name: freeName(name, Object.keys(models)), table, isNew: true, notes });
   const edit = (name: string) => setOpen({ name, table: models[name]!, isNew: false });
-  const here = Object.keys(models).filter((name) => models[name]!.server);
-  const others = Object.keys(models).filter((name) => !models[name]!.server);
+  if (open || adding) {
+    return (
+      <>
+        {open && <ModelEditor {...open} onClose={(saved) => (setOpen(null), saved && setAdding(false))} />}
+        {/* It stays below the form, so that Cancel leads back to what was written there. */}
+        {adding && (
+          <div hidden={!!open}>
+            <AddModel local={local} onEdit={add} onClose={() => setAdding(false)} />
+          </div>
+        )}
+      </>
+    );
+  }
+  const names = Object.keys(models);
   return (
     <>
-      <Section title="On this computer" hint="Pony starts and stops the servers of these models: llama-server, Ollama, LM Studio, vLLM or any other that you start with a command. Models with the same address take turns, unless their server has them all.">
+      <Section title="Your models">
+        <div className="form-buttons">
+          <button type="button" className="primary" onClick={() => setAdding(true)}>
+            <Plus size={15} /> Add a model
+          </button>
+        </div>
         <Memory local={local} />
+        {names.length === 0 && <p className="nothing">None yet. Pony uses the default server below.</p>}
         <ul className="cards">
-          {here.map((name) => (
-            <LocalCard key={name} name={name} table={models[name]!} status={local?.models.find((model) => model.name === name)} all={local?.models ?? []} onEdit={() => edit(name)} />
-          ))}
+          {names.map((name) =>
+            models[name]!.server ? (
+              <LocalCard key={name} name={name} table={models[name]!} status={local?.models.find((model) => model.name === name)} all={local?.models ?? []} onEdit={() => edit(name)} />
+            ) : (
+              <li key={name} className="card">
+                <div className="card-text">
+                  <strong>{name}</strong>
+                  <Roles name={name} />
+                  <p>{whereIs(models[name]!)}</p>
+                </div>
+                <UseFor name={name} />
+                <IconButton label={`Change ${name}`} onClick={() => edit(name)}>
+                  <Pencil size={15} />
+                </IconButton>
+              </li>
+            ),
+          )}
         </ul>
-        <AddLocal onAdd={add} models={models} llama={local && (local.llama_server ?? "")} />
       </Section>
-      <MainServer />
-      <Section title="Other models" hint="Models with a server or with settings of their own, for a session or for sub-agents.">
-        <ul className="cards">
-          {others.map((name) => (
-            <li key={name} className="card">
-              <div className="card-text">
-                <strong>{name}</strong>
-                <Roles name={name} />
-                <p>{whereIs(models[name]!)}</p>
-              </div>
-              <MakeMain name={name} />
-              <IconButton label={`Change ${name}`} onClick={() => edit(name)}>
-                <Pencil size={15} />
-              </IconButton>
-            </li>
-          ))}
-        </ul>
-        <button type="button" onClick={() => add("", {})}>
-          <Plus size={15} /> Add a model
-        </button>
-      </Section>
-      <Keys />
+      <details className="advanced" open={names.length === 0}>
+        <summary>Default server and saved keys</summary>
+        <MainServer />
+        <Keys />
+      </details>
     </>
   );
 }
@@ -69,7 +81,7 @@ function whereIs(table: Table): string {
   const { place, url } = modelForm("", table);
   const model = table.model ? `${table.model} ` : "";
   if (place === "server") return `${model}at ${url}`;
-  return `${model}${place === "main" ? "on the main server" : place === "openai" ? "at OpenAI" : "at Anthropic"}`;
+  return `${model}${place === "main" ? "on the default server" : place === "openai" ? "at OpenAI" : "at Anthropic"}`;
 }
 
 function Roles({ name }: { name: string }) {
@@ -82,14 +94,18 @@ function Roles({ name }: { name: string }) {
   );
 }
 
-function MakeMain({ name }: { name: string }) {
+function UseFor({ name }: { name: string }) {
   const { model, agents } = useValues();
   return (
     <Menu
       end
       label={`Use ${name} for`}
-      className="icon"
-      button={<Star size={15} fill={model === name ? "currentColor" : "none"} />}
+      className="quiet use-for"
+      button={
+        <>
+          Use for <ChevronDown size={13} />
+        </>
+      }
       items={[
         { heading: `Use ${name} for` },
         { label: "The main agent", checked: model === name, onPick: () => void change([{ path: ["model"], value: model === name ? null : name }]) },
@@ -153,7 +169,7 @@ function LocalCard({ name, table, status, all, onEdit }: { name: string; table: 
         </div>
         {log !== null && <pre className="log">{log || "There is no log yet. A server that Pony did not start keeps its own."}</pre>}
       </div>
-      <MakeMain name={name} />
+      <UseFor name={name} />
       <IconButton label={`Change ${name}`} onClick={onEdit}>
         <Pencil size={15} />
       </IconButton>
@@ -193,113 +209,6 @@ export function StartStop({ status, all }: { status: LocalModel; all: LocalModel
   );
 }
 
-/** `llama` is where llama-server is, empty if it is missing, and `null` while nobody knows. */
-function AddLocal({ onAdd, models, llama }: { onAdd: (name: string, table: Table, notes?: string[]) => void; models: Record<string, Table>; llama: string | null }) {
-  const [files, setFiles] = useState<ModelFile[] | null>(null);
-  const [pasting, setPasting] = useState(false);
-  const [text, setText] = useState("");
-  const [found, setFound] = useState<Found>(null);
-  // The program of another model is most likely the right one for the next model too.
-  const other: string | undefined = Object.values(models).find(({ server }) => server?.program && isLlamaServer(server))?.server.program;
-  const [chosen, setChosen] = useState("");
-  const program = chosen || other || llama || "";
-  const known = Object.values(models).map((table) => readOption(table.server?.args ?? [], "file"));
-  const addFile = (path: string) => onAdd(nameOfFile(path), newLocalModel(path, program));
-  const read = async (from: { script?: string; text?: string }) => {
-    setFound(null);
-    try {
-      const { name, table, notes } = await call("local/read_command", from);
-      onAdd(nameOfFile(name).replace(/^start-/, ""), table as Table, notes);
-    } catch (error) {
-      setFound({ text: describeError(error), bad: true });
-    }
-  };
-  const pickFile = async () => {
-    const path = await attempt(() => call("app/pick_file", { title: "Choose a model", kind: "Models", extensions: ["gguf"] }));
-    if (path) addFile(path);
-  };
-  const pickProgram = async () => {
-    const path = await attempt(() => call("app/pick_file", { title: "Choose llama-server", kind: "Programs", extensions: ["exe"] }));
-    if (path) setChosen(path);
-  };
-  const pickScript = async () => {
-    const script = await attempt(() => call("app/pick_file", { title: "Choose the script that starts the model", kind: "Scripts", extensions: ["cmd", "bat", "ps1", "sh"] }));
-    if (script) await read({ script });
-  };
-  return (
-    <>
-      <div className="form-buttons">
-        <button type="button" aria-expanded={files !== null} onClick={() => (files ? setFiles(null) : void attempt(() => call("local/files", {})).then((all) => setFiles(all ?? [])))}>
-          <Plus size={15} /> Add a model file
-        </button>
-        <button type="button" onClick={() => void pickScript()}>
-          <FileCode size={15} /> From a script
-        </button>
-        <button type="button" aria-expanded={pasting} onClick={() => setPasting(!pasting)}>
-          <TerminalSquare size={15} /> From a command
-        </button>
-      </div>
-      <Result found={found} />
-      {files && (
-        <div className="inset">
-          <p className="add-hint">This is for llama-server, the server of llama.cpp, which has to be installed. For Ollama, LM Studio, vLLM or another server, use “From a command”.</p>
-          {!program && llama !== null && <InstallLlama onChoose={() => void pickProgram()} />}
-          {program && <p className="add-hint">Pony uses <code>{program}</code>.</p>}
-          <ul className="files">
-            {files
-              .filter(({ path }) => !known.includes(path))
-              .map(({ name, path, bytes }) => (
-                <li key={path}>
-                  <button type="button" title={path} onClick={() => addFile(path)}>
-                    <span>{name}</span> <small>{gigabytes(bytes / 1024 ** 2)}</small>
-                  </button>
-                </li>
-              ))}
-          </ul>
-          <button type="button" onClick={() => void pickFile()}>
-            Choose another file
-          </button>
-        </div>
-      )}
-      {pasting && (
-        <div className="inset">
-          <Row label="Command" hint="The one that you start the server with, or a whole script. It can be any server with the API of OpenAI or Anthropic, such as ollama run qwen3, lms server start, vllm serve … or docker run …." wide>
-            {(id) => <textarea id={id} autoFocus className="lines" rows={5} spellCheck={false} placeholder="llama-server -m model.gguf -c 65536 --jinja" value={text} onChange={(event) => setText(event.target.value)} />}
-          </Row>
-          <button type="button" className="primary" disabled={!text.trim()} onClick={() => void read({ text })}>
-            Read it
-          </button>
-        </div>
-      )}
-    </>
-  );
-}
-
-function InstallLlama({ onChoose }: { onChoose: () => void }) {
-  return (
-    <div className="setting-note warn install">
-      <strong>llama-server is not installed, or Pony cannot find it.</strong>
-      <ol>
-        <li>
-          Install it in a terminal. On Windows: <code>winget install llama.cpp</code>. On macOS or Linux: <code>brew install llama.cpp</code>.
-        </li>
-        <li>
-          Or download the version for your graphics card, unpack it, and choose the program here.
-        </li>
-      </ol>
-      <span>Pony notices when it is installed.</span>
-      <div className="form-buttons">
-        <button type="button" onClick={() => openUrl("https://github.com/ggml-org/llama.cpp/releases")}>
-          Open the downloads
-        </button>
-        <button type="button" onClick={onChoose}>
-          Choose the program
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function MainServer() {
   const values = useValues();
   const [provider] = useSetting("provider");
@@ -327,7 +236,7 @@ function MainServer() {
     }
   };
   return (
-    <Section title="Main server" hint="All models without a server of their own are here.">
+    <Section title="Default server" hint="For models that are not in the list above, such as one that you name in a session or an agent.">
       <Row label="Where it is">
         {(id) => <Select id={id} value={place} onChange={choose} options={[["anthropic", "Anthropic"], ["openai", "OpenAI"], ["own", "My own address"]]} />}
       </Row>
@@ -356,7 +265,7 @@ function MainServer() {
 function Keys() {
   const keys = useSettings((state) => state.keys);
   return (
-    <Section title="API keys" hint="Pony saves them in the credential store of your system, not in the settings file. Models on this computer need none.">
+    <Section title="API keys" hint="Pony asks for a key when you add a model, and keeps it in the credential store of your system. You can replace or delete it here.">
       {keys.map((info) => (
         <KeyRow key={info.service} info={info} />
       ))}
@@ -364,11 +273,11 @@ function Keys() {
   );
 }
 
-const SERVICES: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI" };
+const KEY_NAMES: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI" };
 
 function KeyRow({ info: { service, source } }: { info: KeyInfo }) {
   const [text, setText] = useState("");
-  const name = SERVICES[service] ?? service.replace(/^server /, "");
+  const name = KEY_NAMES[service] ?? service.replace(/^server /, "");
   const save = async () => {
     if (await saveKey(service, text)) setText("");
   };

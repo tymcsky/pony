@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, readMcpJson, readPairs, splitWords } from "./settings";
+import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, nameOfModel, readMcpJson, readPairs, serverAddress, splitWords } from "./settings";
 
 const ARGS = ["-m", "C:\\llama\\models\\Glimmer 1.5.gguf", "--host", "127.0.0.1", "--port", "8080", "--jinja", "--parallel", "2", "--no-kv-unified", "-ngl", "99", "-c", "196608", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--temp", "1.0", "--model-draft", "C:\\llama\\models\\dflash.gguf", "-ngld", "99", "--spec-type", "draft-dflash"];
 const GLIMMER = { base_url: "http://127.0.0.1:8080", top_k: 64, images: false, server: { program: "C:\\llama\\llama-server.exe", args: ARGS } };
@@ -83,4 +83,13 @@ test("another server only gets its port changed", () => {
   expect(moved.server.args).toEqual(["run", "-p", "127.0.0.1:9000:8000", "x"]);
   const ollama = { base_url: "http://127.0.0.1:11434/v1", provider: "openai", server: { program: "ollama", args: ["serve"] } };
   expect(modelTable({ ...modelForm("o", ollama), port: "9000" }, ollama).server.env).toEqual({ OLLAMA_HOST: "127.0.0.1:9000" });
+});
+
+test("an address can be written in many ways", () => {
+  expect(serverAddress("192.168.1.20:11434")).toBe("http://192.168.1.20:11434/v1");
+  expect(serverAddress("http://localhost:1234/")).toBe("http://localhost:1234/v1");
+  expect(serverAddress("api.example.com")).toBe("https://api.example.com/v1");
+  expect(serverAddress("https://openrouter.ai/api/v1/chat/completions")).toBe("https://openrouter.ai/api/v1");
+  expect(nameOfModel("qwen/qwen3-coder")).toBe("qwen3-coder");
+  expect(nameOfModel("C:\\models\\Big-Q4_K_M.gguf")).toBe("big");
 });

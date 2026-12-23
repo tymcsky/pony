@@ -61,6 +61,18 @@
 .form-buttons.sticky { position: sticky; z-index: 5; bottom: -48px; margin: 0; padding: 12px 0 14px; border-top: 1px solid var(--line); background: var(--surface); }
 .form-buttons .end, .form-buttons.sticky .confirm { margin-left: auto; }
 .form-buttons.sticky .result { flex: 1 1 200px; }
+.ways { display: grid; gap: 8px; margin-top: 10px; }
+.ways button { gap: 14px; width: 100%; padding: 14px 15px; text-align: left; }
+.ways button > span { display: grid; flex: 1; white-space: normal; }
+.ways button > svg { flex: none; color: var(--ribbon); }
+.ways button > svg:last-child { color: var(--ink-3); }
+.ways small { color: var(--ink-2); font-size: 13px; }
+.advanced { margin-bottom: 24px; }
+.advanced > summary { width: fit-content; padding: 6px 0; color: var(--ink-2); font-weight: 600; cursor: pointer; }
+.advanced > summary:hover { color: var(--ink); }
+.find-model { width: 100%; margin: 8px 0; }
+.inset > strong { display: block; margin-top: 8px; }
+.use-for { gap: 3px; font-size: 13px; }
 .model-editor .back { margin: 0 0 8px -10px; }
 .local-state .dot { display: inline-block; margin-right: 4px; vertical-align: 0; }
 .dot.on { border-color: var(--added); background: var(--added); }

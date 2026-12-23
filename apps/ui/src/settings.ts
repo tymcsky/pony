@@ -314,6 +314,35 @@ export function freeName(name: string, taken: string[]): string {
   return `${name}-${number}`;
 }
 
+/** Online services that have a way to be named in the settings. */
+export const SERVICES: Record<string, { name: string; table: Table }> = {
+  openrouter: { name: "OpenRouter", table: { provider: "openai", base_url: "https://openrouter.ai/api/v1" } },
+  openai: { name: "OpenAI", table: { provider: "openai" } },
+  anthropic: { name: "Anthropic", table: { provider: "anthropic" } },
+};
+
+/** Where servers are if nobody chose another port. */
+export const USUAL_SERVERS = [
+  { name: "Ollama", port: 11434 },
+  { name: "LM Studio", port: 1234 },
+  { name: "llama-server", port: 8080 },
+  { name: "vLLM", port: 8000 },
+];
+
+/** Makes an address for the OpenAI API out of what people write or copy. */
+export function serverAddress(text: string): string {
+  let address = text.trim().replace(/\/(chat\/completions|models)?\/*$/, "");
+  if (!/^https?:\/\//.test(address)) {
+    const host = address.split(/[:/]/)[0]!;
+    const isNear = !host.includes(".") || /^[\d.]+$/.test(host) || host.endsWith(".local");
+    address = `${isNear ? "http" : "https"}://${address}`;
+  }
+  return /^https?:\/\/[^/]+$/.test(address) ? `${address}/v1` : address;
+}
+
+/** A short name for what a server calls its model, which can be a path. */
+export const nameOfModel = (id: string) => (/\.gguf$/i.test(id) ? nameOfFile(id) : id.split("/").at(-1)!);
+
 /** A good start for a model file on a computer with a graphics card. */
 export const newLocalModel = (file: string, program: string): Table => ({
   base_url: "http://127.0.0.1:8080",
