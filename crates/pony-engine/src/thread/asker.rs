@@ -1,5 +1,5 @@
-//! Requests to the model that are not a step of the work: answers in the side chat, and the check of
-//! a call in auto mode.
+//! Requests to the model that are not a step of the work: answers in the side chat, the check of a
+//! call in auto mode, and suggestions.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Weak};
 
@@ -41,6 +41,8 @@ pub struct Question<'a> {
     pub max_thinking: u64,
     /// Ends the thoughts of a model that thinks for longer.
     pub last_thought: &'static str,
+    /// Whether it waits until nobody else uses the server, and stops once somebody else needs it.
+    pub gives_way: bool,
 }
 
 impl Asker {
@@ -54,7 +56,7 @@ impl Asker {
         }
     }
 
-    /// Asks once. `None` means that it was stopped.
+    /// Asks once. `None` means that it was stopped, or gave way.
     pub async fn ask(
         &self,
         shared: &Shared,
@@ -72,6 +74,7 @@ impl Asker {
             messages,
             max_thinking,
             last_thought,
+            gives_way,
         } = question;
         let (server, model_name) =
             find_server(&self.server, &self.other_servers, &self.models, model)?;
@@ -94,7 +97,12 @@ impl Asker {
         let _permit = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(None),
-            permit = server.lane.enter(name, true, on_wait) => permit,
+            permit = async {
+                match gives_way {
+                    true => server.lane.enter_idle(name).await,
+                    false => server.lane.enter(name, true, on_wait).await,
+                }
+            } => permit,
         };
         let (sender, mut parts) = unbounded_channel();
         let send = server.provider.send(request, &sender);
@@ -103,6 +111,7 @@ impl Asker {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Ok(None),
+                () = server.lane.needed(), if gives_way => return Ok(None),
                 Some(part) = parts.recv() => on_part(part),
                 reply = &mut send => break reply,
             }

@@ -83,6 +83,11 @@ const KEYS: &[(&str, Kind, &str)] = &[
         "whether Pony can keep notes for later sessions",
     ),
     (
+        "suggestions",
+        Switch,
+        "whether Pony suggests what to do next when it is done",
+    ),
+    (
         "checkpoints",
         Switch,
         "whether files are saved before each turn, for /undo",

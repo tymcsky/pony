@@ -79,7 +79,7 @@ const model = await startModel([
   }),
   say("I looked at everything."),
   say("I corrected the sum."),
-]);
+], ["NEXT: Add a harder sum\nTASK: Name the file better | Rename sums.txt to addition.txt."]);
 writeFileSync(join(home, "config.toml"), `base_url = "${model.url}"\nmodel = "local"\ncontext_tokens = 32768\n`);
 
 const env = { ...process.env, PONY_HOME: home };
@@ -178,6 +178,15 @@ try {
     if (await question.isVisible()) await page.getByRole("button", { name: "Allow once" }).click();
     await answer.waitFor({ timeout });
     assert.match(readFileSync(join(project, "sums.txt"), "utf8"), /1 \+ 1 = 2/);
+  });
+  await step("Pony suggests the next message and other work", async () => {
+    await page.getByText("Rename sums.txt to addition.txt.").waitFor();
+    await shot("2-suggestions");
+    const box = page.getByLabel("Message", { exact: true });
+    assert.equal(await box.getAttribute("placeholder"), "Add a harder sum");
+    await box.press("Tab");
+    assert.equal(await box.inputValue(), "Add a harder sum");
+    await box.fill("");
   });
   await step("the changes can be reviewed", async () => {
     await page.keyboard.press("Control+Shift+D");

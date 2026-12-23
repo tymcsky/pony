@@ -216,6 +216,7 @@ impl Fixture {
             models: BTreeMap::new(),
             max_requests: None,
             auto: AutoSettings::default(),
+            suggestions: false,
             cost_limits: CostLimits::default(),
             agents: None,
             copy: None,

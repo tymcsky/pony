@@ -51,6 +51,13 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
+When Pony is done, it suggests what you could write next. Tab puts that into the prompt box, and in the
+app a click does too. If Pony came across other work, such as a bug in another place, it lists that
+below its answer. **Start** in the app, or `/follow-up 1` in the terminal, begins a session of its own
+with it. Both come from one short request to the model of the session, which knows the conversation already. A local
+model only gets this request while nothing else needs it, and Pony ends it as soon as you or another
+session do. `suggestions = false` in the settings turns it off.
+
 `/help` lists the commands, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
 there without changing anything. In the app, what it finds is a list that you go through: let Pony fix
