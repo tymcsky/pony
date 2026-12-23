@@ -284,17 +284,18 @@ function InstallLlama({ onChoose }: { onChoose: () => void }) {
           Install it in a terminal. On Windows: <code>winget install llama.cpp</code>. On macOS or Linux: <code>brew install llama.cpp</code>.
         </li>
         <li>
-          Or download the version for your graphics card from{" "}
-          <button type="button" className="link" onClick={() => openUrl("https://github.com/ggml-org/llama.cpp/releases")}>
-            its releases
-          </button>
-          , unpack it, and choose the program here.
+          Or download the version for your graphics card, unpack it, and choose the program here.
         </li>
       </ol>
       <span>Pony notices when it is installed.</span>
-      <button type="button" onClick={onChoose}>
-        Choose the program
-      </button>
+      <div className="form-buttons">
+        <button type="button" onClick={() => openUrl("https://github.com/ggml-org/llama.cpp/releases")}>
+          Open the downloads
+        </button>
+        <button type="button" onClick={onChoose}>
+          Choose the program
+        </button>
+      </div>
     </div>
   );
 }
