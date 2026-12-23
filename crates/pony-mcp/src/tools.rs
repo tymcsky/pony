@@ -4,7 +4,9 @@ use std::{collections::HashSet, sync::Arc};
 
 use async_trait::async_trait;
 use pony_protocol::model::ToolSpec;
-use pony_tools::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, parse};
+use pony_tools::{
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, clip_and_keep, parse,
+};
 use rmcp::model::JsonObject;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -129,11 +131,12 @@ impl Tool for RemoteTool {
 
 #[async_trait]
 impl Action for Call {
-    async fn run(self: Box<Self>, _: &ToolContext, running: Running) -> ToolOutput {
+    async fn run(self: Box<Self>, context: &ToolContext, running: Running) -> ToolOutput {
         tokio::select! {
             () = running.cancel.cancelled() => ToolOutput::error("[stopped by the user]"),
             mut output = self.server.call(&self.tool, self.input) => {
-                output.text = clip(&output.text, MAX_OUTPUT_BYTES);
+                let max = context.result_limit(MAX_OUTPUT_BYTES);
+                output.text = clip_and_keep(context, &output.text, max);
                 output
             }
         }

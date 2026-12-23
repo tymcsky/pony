@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip, outcome, parse,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, clip_and_keep, outcome,
+    parse,
     process::{self, End},
 };
 
@@ -506,7 +507,9 @@ impl Action for Run {
         if let Some(title) = self.background {
             return match context.background.start(command, title, guard) {
                 Ok(id) => ToolOutput::ok(format!(
-                    "Started as background command {id}. You are told when it ends."
+                    "Started as background command {id}. While you work, you are told when it ends. To \
+                     wait for its end, use background_output with wait_seconds. If you end your \
+                     turn, nothing goes on until the person writes."
                 )),
                 Err(message) => ToolOutput::error(message),
             };
@@ -531,7 +534,8 @@ impl Action for Run {
             Ok(end) => end,
             Err(error) => return ToolOutput::error(format!("Cannot run the command: {error}")),
         };
-        let mut text = clip(
+        let mut text = clip_and_keep(
+            context,
             &without_colors(&String::from_utf8_lossy(&kept)),
             context.result_limit(MAX_OUTPUT_BYTES),
         );
@@ -663,7 +667,7 @@ mod tests {
         let text = run(command).await.text;
         let ends = text.starts_with('1') && text.trim_end().ends_with("20000");
         assert!(ends, "{}", &text[text.len().saturating_sub(200)..]);
-        assert!(text.contains("bytes left out") && text.len() < MAX_OUTPUT_BYTES + 100);
+        assert!(text.contains("bytes left out") && text.len() < MAX_OUTPUT_BYTES + 300);
     }
 
     #[tokio::test]
