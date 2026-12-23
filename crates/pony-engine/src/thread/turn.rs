@@ -3,7 +3,6 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -28,10 +27,11 @@ use super::{
     Approvals, History, Input, Job, Shared, ThreadConfig, Totals,
     asker::Asker,
     auto::Checked,
+    finish::{Finish, Looks},
     own_turns::OwnTurns,
     pictures,
     repeats::Repeats,
-    steer::{Course, REPORT, Steer},
+    steer::{App, Course, REPORT, Steer},
     transcript::{RESULT_BYTES, recent, transcript},
 };
 use crate::{
@@ -103,6 +103,7 @@ pub struct Worker {
     /// What the user wrote last.
     pub last_input: String,
     pub steer: Steer,
+    pub looks: Looks,
     pub asker: Arc<Asker>,
     /// The calls that the check of auto mode has allowed since the user wrote something.
     pub checked: Mutex<HashSet<String>>,
@@ -272,6 +273,7 @@ impl Worker {
         self.messages = messages.map_err(|error| error.to_string())?;
         self.publish();
         self.steer = Steer::resume(&self.messages);
+        self.looks = Looks::default();
         self.used = 0;
         self.notes.clear();
         self.news.forget();
@@ -459,9 +461,10 @@ impl Worker {
              from it without mentioning it.\n\n{summary}\n</summary>\n"
         );
         // In the middle of a turn, the last message may be a remark, and not what the work is about.
-        if let Some(first) = self.steer.first_request() {
-            let first = clip(first, 4_000);
-            text.push_str(&format!("\nThe person asked for this:\n{first}\n"));
+        let earlier = self.steer.earlier_messages();
+        if !earlier.is_empty() {
+            let earlier = clip(&earlier.join("\n\n"), 8_000);
+            text.push_str(&format!("\nThe person asked for this:\n{earlier}\n"));
         }
         if !self.last_input.is_empty() {
             let last = clip(&self.last_input, 4_000);
@@ -478,6 +481,7 @@ impl Worker {
         self.messages = vec![message];
         self.publish();
         self.steer.forget_results();
+        self.looks.summarized();
         self.opening = None;
         self.used = 0;
         *self.told.lock().unwrap() = Some(Mode::default());
@@ -595,6 +599,8 @@ impl Worker {
         let mut results = Vec::new();
         self.steer.start_turn(self.config.agents.is_some());
         self.steer.can_report = self.tools.contains_key(REPORT);
+        self.steer.can_list =
+            self.tools.contains_key("update_tasks") && self.config.parent.is_none();
         // Agents have only their part, so what they did is checked as a whole later.
         let can_open = self.tools.contains_key(APP_TOOLS[0]) && self.config.parent.is_none();
         if self.messages.is_empty() {
@@ -760,11 +766,30 @@ impl Worker {
                     // It may be right to wait for its agents, whose answers start a new turn.
                     let waits = !text.trim().is_empty()
                         && self.config.agents.as_ref().is_some_and(|a| a.any_active());
-                    let page = can_open && has_page(&self.config.context.root);
-                    if !waits && let Some(note) = self.steer.nudge(&text, cut_off, page) {
+                    let app = match can_open {
+                        true => App::of(&self.config.context.root),
+                        false => App::None,
+                    };
+                    if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
                         continue;
+                    }
+                    let has_requests = self
+                        .config
+                        .max_requests
+                        .is_none_or(|max| requests + 1 < max);
+                    if !waits && !cut_off && has_requests && self.wants_look(text.trim()) {
+                        requests += 1;
+                        match self.look_at_result(cancel).await {
+                            Finish::Done => {}
+                            Finish::Stopped => return Ok(TurnStatus::Interrupted),
+                            Finish::Open(note) => {
+                                let text = format!("<note>\n{note}\n</note>");
+                                results = vec![Block::Text { text }];
+                                continue;
+                            }
+                        }
                     }
                     if cut_off {
                         let message = "The answer was cut off by the output limit.";
@@ -979,10 +1004,16 @@ impl Worker {
         for input in &inputs {
             attached.push(self.save_attachments(&input.files));
         }
-        if let (Some(input), Some(files)) = (inputs.last(), attached.last()) {
+        for (input, files) in inputs.iter().zip(&attached) {
             // A summary keeps this, so the model still finds the files afterwards.
             let asked = attachments::mention(&input.text, files);
-            self.steer.asked(&asked);
+            if self.steer.asked(&asked) {
+                self.looks = Looks::starting_at(self.messages.len());
+                let agents = self.config.agents.as_ref();
+                if agents.is_some_and(|agents| agents.all_done()) {
+                    self.notes.push(prompt::AGENTS_ARE_FREE.into());
+                }
+            }
             self.last_input = asked;
             self.checked.lock().unwrap().clear();
             self.own_turns.allow();
@@ -1623,17 +1654,6 @@ impl Streamed {
             shared.hub.emit(Event::ItemCompleted { item });
         }
     }
-}
-
-/// Whether the project looks like something that is opened in a browser.
-fn has_page(root: &Path) -> bool {
-    let files = [
-        "index.html",
-        "public/index.html",
-        "src/index.html",
-        "package.json",
-    ];
-    files.iter().any(|file| root.join(file).is_file())
 }
 
 /// How many bytes the results before the last few steps have, apart from short texts, and with

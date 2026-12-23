@@ -88,6 +88,11 @@ const KEYS: &[(&str, Kind, &str)] = &[
         "whether Pony suggests what to do next when it is done",
     ),
     (
+        "finish_check",
+        Switch,
+        "whether Pony compares its work with the request before it is done",
+    ),
+    (
         "checkpoints",
         Switch,
         "whether files are saved before each turn, for /undo",

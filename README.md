@@ -54,6 +54,11 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
+Before Pony ends work that changed files, it compares the result with your whole request, in a request
+to the model that does not know the conversation. If something is missing, or if nothing shows that it
+works, you see a list of these points and Pony goes on with them. After the second time it stops and
+says what is still open. Small changes are not checked. `finish_check = false` in the settings turns it off.
+
 When Pony is done, it suggests what you could write next. Tab or the right arrow puts that into the prompt box, and in
 the app a click does too. If Pony came across other work, such as a bug in another place, it lists that
 below its answer. **Do it here** in the app, or `/follow-up 1` in the terminal, lets Pony go on with it in the

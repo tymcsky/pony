@@ -1,6 +1,9 @@
 //! Keeps the model on course: notices when it repeats itself, or stops before it is done. Large
 //! models rarely need this, but small ones that run locally do.
 
+mod request;
+mod shown;
+
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -9,7 +12,10 @@ use std::{
 use pony_protocol::model::Message;
 use serde_json::Value;
 
-use crate::prompt::without_notes;
+pub use shown::App;
+
+use request::Request;
+use shown::Shown;
 
 /// How often in a row the model is asked to go on after it stopped too early.
 const MAX_NUDGES: u32 = 2;
@@ -27,8 +33,8 @@ const STEPS_BETWEEN_REMINDERS: u32 = 12;
 const FILES_FOR_AGENTS: usize = 8;
 /// The same for the open tasks in a list.
 const TASKS_FOR_AGENTS: usize = 3;
-/// How much of the request a reminder repeats.
-const MAX_REQUEST_CHARS: usize = 400;
+/// Less work than this is a small change, which the model has in view anyway.
+const FEW_STEPS: u32 = 3;
 /// A result that is shorter than this is not worth replacing.
 const SHORT_BYTES: usize = 300;
 
@@ -41,10 +47,11 @@ const MAX_FILES: usize = 80;
 const SAME_RESULT: &str = "[The result is exactly the same as when you made this call before. It is \
                            still in the conversation above, so use that one and go on.]";
 
-const NOT_OPENED: &str = "You changed what a person sees, but you have not opened it since. Open it \
-                          now with open_app, look at the errors, and try with use_app what you \
-                          changed. Fix what is wrong. Then answer, and say what you tried. If it \
-                          cannot be opened here, or if there is nothing to see, only say so.";
+/// What a model hears that changes something for a request with several points without a list.
+const NOT_LISTED: &str = "The request seems to have several points. Before you go on, put each of them \
+                          into your list with update_tasks, also small ones and conditions, as the \
+                          person said it. A point is done once you have seen it work, not when its \
+                          code is written.";
 
 /// The tool for the findings of a review. The prompt of `/review` names it.
 pub const REPORT: &str = "report_findings";
@@ -67,19 +74,23 @@ pub struct Steer {
     results: HashMap<u64, u64>,
     repeated: u32,
     nudges: u32,
-    /// How many replies with calls this turn had.
+    /// How many replies with calls there were for this request.
     steps: u32,
-    /// What the user asked for first and last in this turn.
-    requests: Vec<String>,
+    request: Request,
+    /// Whether agents changed something for this request.
+    delegated: bool,
+    /// Whether files changed since somebody looked at the result as a whole.
+    changed: bool,
+    /// Whether the model wrote a task list since the last message of the person.
+    listed: bool,
+    /// Whether the model keeps a task list for the whole request.
+    pub can_list: bool,
     tasks: Option<Tasks>,
     /// The files that it read in this turn. `None` if it has no agents, or knows about them.
     alone: Option<HashSet<String>>,
     /// How many tasks are open.
     open: usize,
-    /// Whether something that a person sees was changed in this turn, and not opened since.
-    unopened: bool,
-    /// Whether the model was asked to open it.
-    asked_to_open: bool,
+    shown: Shown,
     /// Whether the model has the tool for the findings of a review.
     pub can_report: bool,
     /// Whether the user asked for a review whose findings the model has not reported yet.
@@ -117,8 +128,11 @@ impl Steer {
     pub fn resume(messages: &[Message]) -> Self {
         let mut steer = Self::default();
         for call in messages.iter().flat_map(Message::tool_uses) {
-            if call.name == "read_file" {
-                steer.add_file(call.input);
+            match call.name {
+                "read_file" => steer.add_file(call.input),
+                // What the project makes is still known.
+                "open_app" => steer.shown.follow(call.name, call.input),
+                _ => {}
             }
         }
         let calls = messages.iter().flat_map(Message::tool_uses);
@@ -130,34 +144,48 @@ impl Steer {
 
     pub fn start_turn(&mut self, has_agents: bool) {
         self.alone = has_agents.then(HashSet::new);
-        (self.repeated, self.nudges, self.steps) = (0, 0, 0);
-        (self.unopened, self.asked_to_open) = (false, false);
+        (self.repeated, self.nudges) = (0, 0);
         self.failed_edits = None;
-        self.requests.clear();
+        self.request.end_turn();
         if let Some(tasks) = &mut self.tasks {
             (tasks.age, tasks.asked) = (0, false);
         }
     }
 
-    /// Remembers what the user wrote, for reminders in a long turn.
-    pub fn asked(&mut self, text: &str) {
+    /// Remembers what the user wrote. Returns whether it begins a new request.
+    pub fn asked(&mut self, text: &str) -> bool {
         let text = text.trim();
         if text.is_empty() {
-            return;
+            return false;
         }
+        let is_new = self.request.add(text);
+        if is_new {
+            (self.steps, self.changed, self.delegated) = (0, false, false);
+            self.shown.start();
+        }
+        self.listed = false;
         // More about the same request does not end the review.
-        self.owes_findings &= !self.requests.is_empty();
+        self.owes_findings &= !is_new;
         self.owes_findings |= text.contains(REPORT);
-        self.requests.truncate(1);
-        self.requests.push(text.into());
+        is_new
     }
 
-    /// What the user asked for at the start of this turn, if they wrote something else since.
-    pub fn first_request(&self) -> Option<&str> {
-        match &self.requests[..] {
-            [first, _] => Some(first),
-            _ => None,
-        }
+    /// What the user wrote for this request before their last message.
+    pub fn earlier_messages(&self) -> &[String] {
+        self.request.earlier()
+    }
+
+    pub fn request_text(&self) -> String {
+        self.request.text()
+    }
+
+    pub fn is_small(&self) -> bool {
+        self.steps < FEW_STEPS && !self.delegated
+    }
+
+    /// Whether files changed since the last time that this was asked.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     /// Earlier results are no longer in the conversation.
@@ -215,15 +243,15 @@ impl Steer {
         });
     }
 
-    /// Notes what a call that succeeded did to what a person sees.
+    /// Notes what a call that succeeded did.
     pub fn follow(&mut self, name: &str, input: &Value) {
+        self.shown.follow(name, input);
         match name {
-            "edit_file" | "write_file" => {
-                self.unopened |= input["path"].as_str().is_some_and(is_shown);
-            }
+            "edit_file" | "write_file" => self.changed = true,
             // Without a kind, an agent only looks.
-            "agent" => self.unopened |= input["kind"].as_str().is_some_and(|k| k != "explore"),
-            "open_app" | "use_app" => self.unopened = false,
+            "agent" if input["kind"].as_str().is_some_and(|kind| kind != "explore") => {
+                (self.changed, self.delegated) = (true, true);
+            }
             REPORT => self.owes_findings = false,
             _ => {}
         }
@@ -256,7 +284,10 @@ impl Steer {
         }
         if name == "update_tasks" {
             self.update_tasks(input);
+            self.listed = true;
         }
+        // The shell tool says so itself.
+        self.changed |= name == "shell" && text.contains("[The command changed ");
         if name == "read_file" {
             self.add_file(input);
             if let (Some(alone), Some(file)) = (&mut self.alone, self.files.last()) {
@@ -312,6 +343,11 @@ impl Steer {
             self.failed_edits = None;
             return Course::Note(note);
         }
+        if self.can_list && self.changed && !self.listed && self.request.has_several_points() {
+            // Once is enough.
+            self.listed = true;
+            return Course::Note(NOT_LISTED.into());
+        }
         if self.alone.is_some() && self.open >= TASKS_FOR_AGENTS {
             self.alone = None;
             return Course::Note(format!(
@@ -342,30 +378,28 @@ impl Steer {
                     tasks.left()
                 ));
             }
-            return Course::Fine;
         }
-        if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.requests.is_empty() {
-            let short = |text: &str| match text.char_indices().nth(MAX_REQUEST_CHARS) {
-                Some((end, _)) => format!("{} [...]", &text[..end]),
-                None => text.to_owned(),
+        if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.request.is_empty() {
+            let left = match self.tasks.as_ref().filter(|tasks| tasks.is_open) {
+                Some(tasks) => format!("\nThese tasks are open in your list:\n{}", tasks.left()),
+                None => String::new(),
             };
-            let requests = self.requests.iter().map(|text| short(without_notes(text)));
-            let requests: Vec<String> = requests.collect();
             return Course::Note(format!(
-                "You have taken {} steps. The request was:\n{}\nLook at it as a whole. If it needs \
-                 parts that do not exist yet, write a simple version of them next, before you \
-                 improve, tune or examine anything else. If several parts are left, list them with \
-                 update_tasks. If you know enough to answer, answer now.",
+                "You have taken {} steps. The request was:\n{}\n{left}\nLook at it as a whole. If \
+                 it needs parts that do not exist yet, write a simple version of them next, before \
+                 you improve, tune or examine anything else. If several parts are left that are not \
+                 in your list, add them with update_tasks. If all of it is done and you have seen \
+                 it work, answer now.",
                 self.steps,
-                requests.join("\n")
+                self.request.text()
             ));
         }
         Course::Fine
     }
 
     /// What to tell a model that stopped without a call although it does not seem to be done.
-    /// `has_page` says whether the project has a page that the model could open.
-    pub fn nudge(&mut self, text: &str, cut_off: bool, has_page: bool) -> Option<String> {
+    /// `app` is what the model could open.
+    pub fn nudge(&mut self, text: &str, cut_off: bool, app: App) -> Option<String> {
         if self.nudges >= MAX_NUDGES {
             return None;
         }
@@ -392,12 +426,9 @@ impl Steer {
             }
             let open = |tasks: &&mut Tasks| tasks.is_open && !tasks.asked && tasks.age > 0;
             let Some(tasks) = self.tasks.as_mut().filter(open) else {
-                if !has_page || !self.unopened || self.asked_to_open {
-                    return None;
-                }
-                self.asked_to_open = true;
+                let note = self.shown.note(app)?;
                 self.nudges += 1;
-                return Some(NOT_OPENED.into());
+                return Some(note.into());
             };
             tasks.asked = true;
             self.nudges += 1;
@@ -411,18 +442,6 @@ impl Steer {
         self.nudges += 1;
         Some(note.into())
     }
-}
-
-/// Whether a file is part of what a browser shows.
-fn is_shown(path: &str) -> bool {
-    let name = path.to_lowercase();
-    let is_test = name.contains(".test.") || name.contains(".spec.") || name.ends_with(".d.ts");
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    let shown = [
-        "html", "htm", "css", "scss", "sass", "less", "js", "mjs", "jsx", "ts", "tsx", "vue",
-        "svelte", "astro", "glsl", "wgsl",
-    ];
-    shown.contains(&extension) && !is_test && !name.contains(".config.")
 }
 
 fn hash(value: &impl Hash) -> u64 {
@@ -604,19 +623,21 @@ mod tests {
         let Course::Note(note) = steer.after_calls(false) else {
             panic!("no reminder");
         };
-        assert!(note.contains("Finish the game\nAdd sound\n"), "{note}");
+        assert!(
+            note.contains("Finish the game\nBe quick\nAdd sound\n"),
+            "{note}"
+        );
         assert_eq!(steer.after_calls(false), Course::Fine);
-        // A task list has its own reminder.
+        // Open tasks come with it.
         steer.update_tasks(&json!({"tasks": [{"title": "Sound", "status": "pending"}]}));
         steer.steps = STEPS_BETWEEN_REMINDERS - 1;
-        assert_eq!(steer.after_calls(false), Course::Fine);
-        steer.start_turn(false);
-        assert!(steer.requests.is_empty());
-        steer.asked(&"x".repeat(MAX_REQUEST_CHARS + 1));
-        assert_eq!(steer.first_request(), None);
-        steer.update_tasks(&json!({"tasks": []}));
-        steer.steps = STEPS_BETWEEN_REMINDERS - 1;
-        assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("x [...]")));
+        let Course::Note(note) = steer.after_calls(false) else {
+            panic!("no reminder");
+        };
+        assert!(
+            note.contains("Add sound") && note.contains("- [pending] Sound"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -656,24 +677,27 @@ mod tests {
         let list = |status| json!({"tasks": [{"title": "Fix it", "status": status}]});
         steer.update_tasks(&list("in_progress"));
         // The list alone does not mean that the work began.
-        assert_eq!(steer.nudge("Here is my plan.", false, false), None);
+        assert_eq!(steer.nudge("Here is my plan.", false, App::None), None);
         for _ in 1..TASKS_ARE_STALE {
             assert_eq!(steer.after_calls(false), Course::Fine);
         }
         assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("Fix it")));
-        assert_eq!(steer.nudge("Which one do you want?", false, false), None);
-        assert!(steer.nudge("Halfway there.", false, false).is_some());
-        assert_eq!(steer.nudge("Halfway there.", false, false), None);
+        assert_eq!(
+            steer.nudge("Which one do you want?", false, App::None),
+            None
+        );
+        assert!(steer.nudge("Halfway there.", false, App::None).is_some());
+        assert_eq!(steer.nudge("Halfway there.", false, App::None), None);
         steer.update_tasks(&list("done"));
         steer.after_calls(false);
-        assert_eq!(steer.nudge("All done.", false, false), None);
+        assert_eq!(steer.nudge("All done.", false, App::None), None);
         assert_eq!(steer.state(), "");
     }
 
     #[test]
     fn the_findings_of_a_review_are_asked_for_once() {
         let mut steer = Steer::default();
-        let nudge = |steer: &mut Steer| steer.nudge("I found two bugs.", false, false);
+        let nudge = |steer: &mut Steer| steer.nudge("I found two bugs.", false, App::None);
         steer.can_report = true;
         steer.asked("Review it. Use report_findings.");
         steer.asked("Also look at the tests.");
@@ -696,26 +720,52 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_page_has_to_be_opened() {
+    fn what_was_changed_has_to_be_opened() {
         let mut steer = Steer::default();
-        steer.start_turn(false);
-        let nudge = |steer: &mut Steer| steer.nudge("All done.", false, true).is_some();
-        steer.follow("write_file", &json!({"path": "src/main.rs"}));
-        steer.follow("write_file", &json!({"path": "src/app.test.ts"}));
-        assert!(!nudge(&mut steer));
+        steer.asked("Change it");
+        let nudge = |steer: &mut Steer| steer.nudge("All done.", false, App::Page).is_some();
         steer.follow("write_file", &json!({"path": "js/Game.js"}));
-        steer.follow("open_app", &json!({}));
-        assert!(!nudge(&mut steer));
-        steer.follow("edit_file", &json!({"path": "js/Game.js"}));
-        assert_eq!(steer.nudge("All done.", false, false), None);
-        assert_eq!(steer.nudge("Is that right?", false, true), None);
+        assert_eq!(steer.nudge("Is that right?", false, App::Page), None);
         assert!(nudge(&mut steer));
         assert!(!nudge(&mut steer));
-        // The work of agents counts too.
+        // The work of agents counts too, also if their answers start a new turn.
         steer.start_turn(true);
+        steer.asked("Go on");
         steer.follow("agent", &json!({"kind": "explore"}));
         assert!(!nudge(&mut steer));
         steer.follow("agent", &json!({"kind": "work"}));
+        steer.start_turn(true);
         assert!(nudge(&mut steer));
+        assert!(!steer.is_small());
+        assert!(steer.take_changed());
+        assert!(!steer.take_changed());
+    }
+
+    #[test]
+    fn a_request_with_several_points_needs_a_list() {
+        let mut steer = Steer {
+            can_list: true,
+            ..Steer::default()
+        };
+        let list = json!({"tasks": [{"title": "All", "status": "done"}]});
+        let edit = |steer: &mut Steer| {
+            steer.follow("edit_file", &json!({"path": "a.rs"}));
+            steer.after_calls(false)
+        };
+        let is_note = |course| matches!(course, Course::Note(note) if note == NOT_LISTED);
+        steer.asked("Fix the typo");
+        assert_eq!(edit(&mut steer), Course::Fine);
+        steer.check_result("update_tasks", &list, &mut String::new(), false);
+        // The list of the request before does not count.
+        steer.start_turn(true);
+        steer.asked(&"Another point. ".repeat(20));
+        assert_eq!(steer.after_calls(false), Course::Fine);
+        assert!(is_note(edit(&mut steer)));
+        assert_eq!(edit(&mut steer), Course::Fine);
+        steer.asked("One more thing");
+        steer.check_result("update_tasks", &list, &mut String::new(), false);
+        assert_eq!(edit(&mut steer), Course::Fine);
+        steer.asked("And another one");
+        assert!(is_note(edit(&mut steer)));
     }
 }

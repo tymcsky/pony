@@ -5,6 +5,7 @@ mod asker;
 mod auto;
 mod bring;
 mod context;
+mod finish;
 mod hub;
 mod own_turns;
 mod pictures;
@@ -47,6 +48,7 @@ use crate::{
 };
 use aside::SideChat;
 use asker::Asker;
+use finish::Looks;
 use hub::Hub;
 use own_turns::OwnTurns;
 use steer::Steer;
@@ -103,6 +105,8 @@ pub struct ThreadConfig {
     pub auto: AutoSettings,
     /// Whether the model suggests what to do next after a turn.
     pub suggestions: bool,
+    /// Whether the model compares the result with the request before a turn ends.
+    pub finish_check: bool,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
@@ -515,6 +519,7 @@ impl Thread {
             system: meta.system,
             config,
             steer: Steer::resume(&messages),
+            looks: Looks::default(),
             messages,
             opening,
             history,
@@ -966,6 +971,8 @@ mod agent_tests;
 mod auto_tests;
 #[cfg(test)]
 mod copy_tests;
+#[cfg(test)]
+mod finish_tests;
 #[cfg(test)]
 mod own_turns_tests;
 #[cfg(test)]

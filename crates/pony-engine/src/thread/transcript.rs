@@ -10,6 +10,10 @@ const CALL_BYTES: usize = 300;
 const RECENT_RESULT_BYTES: usize = 2_000;
 const RECENT_CALL_BYTES: usize = 1_000;
 
+/// The same if no step may be missing: what it begins with, and where it ends.
+const WHOLE_BYTES: usize = 2_000;
+const MIN_WHOLE_BYTES: usize = 200;
+
 /// How much there is at most of each call and of each result.
 #[derive(Clone, Copy)]
 struct Sizes {
@@ -28,6 +32,26 @@ pub fn transcript(messages: &[Message], result_bytes: usize, max_bytes: usize) -
         add_message(&mut parts, message, index == 0, sizes, max_bytes);
     }
     clip(&parts.join("\n\n"), max_bytes)
+}
+
+/// All steps as text, with as much of each call and result as there is room for in `max_bytes`.
+pub fn whole(messages: &[Message], max_bytes: usize) -> String {
+    let mut size = WHOLE_BYTES;
+    loop {
+        let sizes = Sizes {
+            call: size,
+            result: size,
+        };
+        let mut parts = Vec::new();
+        for message in messages {
+            add_message(&mut parts, message, false, sizes, max_bytes);
+        }
+        let text = parts.join("\n\n");
+        if text.len() <= max_bytes || size <= MIN_WHOLE_BYTES {
+            return clip(&text, max_bytes);
+        }
+        size /= 2;
+    }
 }
 
 /// The last steps as text, as many as fit into `max_bytes`. The first message is never part of it,
@@ -130,6 +154,18 @@ mod tests {
             raw: None,
         };
         [assistant, Message::user(vec![result])]
+    }
+
+    #[test]
+    fn every_step_stays_if_there_is_little_room() {
+        let messages: Vec<_> = (1..=20).flat_map(step).collect();
+        assert!(whole(&messages, 100_000).contains(&"x".repeat(200)));
+        let text = whole(&messages, 12_000);
+        assert!(text.len() <= 12_000);
+        for number in 1..=20 {
+            assert!(text.contains(&format!("run {number}\"")), "{text}");
+        }
+        assert!(whole(&messages, 1_000).len() < 1_200);
     }
 
     #[test]

@@ -394,6 +394,7 @@ impl Session {
             max_requests: self.options.max_turns,
             auto: self.settings.auto.clone(),
             suggestions: self.settings.suggestions,
+            finish_check: self.settings.finish_check,
             cost_limits: self.settings.cost_limits,
             agents: agents
                 .enabled
