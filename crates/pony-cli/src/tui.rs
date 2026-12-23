@@ -23,11 +23,15 @@ use pony_protocol::{
     EventEnvelope, ImageData, Item, ItemKind, Mode, NoticeLevel, ToolStatus, TurnStatus, Usage,
 };
 use pony_providers::{MODELS, model_info};
+use pony_pulls::{News, Pulls};
 use pony_tools::{JobSummary, load_image};
-use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+use tokio::{
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    time::timeout,
+};
 
 use crate::{
-    config, export, models,
+    config, export, models, pulls,
     setup::{self, Session},
     text,
 };
@@ -64,6 +68,10 @@ const HELP: &str = "\
 /branch [name]   go on in a copy, and keep this session as it is
 /export [file]   write this session as Markdown
 /memory          what Pony noted about this project
+/pr              the pull request of this branch, and its checks
+/pr open         let Pony open one
+/pr fix [off]    let Pony fix failed checks, review comments and conflicts, and push that
+/pr merge [off]  merge it once everything is ready, while Pony runs
 /new, /clear     start a new session
 /quit            leave
 
@@ -73,6 +81,7 @@ Esc stops the current work. Ctrl+C twice leaves.";
 // The desktop app offers the same.
 const COMMIT: &str = include_str!("../prompts/commit.md");
 const INIT: &str = include_str!("../prompts/init.md");
+const PULL: &str = include_str!("../prompts/pull.md");
 const COORDINATE: &str = include_str!("../prompts/coordinate.md");
 const REVIEW: &str = include_str!("../prompts/review.md");
 
@@ -118,6 +127,8 @@ enum Next {
     Branch(Option<String>),
     /// Shows, starts or stops models on this computer.
     Models(String),
+    /// Shows or follows the pull request.
+    Pull(String),
     Quit,
 }
 
@@ -160,6 +171,11 @@ struct App {
     context: u64,
     last_key: Instant,
     quit_asked: Option<Instant>,
+    pulls: Option<Pulls>,
+    pull_news: (
+        UnboundedSender<Option<News>>,
+        UnboundedReceiver<Option<News>>,
+    ),
 }
 
 impl App {
@@ -186,6 +202,8 @@ impl App {
             context: 0,
             last_key: Instant::now(),
             quit_asked: None,
+            pulls: None,
+            pull_news: unbounded_channel(),
         }
     }
 
@@ -225,6 +243,7 @@ impl App {
                         Next::Go => {}
                         Next::Quit => break,
                         Next::Models(argument) => self.models(&argument).await,
+                        Next::Pull(argument) => self.pull(&argument).await,
                         Next::Branch(name) => {
                             let store = self.session.folders.store();
                             match store.branch(thread.id(), name.as_deref()) {
@@ -238,6 +257,7 @@ impl App {
                                     thread = self.session.resume(Approvals::Ask, &id)?;
                                     thread.send(Command::SetMode { mode });
                                     events = thread.subscribe(0).1;
+                                    self.follow_pull(&thread);
                                     self.info(&format!(
                                         "This is a copy now. The session before is {old}."
                                     ));
@@ -253,6 +273,15 @@ impl App {
                             self.reset();
                             events = self.open(&thread);
                         }
+                    }
+                }
+                Some(news) = self.pull_news.1.recv() => {
+                    if let Some(News { text, is_problem }) = news {
+                        let level = match is_problem {
+                            true => NoticeLevel::Warning,
+                            false => NoticeLevel::Info,
+                        };
+                        self.notice(level, &text);
                     }
                 }
                 () = tick => {}
@@ -277,8 +306,49 @@ impl App {
         self.print(vec![Line::new("New session.", dim())]);
     }
 
+    fn follow_pull(&mut self, thread: &Thread) {
+        if self.pulls.take().is_some_and(|pulls| pulls.is_active()) {
+            self.info("Pony no longer fixes or merges the pull request. /pr turns it on again.");
+        }
+        let news = self.pull_news.0.clone();
+        let tell = move |new| drop(news.send(new));
+        let pulls = pulls::of(thread, self.session.root(), tell);
+        pulls.look_soon();
+        self.pulls = Some(pulls);
+    }
+
+    async fn pull(&mut self, argument: &str) {
+        let Some(pulls) = &self.pulls else { return };
+        let (result, done) = match argument {
+            "" => (pulls.look().await, None),
+            "fix" => (
+                pulls.follow(Some(true), None).await,
+                Some(
+                    "Pony now fixes failed checks, review comments and conflicts, and pushes that.",
+                ),
+            ),
+            "fix off" => (pulls.follow(Some(false), None).await, Some("Off.")),
+            "merge" => (
+                pulls.follow(None, Some(true)).await,
+                Some("Pony merges it once everything is ready, as long as this session is open."),
+            ),
+            "merge off" => (pulls.follow(None, Some(false)).await, Some("Off.")),
+            _ => (
+                Err("Use /pr, /pr open, /pr fix [off] or /pr merge [off].".into()),
+                None,
+            ),
+        };
+        match (result, done) {
+            (Err(problem), _) => self.notice(NoticeLevel::Error, &problem),
+            (Ok(status), None) => self.info(&pulls::describe(status.as_ref())),
+            // It may be merged already, and then that is told too.
+            (Ok(_), Some(done)) => self.info(done),
+        }
+    }
+
     /// Shows what happened in the session so far and follows it from here on.
     fn open(&mut self, thread: &Thread) -> UnboundedReceiver<EventEnvelope> {
+        self.follow_pull(thread);
         let (history, events) = thread.subscribe(0);
         for envelope in history {
             // Old questions were answered, or their turn is gone, and no agent works any more.
@@ -323,6 +393,10 @@ impl App {
                 self.declining &= !self.approvals.is_empty();
                 self.reasoning.clear();
                 self.seen.clear();
+                // Pony may have pushed something, or opened a pull request.
+                if let Some(pulls) = &self.pulls {
+                    pulls.look_soon();
+                }
                 if status == TurnStatus::Interrupted {
                     self.info("Stopped.");
                 }
@@ -485,7 +559,10 @@ impl App {
         let width = self.width();
         match item.kind {
             ItemKind::UserMessage { text, images } => {
-                self.queued.pop_front();
+                // Pony itself can write one too.
+                if self.queued.front() == Some(&text) {
+                    self.queued.pop_front();
+                }
                 self.print(view::user(&text, images, width));
                 self.activity = "Thinking".into();
             }
@@ -715,6 +792,8 @@ impl App {
             0 => {}
             count => parts.push(format!("{count} in background")),
         }
+        let status = self.pulls.as_ref().and_then(Pulls::status);
+        parts.extend(status.as_ref().and_then(pulls::short));
         if !self.images.is_empty() {
             parts.push(format!("{} image(s) attached", self.images.len()));
         }
@@ -904,6 +983,9 @@ impl App {
             let argument = text[first.len()..].trim().to_owned();
             if first == "/models" {
                 return Ok(Next::Models(argument));
+            }
+            if first == "/pr" && !argument.starts_with("open") {
+                return Ok(Next::Pull(argument));
             }
             return Ok(self.command(&first[1..], &argument, thread));
         }
@@ -1150,6 +1232,10 @@ impl App {
                 self.say(&format!("{REVIEW}{what}"), thread);
             }
             ("review", what) => self.say(&format!("{REVIEW}{what}"), thread),
+            ("pr", open) => match open.strip_prefix("open").map_or("", str::trim) {
+                "" => self.say(PULL, thread),
+                more => self.say(&format!("{PULL}\n\n{more}"), thread),
+            },
             ("commit", "") => self.say(COMMIT, thread),
             ("commit", more) => self.say(&format!("{COMMIT}\n\n{more}"), thread),
             ("coordinate", "") => {

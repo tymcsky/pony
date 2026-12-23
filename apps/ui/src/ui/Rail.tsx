@@ -6,6 +6,7 @@ import { bringBack, call, openFile, placeOf, send, slashCommands, useStore } fro
 import { AgentList, agentsOf, CommandList, TaskList } from "./Activity";
 import { LineCounts } from "./Diff";
 import { folderName, Meter, shortNumber } from "./parts";
+import { Pull } from "./Pull";
 
 /** Cards beside the chat: where the session runs, what it changed and what it is doing. */
 export function Rail({ session, view }: { session: SessionInfo; view: SessionView }) {
@@ -116,6 +117,7 @@ export function Rail({ session, view }: { session: SessionInfo; view: SessionVie
           </button>
         )}
       </section>
+      <Pull session={session} busy={view.workingSince !== null} hasChanges={count > 0} />
       <section>
         <h2>Context</h2>
         <div className="context-use">

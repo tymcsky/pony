@@ -203,6 +203,23 @@ pub enum Request {
     ReadFile { cwd: PathBuf, path: String },
     #[serde(rename = "workspace/find")]
     FindFiles { cwd: PathBuf, query: String },
+    /// Looks at the pull request of a session's branch. The answer is a [`PullStatus`], or nothing
+    /// if the project is not on GitHub. Later changes come with the [`SessionInfo`].
+    #[serde(rename = "pulls/look")]
+    LookAtPull { session_id: String },
+    /// Chooses what Pony does about the pull request by itself. The answer is the new
+    /// [`PullStatus`].
+    #[serde(rename = "pulls/follow")]
+    FollowPull {
+        session_id: String,
+        /// Whether the agent fixes failed checks, review comments and conflicts. Pony pushes that.
+        /// `None` leaves it as it is.
+        #[serde(default)]
+        fix: Option<bool>,
+        /// Whether Pony merges once everything is ready.
+        #[serde(default)]
+        merge: Option<bool>,
+    },
     /// Stops all sessions and ends the process.
     #[serde(rename = "shutdown")]
     Shutdown {},
@@ -280,6 +297,75 @@ pub struct SessionInfo {
     pub agents: Vec<AgentInfo>,
     /// Empty if the session is not loaded, because such commands end with it.
     pub background: Vec<BackgroundCommand>,
+    /// `None` if the project is not on GitHub, or as long as that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<PullStatus>,
+}
+
+/// What is known about the pull request of a session's branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullStatus {
+    /// Whether the main branch is checked out, which has no pull request.
+    pub on_main: bool,
+    pub pull: Option<PullRequest>,
+    /// Why Pony could not look, as a message for the user.
+    pub problem: Option<String>,
+    /// What Pony last did about the pull request, or why it waits.
+    pub note: Option<String>,
+    /// Whether the agent fixes failed checks, review comments and conflicts.
+    pub fix: bool,
+    /// Whether Pony merges once everything is ready.
+    pub merge: bool,
+    /// Whether the agent works on such a fix now.
+    pub fixing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// The branch that it goes into.
+    pub base: String,
+    pub state: PullState,
+    pub checks: Vec<Check>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Merged,
+    Closed,
+    Draft,
+    /// It cannot be merged, because the other branch changed in the same places.
+    Conflicts,
+    /// A check has failed. Others may still run.
+    Failing,
+    /// Checks still run.
+    Checking,
+    ChangesRequested,
+    /// The repository wants the latest state of the other branch in it first.
+    Behind,
+    /// The repository wants something else first, such as an approval.
+    Blocked,
+    Ready,
+    /// GitHub has not found out yet.
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Check {
+    pub name: String,
+    pub state: CheckState,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Waiting,
+    Passed,
+    Failed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

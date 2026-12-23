@@ -29,6 +29,7 @@ pony-mcp.workspace = true
 pony-phone.workspace = true
 pony-protocol.workspace = true
 pony-providers.workspace = true
+pony-pulls.workspace = true
 pony-sandbox.workspace = true
 pony-store.workspace = true
 pony-tools.workspace = true

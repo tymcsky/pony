@@ -373,6 +373,29 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .doer .dot { width: 7px; height: 7px; }
 .rail .link { padding: 0; border: 0; background: none; color: var(--ribbon); }
 .rail .link:hover { text-decoration: underline; }
+.pull h2 { margin-bottom: 6px; font-size: 13px; font-weight: 650; }
+.pane-body > .pull { padding: 11px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.pull .link { min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: var(--ribbon); }
+.pull .link:hover { text-decoration: underline; }
+.pull-title span, .checks li > :last-child { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pull-title { font-size: 13px; }
+.pull-state { color: var(--ink-2) !important; font-size: 13px; }
+.checks > summary { cursor: pointer; }
+.pull-state:is(.failing, .conflicts) { color: var(--removed) !important; }
+.pull-state:is(.ready, .merged) { color: var(--added) !important; }
+.checks ul { padding: 4px 0 2px; }
+.checks li { display: flex; align-items: center; gap: 7px; padding: 1px 0; font-size: 13px; }
+.checks .passed svg { color: var(--added); }
+.checks .failed svg { color: var(--removed); }
+.checks .waiting svg { color: var(--ink-3); }
+.pull-choices { display: grid; justify-items: start; gap: 3px; margin-top: 7px; font-size: 13px; }
+.pull-choices label { display: flex; align-items: center; gap: 7px; }
+.pull-choices input { margin: 0; accent-color: var(--ribbon); }
+.pull-note { display: flex; gap: 6px; align-items: center; margin-top: 6px; color: var(--ink-3); }
+.bubble summary { cursor: pointer; }
+.bubble details { margin-top: 8px; }
+.bubble details pre { max-height: 320px; margin: 6px 0 0; overflow: auto; font-size: 12.5px; white-space: pre-wrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .activity { padding: 6px 16px 20px; }
 .activity section { padding: 12px 0; }
 .activity section + section { border-top: 1px solid var(--line); }

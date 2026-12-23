@@ -345,6 +345,7 @@ pub fn info(session: &Session) -> SessionInfo {
         context_limit: None,
         agents: Vec::new(),
         background: Vec::new(),
+        github: None,
     };
     for envelope in &session.events {
         follow(&mut info, envelope);

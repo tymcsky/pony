@@ -203,6 +203,20 @@ impl Shared {
         answer
     }
 
+    fn receive(&self, input: Input, agents: Option<&Arc<Agents>>) {
+        self.inputs.lock().unwrap().push_back(input);
+        if let Some(agents) = agents {
+            agents.user_waits(true);
+        }
+        self.wake.notify_one();
+    }
+
+    fn is_busy(&self, agents: Option<&Arc<Agents>>) -> bool {
+        self.turn.lock().unwrap().is_some()
+            || agents.is_some_and(|agents| agents.any_active())
+            || !self.inputs.lock().unwrap().is_empty()
+    }
+
     fn add_usage(&self, usage: Usage, cost: Option<f64>) {
         self.totals.lock().unwrap().add(usage, cost);
     }
@@ -217,6 +231,45 @@ pub struct Thread {
     aside: Arc<SideChat>,
     closing: CancellationToken,
     task: Option<JoinHandle<()>>,
+}
+
+/// A way to a thread for something that works beside it. It does not keep the thread alive.
+#[derive(Clone)]
+pub struct ThreadLink {
+    shared: Weak<Shared>,
+    agents: Option<Weak<Agents>>,
+}
+
+impl ThreadLink {
+    fn agents(&self) -> Option<Arc<Agents>> {
+        self.agents.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Whether neither the thread nor one of its agents works, or is about to.
+    pub fn is_idle(&self) -> bool {
+        let shared = self.shared.upgrade();
+        shared.is_some_and(|shared| {
+            !shared.is_busy(self.agents().as_ref()) && shared.jobs.lock().unwrap().is_empty()
+        })
+    }
+
+    /// `None` once the thread is gone.
+    pub fn mode(&self) -> Option<Mode> {
+        self.shared.upgrade().map(|shared| shared.gate.mode())
+    }
+
+    /// All events from now on. `None` once the thread is gone.
+    pub fn events(&self) -> Option<UnboundedReceiver<EventEnvelope>> {
+        let shared = self.shared.upgrade()?;
+        Some(shared.hub.subscribe(u64::MAX).1)
+    }
+
+    pub fn send_message(&self, text: String) {
+        if let Some(shared) = self.shared.upgrade() {
+            let images = Vec::new();
+            shared.receive(Input { text, images }, self.agents().as_ref());
+        }
+    }
 }
 
 impl Thread {
@@ -394,6 +447,13 @@ impl Thread {
         &self.id
     }
 
+    pub fn link(&self) -> ThreadLink {
+        ThreadLink {
+            shared: Arc::downgrade(&self.shared),
+            agents: self.agents.as_ref().map(Arc::downgrade),
+        }
+    }
+
     pub fn totals(&self) -> Totals {
         *self.shared.totals.lock().unwrap()
     }
@@ -413,12 +473,7 @@ impl Thread {
         let shared = &self.shared;
         match command {
             Command::SendMessage { text, images } => {
-                let input = Input { text, images };
-                shared.inputs.lock().unwrap().push_back(input);
-                if let Some(agents) = &self.agents {
-                    agents.user_waits(true);
-                }
-                shared.wake.notify_one();
+                shared.receive(Input { text, images }, self.agents.as_ref());
             }
             Command::Interrupt => {
                 if let Some(turn) = &*shared.turn.lock().unwrap() {
@@ -535,12 +590,7 @@ impl Thread {
 
     fn between_turns(&self, job: Job) {
         let shared = &self.shared;
-        let busy = shared.turn.lock().unwrap().is_some()
-            || self
-                .agents
-                .as_ref()
-                .is_some_and(|agents| agents.any_active());
-        if busy || !shared.inputs.lock().unwrap().is_empty() {
+        if shared.is_busy(self.agents.as_ref()) {
             let message = "Stop the current work first.";
             shared.hub.notice(NoticeLevel::Error, message);
             return;

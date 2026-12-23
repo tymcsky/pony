@@ -755,3 +755,138 @@ async fn an_open_session_gets_new_settings_when_it_is_opened_again() {
     client.shutdown().await.unwrap();
     assert!(process.wait().unwrap().success());
 }
+
+/// Stands in for the GitHub CLI, with one pull request whose only check has failed.
+#[cfg(unix)]
+const GH: &str = r#"#!/bin/sh
+for path; do :; done
+head='"head": {"ref": "fix", "sha": "HEAD", "repo": {"full_name": "ann/sums"}}'
+pull='{"number": 7, "title": "Sums", "state": "open", "mergeable_state": "unstable",
+  "html_url": "https://github.com/ann/sums/pull/7", "base": {"ref": "main"}, '$head'}'
+case "$path" in
+  repos/ann/sums) echo '{"full_name": "ann/sums", "default_branch": "main"}';;
+  */pulls\?*) echo "[$pull]";;
+  */pulls/7) echo "$pull";;
+  */check-runs*) echo '{"check_runs": [{"id": 5, "name": "test", "status": "completed",
+    "conclusion": "failure", "app": {"slug": "github-actions"}}]}';;
+  */status*) echo '{"statuses": []}';;
+  */jobs/5/logs) echo 'bug.txt: 1 + 1 is not 3';;
+  *) echo '[]';;
+esac
+"#;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_check_of_a_pull_request_is_fixed() {
+    use pony_protocol::daemon::{PullState, PullStatus};
+    use std::os::unix::fs::PermissionsExt;
+
+    let edit = json!({"path": "bug.txt", "old_text": "= 3", "new_text": "= 2"});
+    let server = Server::start(vec![
+        call("read_file", json!({"path": "bug.txt"})),
+        call("edit_file", edit),
+        say("It was wrong.\n\nCommit: Fix the sum"),
+    ]);
+    let project = Project::new();
+    let folder = project.dir.path().to_owned();
+    let git = |place: &Path, args: &[&str]| {
+        let mut command = Command::new("git");
+        stdout(&command.current_dir(place).args(args).output().unwrap())
+    };
+    let work = project.path("");
+    git(&folder, &["init", "--quiet", "--bare", "remote"]);
+    git(&work, &["init", "--quiet", "--initial-branch=fix"]);
+    let url = "https://github.com/ann/sums.git";
+    let instead = format!("url.{}.insteadOf", folder.join("remote").display());
+    for (name, value) in [
+        ("user.name", "t"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+        (&instead, url),
+    ] {
+        git(&work, &["config", name, value]);
+    }
+    git(&work, &["remote", "add", "origin", url]);
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "Sums"]);
+    git(&work, &["push", "--quiet", "origin", "fix"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let programs = folder.join("programs");
+    fs::create_dir(&programs).unwrap();
+    fs::write(programs.join("gh"), GH.replace("HEAD", head.trim())).unwrap();
+    fs::set_permissions(programs.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
+    let mut process = project
+        .command(&server, &["daemon", "run"])
+        .env("PATH", path)
+        .spawn()
+        .unwrap();
+    let home = project.home();
+    let (client, mut incoming) = loop {
+        if let Ok((client, _, incoming)) = Client::connect_running(&home, "test").await {
+            break (client, incoming);
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    let mode = Some(pony_protocol::Mode::AcceptEdits);
+    let session = client.start(work.clone(), None, None, mode).await.unwrap();
+    let id = session.session_id;
+    let look = Request::LookAtPull {
+        session_id: id.clone(),
+    };
+    let status: PullStatus = client.call(&look).await.unwrap();
+    assert_eq!(status.pull.unwrap().state, PullState::Failing);
+    let follow = Request::FollowPull {
+        session_id: id.clone(),
+        fix: Some(true),
+        merge: Some(true),
+    };
+    let status: PullStatus = client.call(&follow).await.unwrap();
+    assert!(status.fix && status.merge && status.fixing);
+    wait(&mut incoming, |notification| match notification {
+        Notification::SessionChanged(info) => {
+            let note = info.github.and_then(|status| status.note);
+            note.filter(|note| note == "Pushed: Fix the sum")
+        }
+        _ => None,
+    })
+    .await;
+    let log = git(
+        &folder.join("remote"),
+        &["log", "--format=%s", "-p", "-1", "fix"],
+    );
+    assert!(log.starts_with("Fix the sum") && log.contains("+1 + 1 = 2"));
+    let asked = server.requests()[0]["messages"].to_string();
+    assert!(asked.contains("bug.txt: 1 + 1 is not 3"), "{asked}");
+
+    // The choice outlives new settings, but not the archive.
+    let read: SettingsInfo = client.call(&Request::ReadSettings {}).await.unwrap();
+    let change = Request::ChangeSettings {
+        version: read.version,
+        changes: vec![SettingChange {
+            path: vec!["effort".into()],
+            value: json!("low"),
+        }],
+    };
+    client.call::<SettingsInfo>(&change).await.unwrap();
+    client.open(&id).await.unwrap();
+    wait(&mut incoming, |notification| match notification {
+        Notification::SessionChanged(info) => info.github.filter(|status| status.fix),
+        _ => None,
+    })
+    .await;
+    let archive = Request::Archive {
+        session_id: id,
+        archived: true,
+    };
+    client.call::<()>(&archive).await.unwrap();
+    let session = client.list(None).await.unwrap().remove(0);
+    assert!(
+        !session
+            .github
+            .is_some_and(|status| status.fix || status.merge)
+    );
+    client.shutdown().await.unwrap();
+    assert!(process.wait().unwrap().success());
+}

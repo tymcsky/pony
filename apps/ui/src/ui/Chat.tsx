@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { countLines } from "../diff";
-import { type Entry, groupRows, type Row, type SessionView, summarize, type ToolEntry } from "../session";
+import { type Entry, groupRows, type Row, type SessionView, splitGithub, summarize, type ToolEntry } from "../session";
 import { copy, type Detail, openAgent, useStore } from "../store";
 import { Diff, LineCounts } from "./Diff";
 import { Markdown } from "./Markdown";
@@ -108,6 +108,24 @@ export function Chat({ id, view }: { id: string; view: SessionView }) {
   );
 }
 
+function Bubble({ text }: { text: string }) {
+  if (!text.includes("<github>")) return <div className="bubble">{text}</div>;
+  return (
+    <div className="bubble">
+      {splitGithub(text).map((part, index) =>
+        part.github ? (
+          <details key={index}>
+            <summary>{part.text.split("\n")[0]}</summary>
+            <pre>{part.text}</pre>
+          </details>
+        ) : (
+          <div key={index}>{part.text}</div>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** The text that the turn ended with, for the button that copies it. */
 function answerBefore(rows: Row[], index: number): string | undefined {
   const row = rows[index - 1];
@@ -154,7 +172,7 @@ const RowView = memo(
           <div className="user">
             <div className="bubble-row">
               <CopyButton label="Copy your message" text={row.text} />
-              <div className="bubble">{row.text}</div>
+              <Bubble text={row.text} />
             </div>
             {row.images > 0 && <small>{row.images === 1 ? "1 image" : `${row.images} images`}</small>}
           </div>

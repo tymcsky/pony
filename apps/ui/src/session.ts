@@ -394,3 +394,11 @@ export function splitQuestion({ detail, choices = [] }: Approval): { question: s
 function withoutNote(text: string): string {
   return text.replace(/^<note>\nAnother agent gave you the task below\.[^]*?\n<\/note>\n+/, "");
 }
+
+/** A message in parts. Pony marks what it took from GitHub, such as the log of a check. */
+export function splitGithub(text: string): { text: string; github: boolean }[] {
+  return text
+    .split(/<github>([\s\S]*?)(?:<\/github>|$)/)
+    .map((part, index) => ({ text: part.trim(), github: index % 2 === 1 }))
+    .filter((part) => part.text);
+}

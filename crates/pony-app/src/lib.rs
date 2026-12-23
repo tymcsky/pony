@@ -158,7 +158,7 @@ impl App {
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let (area, name) = method.split_once('/').unwrap_or_default();
         match area {
-            "sessions" | "project" | "settings" | "local" | "phones" => {
+            "sessions" | "project" | "settings" | "local" | "phones" | "pulls" => {
                 let request = json!({ "method": method, "params": params });
                 let request: Request = parse(request)?;
                 self.client().await?.call(&request).await

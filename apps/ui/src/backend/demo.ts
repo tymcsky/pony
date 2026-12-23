@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, SessionInfo } from "../api";
+import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, PullStatus, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -99,6 +99,27 @@ const changes: Changes = {
   ],
 };
 
+const PULL: PullStatus = {
+  on_main: false,
+  problem: null,
+  note: null,
+  fix: true,
+  merge: false,
+  fixing: false,
+  pull: {
+    number: 12,
+    title: "Fix the NaN distance of routes",
+    url: "https://github.com/example/trailmap/pull/12",
+    base: "main",
+    state: "failing",
+    checks: [
+      { name: "test (ubuntu-latest)", state: "failed", url: "https://github.com/example/trailmap/actions/runs/1" },
+      { name: "test (windows-latest)", state: "waiting", url: "https://github.com/example/trailmap/actions/runs/1" },
+      { name: "lint", state: "passed", url: null },
+    ],
+  },
+};
+
 const FILES: Record<string, string> = {
   "src/map/route.ts": `import { haversine, type Point } from "./geo";
 
@@ -170,7 +191,7 @@ export function demo(): Backend {
   let handler: (notification: Notification) => void = () => {};
   const sessions = new Map(
     [
-      session("s1", WEB, "Fix the NaN route distance", { state: "needs_you", updated_ms: minutes(1), agents: [], background: [{ id: 1, title: "npm run dev" }] }),
+      session("s1", WEB, "Fix the NaN route distance", { github: PULL, state: "needs_you", updated_ms: minutes(1), agents: [], background: [{ id: 1, title: "npm run dev" }] }),
       session("s2", WEB, "Offline tiles for saved routes", { state: "working", updated_ms: minutes(4), agents }),
       session("s3", WEB, "Move the map to vector tiles", { updated_ms: minutes(60 * 26) }),
       session("s4", API, "Import bank statements from CSV", { updated_ms: minutes(60 * 3) }),
@@ -296,6 +317,12 @@ export function demo(): Backend {
       return info;
     },
     "sessions/archive": () => null,
+    "pulls/look": ({ session_id }) => sessions.get(session_id)?.github ?? null,
+    "pulls/follow": ({ session_id, ...choice }) => {
+      const github = { ...sessions.get(session_id)!.github!, ...choice };
+      change(session_id, { github });
+      return github;
+    },
     "project/info": ({ cwd }) => ({
       cwd,
       model: "local",

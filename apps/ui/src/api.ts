@@ -13,6 +13,7 @@ import type {
   PhoneLink,
   PhoneStatus,
   ProjectInfo,
+  PullStatus,
   ServerCommand,
   ServerInfo,
   SessionInfo,
@@ -104,6 +105,10 @@ export interface Methods {
   "sessions/send": [{ session_id: string; command: Command }, unknown];
   "sessions/branch": [{ session_id: string; name?: string }, SessionInfo];
   "sessions/archive": [{ session_id: string; archived: boolean }, unknown];
+  /** `null` if the project is not on GitHub. */
+  "pulls/look": [{ session_id: string }, PullStatus | null];
+  /** Turns fixes and the merge on or off. What is missing stays as it is. */
+  "pulls/follow": [{ session_id: string; fix?: boolean; merge?: boolean }, PullStatus | null];
   "project/info": [{ cwd: string }, ProjectInfo];
   "project/trust": [{ cwd: string; trusted: boolean }, unknown];
   /** Tries to reach the background process at once. */

@@ -25,6 +25,7 @@ use pony_protocol::{
     },
 };
 use pony_providers::MODELS;
+use pony_pulls::Pulls;
 use pony_store::{KnownInfos, Store};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
@@ -32,6 +33,7 @@ use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
 use crate::{
     Options, auth, config, models,
     phones::{self, ForPhones},
+    pulls,
     setup::{self, Folders, Lanes, Session},
 };
 
@@ -125,6 +127,8 @@ struct Loaded {
     /// `None` once it is closed.
     thread: Mutex<Option<Thread>>,
     info: Mutex<SessionInfo>,
+    /// Set right after the start.
+    pulls: OnceLock<Pulls>,
 }
 
 impl Loaded {
@@ -147,6 +151,7 @@ impl Loaded {
                 end: job.end,
             });
             info.background = commands.collect();
+            info.github = self.pulls.get().and_then(Pulls::status);
         }
         info
     }
@@ -230,7 +235,21 @@ impl Daemon {
             settings_mark,
             thread: Mutex::new(Some(thread)),
             info: Mutex::new(info),
+            pulls: OnceLock::new(),
         });
+        if let Some(thread) = &*loaded.thread.lock().unwrap() {
+            let (session, changes) = (Arc::downgrade(&loaded), self.changes.clone());
+            // The status says what happened, so the clients need no more than that.
+            let tell = move |_| {
+                if let Some(loaded) = session.upgrade()
+                    && loaded.thread.lock().unwrap().is_some()
+                {
+                    let _ = changes.send(loaded.info());
+                }
+            };
+            let pulls = pulls::of(thread, loaded.session.root(), tell);
+            let _ = loaded.pulls.set(pulls);
+        }
         self.loaded.lock().unwrap().insert(id, loaded.clone());
         tokio::spawn(follow(loaded.clone(), events, last, self.changes.clone()));
         let info = loaded.info();
@@ -240,12 +259,14 @@ impl Daemon {
 
     async fn open(&self, id: &str) -> Result<SessionInfo, String> {
         let _loading = self.loading.lock().await;
+        let mut follow = None;
         if let Ok(loaded) = self.find(id) {
             let is_old = setup::settings_mark(&loaded.session.folders) != loaded.settings_mark;
             if !is_old || loaded.is_busy() {
                 return Ok(loaded.info());
             }
             // It gets the settings as they are now.
+            follow = loaded.pulls.get().and_then(Pulls::status);
             self.unload_now(id).await;
         }
         let saved = self.store.read(id).map_err(text)?;
@@ -255,7 +276,32 @@ impl Daemon {
             resume: Some(saved.meta.id.clone()),
             ..Options::default()
         };
-        self.load(saved.meta.cwd, options).await
+        let info = self.load(saved.meta.cwd, options).await?;
+        if let Some(status) = follow.filter(|status| status.fix || status.merge) {
+            let loaded = self.find(id)?;
+            // This asks GitHub, and the client does not have to wait for that.
+            tokio::spawn(async move {
+                if let Some(pulls) = loaded.pulls.get() {
+                    let _ = pulls.follow(Some(status.fix), Some(status.merge)).await;
+                }
+            });
+        }
+        Ok(info)
+    }
+
+    /// Looks at the pull request of a session, and changes what Pony does about it.
+    async fn pull(
+        &self,
+        id: &str,
+        change: Option<(Option<bool>, Option<bool>)>,
+    ) -> Result<Value, String> {
+        let loaded = self.find(id)?;
+        let pulls = loaded.pulls.get().ok_or(NOT_OPEN)?;
+        let status = match change {
+            None => pulls.look().await?,
+            Some((fix, merge)) => pulls.follow(fix, merge).await?,
+        };
+        Ok(json!(status))
     }
 
     async fn unload(&self, id: &str) -> Result<(), String> {
@@ -287,6 +333,10 @@ impl Daemon {
         if let Ok(loaded) = self.find(id) {
             if let Some(thread) = &*loaded.thread.lock().unwrap() {
                 thread.archive(archived);
+            }
+            // Nobody would expect a merge from a session that was put away.
+            if let Some(pulls) = loaded.pulls.get().filter(|_| archived) {
+                pulls.follow(Some(false), Some(false)).await?;
             }
             // Its files can only go away once nothing uses them.
             if !archived || loaded.session.copy.is_none() || loaded.is_busy() {
@@ -528,6 +578,10 @@ async fn follow(
                 works = false;
                 // The questions of agents in the background stay open.
                 questions.retain(|(_, of_agent)| *of_agent);
+                // The agent may have pushed something, or opened a pull request.
+                if let Some(pulls) = loaded.pulls.get() {
+                    pulls.look_soon();
+                }
             }
             Event::ApprovalRequested { approval } => {
                 questions.insert((approval.id.clone(), approval.agent.is_some()));
@@ -622,6 +676,12 @@ impl Service for Daemon {
                 session_id,
                 archived,
             } => json!(self.archive(&session_id, archived).await?),
+            Request::LookAtPull { session_id } => self.pull(&session_id, None).await?,
+            Request::FollowPull {
+                session_id,
+                fix,
+                merge,
+            } => self.pull(&session_id, Some((fix, merge))).await?,
             Request::Close { session_id } => json!(self.unload(&session_id).await?),
             Request::Project { cwd } => json!(self.project(&cwd)?),
             Request::Trust { cwd, trusted } => {
@@ -672,7 +732,8 @@ impl Service for Daemon {
     }
 
     fn stays(&self) -> bool {
-        self.phones.is_enabled()
+        let follows = |loaded: &Arc<Loaded>| loaded.pulls.get().is_some_and(Pulls::is_active);
+        self.phones.is_enabled() || self.all().iter().any(follows)
     }
 
     async fn close(&self) {
