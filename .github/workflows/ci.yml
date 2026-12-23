@@ -29,6 +29,9 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The version is the number of commits.
+          fetch-depth: 0
       - uses: actions/cache@v6
         with:
           path: |

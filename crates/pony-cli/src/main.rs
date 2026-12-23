@@ -26,15 +26,19 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use pony_engine::Rule;
 use pony_protocol::{Effort, Mode};
+use pony_tools::Attached;
 
 use headless::OutputFormat;
 use setup::{Folders, Lanes, Session};
+
+/// Differs for each commit that Pony is built from.
+const VERSION: &str = env!("PONY_VERSION");
 
 /// Pony, a coding agent for the terminal.
 ///
 /// Without options it starts an interactive session in the current folder.
 #[derive(Parser)]
-#[command(name = "pony", version, args_conflicts_with_subcommands = true)]
+#[command(name = "pony", version = VERSION, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -92,9 +96,9 @@ pub struct Options {
     #[arg(long, value_name = "RULE")]
     deny: Vec<Rule>,
 
-    /// Attach an image to the first message
-    #[arg(long, value_name = "FILE")]
-    image: Vec<PathBuf>,
+    /// Attach a file to the first message: a picture, a PDF, a text or anything else
+    #[arg(long, value_name = "FILE", alias = "image")]
+    attach: Vec<PathBuf>,
 
     /// Work in this folder instead of the current one
     #[arg(short = 'C', long, value_name = "FOLDER")]
@@ -287,19 +291,18 @@ async fn start(folders: Folders, options: Options) -> anyhow::Result<ExitCode> {
         None => String::new(),
     };
     let output = options.output;
-    let images = options
-        .image
-        .iter()
-        .map(|path| pony_tools::load_image(path).map_err(anyhow::Error::msg))
-        .collect::<Result<Vec<_>, _>>()
-        .context("cannot attach the image")?;
+    let mut attached = Attached::default();
+    for path in &options.attach {
+        let added = attached.add(path).map_err(anyhow::Error::msg);
+        added.context("cannot attach the file")?;
+    }
     if interactive {
         schedule::wake(&folders.home);
     }
     let session = Session::prepare(folders, options, &Lanes::default()).await?;
     match interactive {
-        true => tui::run(session, images).await,
-        false => headless::run(session, prompt, images, output).await,
+        true => tui::run(session, attached).await,
+        false => headless::run(session, prompt, attached, output).await,
     }
 }
 

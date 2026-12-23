@@ -24,6 +24,8 @@ use crate::{
 
 /// Only the end of longer output is kept.
 const MAX_KEPT_BYTES: usize = 1024 * 1024;
+/// How much of its end the user sees.
+const MAX_SHOWN_BYTES: usize = 100_000;
 const MAX_OUTPUT_BYTES: usize = 20_000;
 const MAX_WAIT: u64 = 600;
 const MAX_RUNNING: usize = 16;
@@ -53,9 +55,25 @@ struct Job {
 
 #[derive(Default)]
 struct Output {
-    /// What the model has not read yet.
-    unread: Vec<u8>,
-    dropped: usize,
+    /// The end of everything that the command printed.
+    kept: Vec<u8>,
+    /// How many bytes it printed.
+    printed: usize,
+    /// How many of them the model has read, or can no longer read.
+    read: usize,
+}
+
+/// What a command printed, for the user. It does not count as read by the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobOutput {
+    /// The end of it.
+    pub text: String,
+    /// How many bytes the command printed in all.
+    pub printed: usize,
+    /// Whether the start is missing in `text`.
+    pub is_cut: bool,
+    /// `None` while the command runs.
+    pub end: Option<String>,
 }
 
 /// One line of a list of background commands.
@@ -138,10 +156,25 @@ impl Background {
         jobs.iter().map(summary).collect()
     }
 
+    /// The end of what a command printed, whether the model has read it or not.
+    pub fn output(&self, id: usize) -> Result<JobOutput, String> {
+        let job = self.get(id)?;
+        // First the end, so that nothing is missing once the command has one.
+        let end = job.end.borrow().clone();
+        let output = job.output.lock().unwrap();
+        let (text, is_cut) = output.last(MAX_SHOWN_BYTES);
+        Ok(JobOutput {
+            text: as_shown(&without_colors(&text)),
+            printed: output.printed,
+            is_cut,
+            end,
+        })
+    }
+
     /// What a command printed that the model has not read, and how it ended.
     pub(crate) fn peek(&self, id: usize) -> Result<(String, Option<String>), String> {
         let job = self.get(id)?;
-        let text = String::from_utf8_lossy(&job.output.lock().unwrap().unread).into_owned();
+        let text = String::from_utf8_lossy(job.output.lock().unwrap().unread()).into_owned();
         let end = job.end.borrow().clone();
         Ok((without_colors(&text), end))
     }
@@ -192,23 +225,55 @@ impl Drop for Background {
 
 impl Output {
     fn add(&mut self, chunk: &[u8]) {
-        self.unread.extend_from_slice(chunk);
-        let extra = self.unread.len().saturating_sub(MAX_KEPT_BYTES);
-        self.unread.drain(..extra);
-        self.dropped += extra;
+        self.printed += chunk.len();
+        self.kept.extend_from_slice(chunk);
+        // Moving the rest for each line would be slow.
+        if self.kept.len() > 2 * MAX_KEPT_BYTES {
+            let extra = self.kept.len() - MAX_KEPT_BYTES;
+            self.kept.drain(..extra);
+        }
+    }
+
+    fn unread(&self) -> &[u8] {
+        let count = (self.printed - self.read).min(MAX_KEPT_BYTES);
+        &self.kept[self.kept.len() - count.min(self.kept.len())..]
+    }
+
+    /// The last bytes, from the start of a line if there is one, and whether something is missing
+    /// before them.
+    fn last(&self, max: usize) -> (String, bool) {
+        let start = self.kept.len().saturating_sub(max);
+        let mut last = &self.kept[start..];
+        let is_cut = last.len() < self.printed;
+        if is_cut && let Some(line) = last.iter().position(|byte| *byte == b'\n') {
+            last = &last[line + 1..];
+        }
+        (String::from_utf8_lossy(last).into_owned(), is_cut)
     }
 
     fn take(&mut self) -> String {
-        let taken = std::mem::take(self);
+        let unread = self.unread();
+        let dropped = self.printed - self.read - unread.len();
         let text = clip(
-            &without_colors(&String::from_utf8_lossy(&taken.unread)),
+            &without_colors(&String::from_utf8_lossy(unread)),
             MAX_OUTPUT_BYTES,
         );
-        match taken.dropped {
+        self.read = self.printed;
+        match dropped {
             0 => text,
             dropped => format!("[{dropped} earlier bytes were dropped]\n{text}"),
         }
     }
+}
+
+/// Lines as a terminal shows them, where a progress bar writes over itself.
+fn as_shown(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let lines = text.split('\n').map(|line| {
+        let line = line.trim_end_matches('\r');
+        line.rsplit('\r').next().unwrap_or(line)
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 pub struct ReadBackground;
@@ -369,6 +434,54 @@ mod tests {
         assert!(project.context.background.take_ended().is_empty());
         let missing = project.call(&ReadBackground, json!({"id": 2})).await;
         assert!(missing.is_error);
+    }
+
+    #[tokio::test]
+    async fn the_user_sees_output_that_the_model_has_read_and_the_other_way_round() {
+        let project = Project::new(&[]);
+        let shell = RunCommand::new(&project.context.shell, None);
+        let input = json!({"command": "echo one", "background": true});
+        assert!(!project.call(&shell, input).await.is_error);
+        let background = &project.context.background;
+        background.wait(1).await;
+        let shown = background.output(1).unwrap();
+        assert_eq!(shown.text, "one\n");
+        assert!(!shown.is_cut && shown.printed >= 4);
+        assert_eq!(shown.end.as_deref(), Some("exit code 0"));
+
+        let read = json!({"id": 1, "wait_seconds": 30});
+        let output = project.call(&ReadBackground, read.clone()).await.text;
+        assert!(output.starts_with("one"), "{output}");
+        let again = project.call(&ReadBackground, read).await.text;
+        assert!(again.starts_with("(no new output)"), "{again}");
+        assert_eq!(background.output(1).unwrap(), shown);
+        assert!(background.output(2).is_err());
+    }
+
+    #[test]
+    fn only_the_end_of_long_output_is_kept() {
+        let mut output = Output::default();
+        output.add(b"first\n");
+        assert_eq!(output.take(), "first\n");
+        let line = format!("{}\n", "x".repeat(1023));
+        for _ in 0..3000 {
+            output.add(line.as_bytes());
+        }
+        output.add(b"last\n");
+        assert!(output.kept.len() <= 2 * MAX_KEPT_BYTES);
+        let (shown, is_cut) = output.last(1500);
+        assert!(is_cut);
+        assert_eq!(shown, format!("{line}last\n"));
+        let dropped = 3000 * 1024 + 5 - MAX_KEPT_BYTES;
+        let taken = output.take();
+        assert!(taken.starts_with(&format!("[{dropped} earlier bytes were dropped]")));
+        assert!(taken.ends_with("last\n"));
+        assert_eq!(output.take(), "");
+    }
+
+    #[test]
+    fn a_progress_bar_shows_its_last_state() {
+        assert_eq!(as_shown("10%\r50%\r100%\r\ndone\r\n"), "100%\ndone\n");
     }
 
     #[tokio::test]

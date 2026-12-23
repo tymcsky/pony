@@ -1,8 +1,9 @@
 // What goes on in a session: Pony's own list of steps, its agents, and commands in the background.
 import { Check, Circle, CircleDot, CircleStop } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentInfo, BackgroundCommand, SessionInfo } from "../api";
 import { doer, emptyView, isActive, running, type SessionView, type Task } from "../session";
-import { openAgent, send, stopAgent, useStore } from "../store";
+import { call, describeError, openAgent, openCommand, send, stopAgent, useStore } from "../store";
 import { IconButton } from "./parts";
 
 const NO_AGENTS: AgentInfo[] = [];
@@ -57,15 +58,24 @@ export function AgentList({ session, view, agents }: { session: string; view: Se
   );
 }
 
-export function CommandList({ session, commands }: { session: string; commands: BackgroundCommand[] }) {
+export function CommandList({ session, commands, open }: { session: string; commands: BackgroundCommand[]; open?: number | null }) {
   return (
     <ul className="agents">
       {commands.map(({ id, title, end }) => (
         <li key={id}>
           <span className={`dot ${end == null ? "working" : ""}`} />
           <div>
-            <code title={title}>{title}</code>
-            {end != null && <p>{end}</p>}
+            <button
+              type="button"
+              className="agent"
+              title={`Show what it prints: ${title}`}
+              aria-expanded={open === undefined ? undefined : open === id}
+              onClick={() => (open === id ? useStore.setState({ openCommand: null }) : openCommand(id))}
+            >
+              <code>{title}</code>
+              {end != null && <p>{end}</p>}
+            </button>
+            {open === id && <CommandOutput session={session} id={id} title={title} />}
           </div>
           {end == null && (
             <IconButton label={`Stop ${title}`} onClick={() => void send(session, { type: "stop_background", id })}>
@@ -78,6 +88,58 @@ export function CommandList({ session, commands }: { session: string; commands: 
   );
 }
 
+/** What a command prints, while it does. */
+function CommandOutput({ session, id, title }: { session: string; id: number; title: string }) {
+  const [output, setOutput] = useState<{ text: string; is_cut: boolean }>();
+  const [problem, setProblem] = useState("");
+  const area = useRef<HTMLPreElement>(null);
+  // The end stays in view, unless the user has scrolled up to read something.
+  const atEnd = useRef(true);
+  useEffect(() => {
+    let timer: number | undefined;
+    let current = true;
+    let seen: number | undefined;
+    const look = async () => {
+      try {
+        const { text, is_cut, printed, end } = await call("sessions/output", { session_id: session, id, seen });
+        if (!current) return;
+        seen = printed;
+        setProblem("");
+        if (text != null) setOutput({ text, is_cut });
+        if (end != null) return;
+      } catch (error) {
+        if (!current) return;
+        setProblem(describeError(error));
+      }
+      timer = window.setTimeout(look, 1000);
+    };
+    void look();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [session, id]);
+  useLayoutEffect(() => {
+    if (atEnd.current && area.current) area.current.scrollTop = area.current.scrollHeight;
+  }, [output]);
+  if (problem) return <p role="alert">{problem}</p>;
+  if (!output) return null;
+  return (
+    <>
+      {output.is_cut && <p>Only the end is shown.</p>}
+      <pre
+        ref={area}
+        className="command-output"
+        aria-label={`Output of ${title}`}
+        tabIndex={0}
+        onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => (atEnd.current = scrollHeight - scrollTop - clientHeight < 24)}
+      >
+        {output.text || "It has printed nothing yet."}
+      </pre>
+    </>
+  );
+}
+
 /** Everything of the session in one place. `/tasks` opens it. */
 export function TasksPane() {
   const session = useStore((state) => (state.active ? state.sessions[state.active] : undefined));
@@ -87,6 +149,7 @@ export function TasksPane() {
   const now = running(agents, background);
   const done = view.tasks.filter(({ status }) => status === "done").length;
   const id = session?.session_id ?? "";
+  const open = useStore((state) => state.openCommand);
   return (
     <div className="pane-body activity">
       <section>
@@ -101,7 +164,7 @@ export function TasksPane() {
       </section>
       <section>
         <h2>Commands in the background</h2>
-        {background.length > 0 ? <CommandList session={id} commands={background} /> : <p>None are running.</p>}
+        {background.length > 0 ? <CommandList session={id} commands={background} open={open} /> : <p>None are running.</p>}
       </section>
       <section>
         <h2>

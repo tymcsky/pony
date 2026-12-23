@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use model::{Effort, ImageData, Usage};
+pub use model::{Effort, FileData, ImageData, Usage};
 
 /// Returns a new identifier. Identifiers sort by creation time.
 pub fn new_id() -> String {
@@ -39,6 +39,9 @@ pub enum Command {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageData>,
+        /// Other files. Pony puts copies of them into the project, where the agent can read them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileData>,
     },
     /// Stops the running turn.
     Interrupt,
@@ -429,6 +432,9 @@ pub enum ItemKind {
     UserMessage {
         text: String,
         images: usize,
+        /// The names of the other files that came with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
     },
     AgentMessage {
         text: String,
@@ -491,6 +497,8 @@ pub fn schema() -> Value {
         "welcome": schemars::schema_for!(daemon::Welcome),
         "missed": schemars::schema_for!(daemon::Missed),
         "session_info": schemars::schema_for!(daemon::SessionInfo),
+        "command_output": schemars::schema_for!(daemon::CommandOutput),
+        "context_use": schemars::schema_for!(daemon::ContextUse),
         "project_info": schemars::schema_for!(daemon::ProjectInfo),
         "settings_info": schemars::schema_for!(daemon::SettingsInfo),
         "key_info": schemars::schema_for!(daemon::KeyInfo),

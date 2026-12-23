@@ -26,6 +26,7 @@ impl Worker {
                 let input = Input {
                     text: prompt::chat_conflicts(&files),
                     images: Vec::new(),
+                    files: Vec::new(),
                 };
                 self.emit(Event::CopyMerged {
                     files,

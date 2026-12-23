@@ -82,6 +82,7 @@ exit 1
             self.emit(ItemKind::UserMessage {
                 text: message,
                 images: 0,
+                files: Vec::new(),
             });
         }
     }
@@ -301,6 +302,7 @@ exit 1
         world.chat.emit(ItemKind::UserMessage {
             text: "Also start on the menu".into(),
             images: 0,
+            files: Vec::new(),
         });
         fs::write(world.map().join("sum.txt"), "x").unwrap();
         world.chat.end("Commit: Both");

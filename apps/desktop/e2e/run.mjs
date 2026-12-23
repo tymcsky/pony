@@ -53,6 +53,10 @@ const model = await startModel([
   say("Then I go on without it. All sums are in `sums.txt:2`."),
   // Pony reminds the model of the steps that are still open.
   say("The rest is not needed."),
+  call("shell", { command: "echo listening; sleep 300", background: true }),
+  say("The server runs."),
+  say("The steps can wait."),
+  say("Your notes like seven."),
   // The session with its own copy of the project.
   call("write_file", { path: "more.txt", content: "4 + 4 = 8\n" }),
   say("There is one more now."),
@@ -265,6 +269,46 @@ try {
     await page.locator(".at-line", { hasText: "2 + 2 = 4" }).waitFor();
     await page.keyboard.press("Control+Backslash");
   });
+  await step("a command in the background shows what it prints", async () => {
+    await page.getByLabel("Message", { exact: true }).fill("Start the server");
+    await page.keyboard.press("Enter");
+    const question = page.getByText("Run this command?");
+    const answer = page.getByText("The server runs.");
+    await question.or(answer).first().waitFor();
+    if (await question.isVisible()) await page.getByRole("button", { name: "Allow once" }).click();
+    await answer.waitFor();
+    await page.getByText("The steps can wait.").waitFor();
+    await page.getByRole("button", { name: "1 command in the background" }).click();
+    await page.locator(".activity").getByRole("button", { name: /Show what it prints|echo listening/ }).first().click();
+    await page.locator(".command-output", { hasText: "listening" }).waitFor();
+    await shot("9-output");
+    await page.locator(".activity").getByRole("button", { name: /^Stop / }).click();
+    await page.locator(".activity").getByText("stopped", { exact: true }).waitFor();
+    await page.keyboard.press("Control+Backslash");
+  });
+  await step("any file can be attached, and the context shows it", async () => {
+    await page.locator("input[type=file]").setInputFiles([
+      { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Seven is a nice sum.\n") },
+      { name: "data.bin", mimeType: "", buffer: Buffer.from([0, 1, 2, 255]) },
+    ]);
+    await page.getByRole("button", { name: "Remove data.bin" }).waitFor();
+    await shot("9-attached");
+    await page.getByLabel("Message", { exact: true }).fill("Read my notes");
+    await page.keyboard.press("Enter");
+    await page.getByText("Your notes like seven.").waitFor();
+    await page.getByText("notes.txt, data.bin").waitFor();
+    const sent = JSON.stringify(model.requests.at(-1).messages);
+    assert.match(sent, /attachments\/\w{8}\/notes\.txt.*Seven is a nice sum/);
+    assert.match(sent, /data\.bin.*4 bytes/);
+    assert.doesNotMatch(git("status", "--short").toString(), /\.pony/);
+    await page.getByRole("button", { name: /tokens of context used/ }).click();
+    const parts = page.getByRole("dialog", { name: "What fills the context" });
+    await parts.getByText("Attached files").waitFor();
+    await parts.getByText("Free", { exact: true }).waitFor();
+    await shot("9-context");
+    await page.keyboard.press("Escape");
+    await parts.waitFor({ state: "detached" });
+  });
   await step("a session in its own copy changes the project only when the user wants it", async () => {
     await page.keyboard.press("Control+KeyN");
     await page.getByRole("button", { name: "Own copy" }).click();
@@ -314,6 +358,7 @@ try {
   const pageOf = (name) => page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name }).click();
   await step("a setting goes into the file, and the file into the settings", async () => {
     await page.keyboard.press("Control+Comma");
+    await page.locator("output", { hasText: /^0\.\d+\.\d+/ }).waitFor();
     await pageOf("Agents");
     await page.getByLabel("How many work at the same time").fill("2");
     await page.keyboard.press("Enter");

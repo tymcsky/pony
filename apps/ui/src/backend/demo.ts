@@ -291,7 +291,7 @@ export function demo(): Backend {
           change(id, { state: "working" });
           emit(id, { type: "turn_started", turn_id: `t${Math.random()}` });
           emit(id, { type: "checkpoint_saved", checkpoint: { files: "b", messages: 2 } });
-          emit(id, { type: "item_completed", item: { id: `u${Math.random()}`, kind: "user_message", text: command.text, images: 0 } });
+          emit(id, { type: "item_completed", item: { id: `u${Math.random()}`, kind: "user_message", text: command.text, images: command.images?.length ?? 0, files: command.files?.map(({ name }) => name) } });
           void wait(500).then(() => say(id, "This is a demo, so nothing happens. In the real app, Pony would work on that now.")).then(() => finish(id));
           break;
         case "resolve_approval": {
@@ -337,6 +337,25 @@ export function demo(): Backend {
       }
       return null;
     },
+    "sessions/output": ({ seen }) => {
+      const lines = Array.from({ length: 6 + (Math.floor(Date.now() / 3000) % 40) }, (_, at) => `12:0${at % 10}:14 [vite] hmr update /src/map/route.ts`);
+      const text = `\n  VITE v8.4.5  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/\n\n${lines.join("\n")}\n`;
+      return { text: seen === text.length ? null : text, printed: text.length, is_cut: false, end: null };
+    },
+    "sessions/context": () => ({
+      used: 18_840,
+      limit: 65_536,
+      parts: [
+        { name: "Files that Pony read", tokens: 7_410 },
+        { name: "Tools", tokens: 4_260 },
+        { name: "Pony's instructions", tokens: 3_100 },
+        { name: "Files that Pony changed", tokens: 1_620 },
+        { name: "Project instructions", tokens: 1_180 },
+        { name: "Pony's answers", tokens: 760 },
+        { name: "Pony's thoughts", tokens: 420 },
+        { name: "Your messages", tokens: 90 },
+      ],
+    }),
     "sessions/branch": ({ session_id }) => {
       const info = { ...sessions.get(session_id)!, session_id: `b${sessions.size}`, updated_ms: Date.now() };
       sessions.set(info.session_id, info);

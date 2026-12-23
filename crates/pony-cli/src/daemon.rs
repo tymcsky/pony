@@ -23,8 +23,8 @@ use pony_phone::Host;
 use pony_protocol::{
     Effort, Event, EventEnvelope,
     daemon::{
-        BackgroundCommand, ModelChoice, PROTOCOL, ProjectInfo, Request, SessionInfo, SessionState,
-        SkillChoice, Welcome,
+        BackgroundCommand, CommandOutput, ModelChoice, PROTOCOL, ProjectInfo, Request, SessionInfo,
+        SessionState, SkillChoice, Welcome,
     },
 };
 use pony_providers::MODELS;
@@ -47,6 +47,7 @@ pub use times::describe as describe_time;
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
 const NOT_OPEN: &str = "This session is not open.";
+const JUST_CLOSED: &str = "This session was just closed.";
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -630,7 +631,7 @@ impl Service for Daemon {
         let loaded = self.loaded.lock().unwrap().clone();
         Welcome {
             protocol: PROTOCOL,
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: crate::VERSION.into(),
             program: self.program.clone(),
             build: self.build.clone(),
             pid: std::process::id(),
@@ -664,7 +665,7 @@ impl Service for Daemon {
             } => {
                 if let Ok(loaded) = self.find(&session_id) {
                     let thread = loaded.thread.lock().unwrap();
-                    let thread = thread.as_ref().ok_or("This session was just closed.")?;
+                    let thread = thread.as_ref().ok_or(JUST_CLOSED)?;
                     thread.send(command);
                     return Ok(Value::Null);
                 }
@@ -676,6 +677,28 @@ impl Service for Daemon {
                     }
                 }
                 return Err(NOT_OPEN.into());
+            }
+            Request::Output {
+                session_id,
+                id,
+                seen,
+            } => {
+                let loaded = self.find(&session_id)?;
+                let thread = loaded.thread.lock().unwrap();
+                let thread = thread.as_ref().ok_or(JUST_CLOSED)?;
+                let output = thread.background().output(id)?;
+                json!(CommandOutput {
+                    text: (seen != Some(output.printed)).then_some(output.text),
+                    printed: output.printed,
+                    is_cut: output.is_cut,
+                    end: output.end,
+                })
+            }
+            Request::Context { session_id } => {
+                let loaded = self.find(&session_id)?;
+                let used = loaded.info().context_tokens;
+                let thread = loaded.thread.lock().unwrap();
+                json!(thread.as_ref().ok_or(JUST_CLOSED)?.context_use(used))
             }
             Request::Branch { session_id, name } => {
                 let id = self.store.branch(&session_id, name.as_deref());
@@ -731,7 +754,7 @@ impl Service for Daemon {
     ) -> Result<(Vec<EventEnvelope>, UnboundedReceiver<EventEnvelope>), String> {
         if let Ok(loaded) = self.find(session_id) {
             let thread = loaded.thread.lock().unwrap();
-            let thread = thread.as_ref().ok_or("This session was just closed.")?;
+            let thread = thread.as_ref().ok_or(JUST_CLOSED)?;
             return Ok(thread.subscribe(after));
         }
         let of_agent = self.all().into_iter().find_map(|loaded| {

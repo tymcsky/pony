@@ -474,6 +474,7 @@ impl Daemon {
             thread.send(Command::SendMessage {
                 text: task.prompt,
                 images: Vec::new(),
+                files: Vec::new(),
             });
         }
         // The list of sessions would only grow otherwise.

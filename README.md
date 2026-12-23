@@ -38,15 +38,20 @@ Run `pony` in a project folder and write what you want.
 | Shift+Tab | switch the mode |
 | Ctrl+C twice | leave |
 
-`/tasks` shows what goes on: the steps of the current work and which agent does each of them, the
-agents that work, and the commands that run in the background, such as a development server.
-`/tasks stop 1` ends a command and `/tasks stop <name>` an agent. Commands end when you
-leave Pony.
+`/tasks` shows what goes on: the steps of the current work and which agent does each of them, the agents
+that work, and the commands that run in the background, such as a development server. `/tasks 1` shows
+what a command printed, `/tasks stop 1` ends it, and `/tasks stop <name>` ends an agent. Commands end
+when you leave Pony. In the app, click on a command to see what it prints.
+
+`/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB.
+In the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
+`.pony/attachments` in the project, which Git ignores, and removes it after about 30 days. The model
+sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text.
 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
-`/help` lists the commands, such as `/model`, `/effort`, `/image` and
+`/help` lists the commands, such as `/model`, `/effort`, `/attach` and
 `/commit`. `/init` writes an `AGENTS.md` for the project, and `/review crates/parser` looks for bugs
 there without changing anything.
 `pony --continue` goes on with the latest session of the folder, and `pony --resume` lets you
@@ -68,7 +73,8 @@ leave the terminal, if the project has all its changes.
 `/export` writes the session as Markdown into the project, and `pony export <session>` prints it.
 
 If something does not work, `pony doctor` checks the settings, the model, the sandbox and the rest,
-without using any tokens.
+without using any tokens. `pony --version` names the build, and the app shows it in the settings. The
+last number is how many commits it has, so a newer build has a higher one.
 
 In scripts, `pony -p` answers one prompt. Nobody can approve anything there, so allow what it needs:
 
@@ -352,6 +358,10 @@ refuses a request:
 ```toml
 context_tokens = 32768
 ```
+
+`/context` shows what fills the conversation, such as files that Pony read, the output of commands and
+the descriptions of tools. In the app, click on the percentage below the message. The server only counts
+all tokens together, so the parts are estimates.
 
 A model with little room gets long files and results in smaller parts, and at up to 100K tokens one
 reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,

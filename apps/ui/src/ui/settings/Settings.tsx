@@ -2,6 +2,7 @@ import { Bot, Boxes, CalendarClock, FileCog, Plug, ShieldCheck, SlidersHorizonta
 import { type ComponentType, useEffect } from "react";
 import { loadSettings, useSetting, useSettings } from "../../settingsStore";
 import { closeSettings, type Detail, type Grouping, openSettings, type SettingsPage, type Theme, useStore } from "../../store";
+import { VERSION } from "../../platform";
 import { MODES } from "../Composer";
 import { IconButton } from "../parts";
 import { AgentsPage } from "./Agents";
@@ -61,6 +62,15 @@ export function Settings({ page }: { page: SettingsPage }) {
         {info && <Page key={page} />}
       </div>
     </div>
+  );
+}
+
+/** Which build this is. */
+function About() {
+  return (
+    <Section title="About">
+      <Row label="Version">{(id) => <output id={id}>{VERSION}</output>}</Row>
+    </Section>
   );
 }
 
@@ -124,6 +134,7 @@ function GeneralPage() {
         <NumberSetting path={["max_cost_usd"]} label="Most that a session may cost" hint="In dollars." placeholder="No limit" />
         <NumberSetting path={["max_cost_per_day_usd"]} label="Most that a day may cost" hint="In dollars, for all sessions together." placeholder="No limit" />
       </Section>
+      <About />
     </>
   );
 }

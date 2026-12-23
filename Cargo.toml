@@ -49,6 +49,7 @@ iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem
 jiff = "1.1"
 keyring = "4"
 nix = { version = "0.32", features = ["signal", "user"] }
+pdf-extract = "0.12"
 png = "0.18"
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }

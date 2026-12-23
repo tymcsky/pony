@@ -564,7 +564,14 @@ async fn the_background_process_holds_sessions_for_all_clients() {
     let id = session.session_id;
     let text = "Fix it".into();
     let images = Vec::new();
-    client.send(&id, SessionCommand::SendMessage { text, images });
+    client.send(
+        &id,
+        SessionCommand::SendMessage {
+            text,
+            images,
+            files: Vec::new(),
+        },
+    );
 
     // Another client sees that the session needs the user, and answers for them.
     let (other, mut incoming) = connect().await;

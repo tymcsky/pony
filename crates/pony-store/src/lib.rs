@@ -686,6 +686,7 @@ mod tests {
                 kind: ItemKind::UserMessage {
                     text: text.into(),
                     images: 0,
+                    files: vec![],
                 },
             },
         }

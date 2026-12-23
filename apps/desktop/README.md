@@ -22,8 +22,11 @@ cargo build --release -p pony-cli                # in the root of the repository
 mkdir -p apps/desktop/binaries
 cp target/release/pony.exe apps/desktop/binaries/pony-x86_64-pc-windows-msvc.exe
 cd apps/desktop
-../ui/node_modules/.bin/tauri build --config tauri.release.json --bundles nsis
+node ../ui/scripts/version.mjs --tauri version.json
+../ui/node_modules/.bin/tauri build --config tauri.release.json --config version.json --bundles nsis
 ```
+
+The version is the number of commits so far, such as 0.1.312. The settings show it with the last commit.
 
 `e2e` does a whole task in the installed app, with a stand-in for the model:
 

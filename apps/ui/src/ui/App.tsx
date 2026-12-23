@@ -44,6 +44,7 @@ import { agentsOf, RunningBar } from "./Activity";
 import { AgentChat } from "./Agent";
 import { ApprovalCard, QuestionCard } from "./Approval";
 import { Chat, Shoe } from "./Chat";
+import { ContextDialog } from "./ContextUse";
 import { Composer } from "./Composer";
 import { ContextMenu } from "./ContextMenu";
 import { LineCounts } from "./Diff";
@@ -296,6 +297,7 @@ function Main() {
       </div>
       <ContextMenu />
       <KeyList dialog={keys} />
+      <ContextDialog />
       <Toasts />
     </div>
   );

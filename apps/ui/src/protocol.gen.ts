@@ -8,6 +8,10 @@ export type Command =
       type: "send_message";
       text: string;
       images?: ImageData[];
+      /**
+       * Other files. Pony puts copies of them into the project, where the agent can read them.
+       */
+      files?: FileData[];
     }
   | {
       type: "interrupt";
@@ -250,6 +254,10 @@ export type Item1 =
       kind: "user_message";
       text: string;
       images: number;
+      /**
+       * The names of the other files that came with it.
+       */
+      files?: string[];
     }
   | {
       kind: "agent_message";
@@ -333,6 +341,8 @@ export interface Protocol {
   EventEnvelope: EventEnvelope;
   SessionInfo: SessionInfo;
   ProjectInfo: ProjectInfo;
+  CommandOutput: CommandOutput;
+  ContextUse: ContextUse;
   Missed: Missed;
   SettingsInfo: SettingsInfo;
   KeyInfo: KeyInfo;
@@ -348,6 +358,19 @@ export interface Protocol {
 }
 export interface ImageData {
   media_type: string;
+  /**
+   * Base64, without line breaks.
+   */
+  data: string;
+}
+/**
+ * A file of any kind that the user attached.
+ */
+export interface FileData {
+  /**
+   * Without a folder.
+   */
+  name: string;
   /**
    * Base64, without line breaks.
    */
@@ -609,6 +632,49 @@ export interface ModelChoice {
 export interface SkillChoice {
   name: string;
   description: string;
+}
+/**
+ * What a command in the background has printed so far.
+ */
+export interface CommandOutput {
+  /**
+   * The end of it. `None` if the client has it already.
+   */
+  text?: string | null;
+  /**
+   * How many bytes the command printed in all.
+   */
+  printed: number;
+  /**
+   * Whether the start is missing in `text`.
+   */
+  is_cut: boolean;
+  /**
+   * How the command ended. `None` while it runs.
+   */
+  end?: string | null;
+}
+/**
+ * What fills the context of a session.
+ */
+export interface ContextUse {
+  /**
+   * How many tokens the conversation has.
+   */
+  used: number;
+  /**
+   * How many tokens the model can take, once that is known.
+   */
+  limit?: number | null;
+  /**
+   * The largest first. Servers only say how many tokens there are in all, so how they are shared
+   * out is an estimate from the length of the texts.
+   */
+  parts: ContextPart[];
+}
+export interface ContextPart {
+  name: string;
+  tokens: number;
 }
 /**
  * The events that a client had not seen when it subscribed.
