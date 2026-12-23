@@ -75,6 +75,12 @@ export interface Launch {
   source: string;
 }
 
+/** An editor that is installed on this computer. */
+export interface Editor {
+  id: string;
+  name: string;
+}
+
 export interface TerminalInfo {
   terminal_id: string;
   cwd: string;
@@ -161,6 +167,10 @@ export interface Methods {
   "workspace/write": [{ cwd: string; path: string; text: string; version: string }, string];
   "workspace/find": [{ cwd: string; query: string }, string[]];
   "workspace/launches": [{ cwd: string }, Launch[]];
+
+  "editor/list": [Record<string, never>, Editor[]];
+  /** `editor` is the `id` of one of them, or the path of any program. */
+  "editor/open": [{ cwd: string; path: string; line?: number | null; editor: string }, unknown];
 
   "terminal/open": [
     {

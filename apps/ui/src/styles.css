@@ -428,6 +428,8 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 /* Panel */
 .pane-header { display: flex; flex: none; align-items: center; gap: 5px; height: 42px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
 .pane-header > button:not(.icon) { padding: 2px 9px; font-size: 13px; }
+.pane-header .editor-button { display: flex; }
+.editor-button > button { padding: 2px 9px; font-size: 13px; white-space: nowrap; }
 .pane-body { position: relative; flex: 1; overflow: auto; }
 .aside-chat { padding: 16px 18px; }
 .aside-chat article { margin-bottom: 22px; }
@@ -441,7 +443,8 @@ textarea::placeholder, input::placeholder { color: var(--ink-3); opacity: 1; }
 .path bdi span { color: var(--ink-3); }
 .empty { display: grid; justify-items: center; gap: 4px; max-width: 340px; margin: 18vh auto 0; padding: 0 20px; color: var(--ink-3); text-align: center; }
 .empty strong { color: var(--ink); }
-.change-head { position: sticky; z-index: 2; top: 0; left: 0; width: 100%; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: var(--sunken); font-size: 13px; text-align: left; }
+.change-bar { position: sticky; z-index: 2; top: 0; left: 0; display: flex; align-items: center; padding-right: 8px; border-bottom: 1px solid var(--line); background: var(--sunken); }
+.change-head { flex: 1; min-width: 0; padding: 8px 12px; border: 0; border-radius: 0; background: none; font-size: 13px; text-align: left; }
 .change-head .path { flex: 1; }
 .change-head em { color: var(--ink-3); font-style: normal; }
 .no-patch { padding: 12px 16px; color: var(--ink-3); font-size: 13px; }

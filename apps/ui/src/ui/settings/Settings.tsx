@@ -2,7 +2,8 @@ import { Bot, Boxes, CalendarClock, FileCog, Plug, ShieldCheck, SlidersHorizonta
 import { type ComponentType, useEffect } from "react";
 import { loadSettings, useSetting, useSettings } from "../../settingsStore";
 import { closeSettings, type Detail, type Grouping, openSettings, type SettingsPage, type Theme, useStore } from "../../store";
-import { VERSION } from "../../platform";
+import { isPhone, VERSION } from "../../platform";
+import { EditorSelect } from "../Editor";
 import { MODES } from "../Composer";
 import { IconButton } from "../parts";
 import { AgentsPage } from "./Agents";
@@ -105,6 +106,11 @@ function GeneralPage() {
         <Row label="Notifications" hint="When a session is done or needs your answer while you look at something else.">
           {(id) => <Toggle id={id} value={notify} onChange={(notify) => put({ notify })} />}
         </Row>
+        {!isPhone && (
+          <Row label="Editor" hint="Ctrl+click on a file or a line opens it there.">
+            {(id) => <EditorSelect id={id} />}
+          </Row>
+        )}
       </Section>
       <Section title="Sessions">
         <Row label="Permission mode of new sessions" hint={MODES[mode][1]}>

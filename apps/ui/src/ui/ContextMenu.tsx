@@ -1,8 +1,9 @@
-import { ClipboardPaste, Copy, ExternalLink, FileText, FolderOpen, Link, MessageSquarePlus, Scissors, TextSelect } from "lucide-react";
+import { ClipboardPaste, Copy, ExternalLink, FileText, FolderOpen, Link, MessageSquarePlus, Scissors, SquarePen, TextSelect } from "lucide-react";
 import { type MouseEvent as ReactMouseEvent, useEffect } from "react";
 import { isPhone } from "../platform";
 import { create } from "zustand";
-import { attempt, call, copy, emptyDraft, NEW, openFile, setDraft, shownFolder, toast, useStore } from "../store";
+import { chosenEditor } from "../editors";
+import { attempt, call, copy, emptyDraft, NEW, openFile, openInEditor, setDraft, shownFolder, toast, useStore } from "../store";
 import { openUrl } from "./Markdown";
 import { type MenuItem, MenuList } from "./parts";
 
@@ -24,8 +25,20 @@ export function ContextMenu() {
     const show = (event: MouseEvent) => {
       if (!event.defaultPrevented) showMenu(event, itemsFor(event.target as Element));
     };
+    // This goes first, so that the click does nothing else.
+    const click = (event: MouseEvent) => {
+      const file = event.ctrlKey || event.metaKey ? fileAt(event.target as Element) : null;
+      if (!file) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void openInEditor(file.path, file.line);
+    };
     document.addEventListener("contextmenu", show);
-    return () => document.removeEventListener("contextmenu", show);
+    document.addEventListener("click", click, true);
+    return () => {
+      document.removeEventListener("contextmenu", show);
+      document.removeEventListener("click", click, true);
+    };
   }, []);
   if (!at) return null;
   const height = at.items.length * 34 + 12;
@@ -41,14 +54,20 @@ export function ContextMenu() {
   );
 }
 
+/** The file that something on the page stands for, and the line if there is one. */
+function fileAt(target: Element): { path: string; line?: number } | null {
+  const { file, line } = target.closest<HTMLElement>("[data-file]")?.dataset ?? {};
+  return file ? { path: file, line: Number(line) || undefined } : null;
+}
+
 function itemsFor(target: Element): MenuItem[] {
   const field = target.closest<HTMLInputElement | HTMLTextAreaElement>("textarea, input:not([type=file])");
   if (field) return fieldItems(field);
   const groups: MenuItem[][] = [];
   const selected = getSelection()?.toString() ?? "";
   if (selected.trim()) groups.push([{ label: "Copy", icon: <Copy size={15} />, onPick: () => void copy(selected) }]);
-  const path = target.closest<HTMLElement>("[data-file]")?.dataset.file;
-  if (path) groups.push(fileItems(path));
+  const file = fileAt(target);
+  if (file) groups.push(fileItems(file.path, file.line));
   const url = target.closest("a")?.getAttribute("href") ?? "";
   if (/^https?:/i.test(url))
     groups.push([
@@ -103,14 +122,19 @@ async function paste(field: HTMLElement, insert: (text: string) => void) {
   }
 }
 
-function fileItems(path: string): MenuItem[] {
-  const { active, sessions, folder, drafts } = useStore.getState();
+function fileItems(path: string, line?: number): MenuItem[] {
+  const { active, sessions, folder, drafts, editor, editors } = useStore.getState();
   const cwd = shownFolder({ active, sessions, folder }) ?? "";
   const separator = cwd.includes("\\") ? "\\" : "/";
   const isWhole = /^(?:[a-z]:)?[\\/]/i.test(path);
   const whole = isWhole ? path : `${cwd}${separator}${path.replace(/\//g, separator)}`;
   return [
-    { label: "Open", icon: <FileText size={15} />, onPick: () => void openFile(path) },
+    { label: "Open", icon: <FileText size={15} />, onPick: () => void openFile(path, line) },
+    {
+      label: `Open in ${chosenEditor({ editor, editors })?.name ?? "your editor"}`,
+      icon: <SquarePen size={15} />,
+      onPick: () => void openInEditor(path, line),
+    },
     {
       label: "Add to the message",
       icon: <MessageSquarePlus size={15} />,

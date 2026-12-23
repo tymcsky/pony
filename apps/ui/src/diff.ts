@@ -51,6 +51,14 @@ export function parseDiff(patch: string): Hunk[] {
   return hunks;
 }
 
+/** The line of the new file where a diff first changes something. */
+export function firstChange(patch: string): number | undefined {
+  const lines = parseDiff(patch)[0]?.lines ?? [];
+  const at = lines.findIndex(({ kind }) => kind === "added" || kind === "removed");
+  // Where lines were only removed, the one after them has moved up.
+  return lines.slice(Math.max(at, 0)).find((line) => line.new)?.new ?? lines.findLast((line) => line.new)?.new;
+}
+
 /** Takes a diff over several files apart. Without the names of files, `path` is the only one. */
 export function splitFiles(patch: string, path: string): { path: string; patch: string }[] {
   const files: { path: string; patch: string }[] = [];
