@@ -1,0 +1,91 @@
+name: Release
+
+# Checks and builds everything, and leaves a draft under Releases. Start it under Actions > Release > Run
+# workflow, on main. The Android app is added by hand, because its key stays out of GitHub.
+# The text of the draft is in .github/release-notes.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  app:
+    uses: ./.github/workflows/app.yml
+
+  # Windows comes from `app`, so that the zip and the installer have the same program.
+  programs:
+    strategy:
+      matrix:
+        include:
+          # A program for an older system also runs on newer ones, but not the other way around.
+          - os: ubuntu-22.04
+            name: linux-x64
+          - os: macos-latest
+            name: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The version is the number of commits.
+          fetch-depth: 0
+      - run: cargo build --release --locked --package pony-cli
+      - run: target/release/pony --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-${{ matrix.name }}
+          path: target/release/pony
+
+  draft:
+    needs: [checks, app, programs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/ui/package-lock.json
+      - run: npm ci --prefix apps/ui
+      - run: node scripts/notices.mjs THIRD-PARTY.txt
+      - uses: actions/download-artifact@v7
+        with:
+          path: built
+      - name: Pack the files
+        run: |
+          version=$(node apps/ui/scripts/version.mjs --number)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir files
+          for system in linux-x64 macos-arm64; do
+            folder="pony-$version-$system"
+            mkdir "$folder"
+            # An artifact forgets that a file is a program.
+            install -m 755 "built/program-$system/pony" "$folder/pony"
+            cp README.md THIRD-PARTY.txt "$folder"
+            tar -czf "files/$folder.tar.gz" "$folder"
+          done
+          folder="pony-$version-windows-x64"
+          mkdir "$folder"
+          cp built/program-windows-x64/pony.exe README.md THIRD-PARTY.txt "$folder"
+          zip -r "files/$folder.zip" "$folder"
+          cp built/pony-desktop-windows/*.exe "files/Pony-$version-windows-x64-setup.exe"
+          cp THIRD-PARTY.txt files
+      - name: Make the draft
+        run: |
+          sed "s/VERSION/$VERSION/g" .github/release-notes.md > notes.md
+          gh release create "v$VERSION" files/* --draft --target "$GITHUB_SHA" \
+            --title "Pony $VERSION" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
