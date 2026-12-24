@@ -7,7 +7,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-use super::owned::area_of;
+use super::owned::{area_of, class_of};
 
 /// Windows can be inside of others, but not without end.
 const MAX_DEPTH: usize = 60;
@@ -32,6 +32,29 @@ impl Button {
         up: WM_RBUTTONUP,
         held: 2,
     };
+}
+
+/// Clicks a button of a dialog that is not in front. Windows ignores the usual ways there, so this tells
+/// the dialog what the button would tell it. Returns whether it is such a button.
+pub fn click_in_dialog(window: HWND, button: HWND) -> bool {
+    if class_of(window) != "#32770" || class_of(button) != "Button" {
+        return false;
+    }
+    // SAFETY: both take any window.
+    let (dialog, number) = unsafe { (GetParent(button), GetDlgCtrlID(button)) };
+    match dialog {
+        // The upper half stays zero, which stands for a click.
+        Ok(dialog) if number != 0 => {
+            post(
+                dialog,
+                WM_COMMAND,
+                (number & 0xffff) as usize,
+                button.0 as isize,
+            );
+            true
+        }
+        _ => false,
+    }
 }
 
 pub fn pack(x: i32, y: i32) -> isize {

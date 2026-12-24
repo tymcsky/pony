@@ -39,8 +39,8 @@ const REAL: &str = "\n\
     Steps in a window go to it in the background, so the person can go on working. Some programs ignore \
     that, for example when you draw, use a shortcut such as Ctrl+A or play. Only then set real to true. \
     The window comes to the front, and the step uses the real mouse and keyboard, which the person then \
-    cannot use. They get them back after the call, and an open menu closes then, so take steps that \
-    belong together in one call.";
+    cannot use. They get them back after the call, so take steps that belong together, such as opening a menu and \
+    choosing something, in one call.";
 
 /// What the model has opened. It ends with the session.
 #[derive(Default)]

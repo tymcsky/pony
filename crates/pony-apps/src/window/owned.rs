@@ -8,6 +8,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         System::{
             SystemInformation::GetSystemTimeAsFileTime,
             Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
@@ -85,6 +86,11 @@ impl Before {
             return false;
         }
         let window = HWND(window as *mut _);
+        // The inside of a Store program is a window of its own for a moment, until Windows puts it into
+        // the one that stays.
+        if is_cloaked(window) || class_of(window) == "Windows.UI.Core.CoreWindow" {
+            return false;
+        }
         // Windows puts the window of a Store program into one of its own.
         let mut parts = vec![window];
         // SAFETY: `parts` lives until the call returns, and nobody else uses it meanwhile.
@@ -106,6 +112,16 @@ unsafe extern "system" fn add_part(window: HWND, parts: LPARAM) -> BOOL {
     // SAFETY: `parts` is the list that the call above passes on.
     unsafe { &mut *(parts.0 as *mut Vec<HWND>) }.push(window);
     true.into()
+}
+
+/// Whether Windows hides a window that calls itself visible.
+fn is_cloaked(window: HWND) -> bool {
+    let mut reason = 0_u32;
+    let size = size_of::<u32>() as u32;
+    // SAFETY: `reason` has the size that is given, and can be written to.
+    let known =
+        unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut reason).cast(), size) };
+    known.is_ok() && reason != 0
 }
 
 /// When a process started.
@@ -166,7 +182,7 @@ fn visible() -> Vec<isize> {
     found
 }
 
-fn class_of(window: HWND) -> String {
+pub fn class_of(window: HWND) -> String {
     let mut name = [0; 256];
     // SAFETY: the function writes no more than fits.
     let len = unsafe { GetClassNameW(window, &mut name) };

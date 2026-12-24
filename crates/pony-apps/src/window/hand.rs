@@ -23,7 +23,7 @@ use windows::{
 
 use super::{
     capture::{capture, empty_colour},
-    messages::{Button, child_at, pack, place_in, post},
+    messages::{Button, child_at, click_in_dialog, pack, place_in, post},
     owned::{Owned, area_of, title_of},
     reacts::reacts,
     real::Real,
@@ -37,7 +37,7 @@ use crate::{
 /// How long the program can take for one question, in milliseconds.
 const PATIENCE: u32 = 4_000;
 /// How long a program may take to say what it shows, when it is asked for the first time.
-const FIRST_READ: Duration = Duration::from_millis(1_500);
+const FIRST_READ: Duration = Duration::from_millis(2_500);
 const MAX_ELEMENTS: usize = 600;
 const MAX_DEPTH: usize = 60;
 
@@ -66,6 +66,8 @@ struct Part {
 pub struct Hand {
     automation: IUIAutomation,
     parts: Vec<Part>,
+    /// The title of the window that they are from.
+    title: String,
     /// What is pressed or typed goes to where the last click went, if nothing has the focus.
     last: Option<isize>,
     real: Real,
@@ -96,6 +98,7 @@ impl Hand {
             Ok(Hand {
                 automation,
                 parts: Vec::new(),
+                title: String::new(),
                 last: None,
                 real: Real::default(),
                 has_read: false,
@@ -152,10 +155,13 @@ impl Hand {
         let mut lines = Vec::new();
         let mut read = self.read(window, &mut lines);
         // Browsers, and programs built on them, only begin to say what they show when they are asked.
-        if !std::mem::replace(&mut self.has_read, true) && self.is_silent() {
-            std::thread::sleep(FIRST_READ);
-            lines.clear();
-            read = self.read(window, &mut lines);
+        if !std::mem::replace(&mut self.has_read, true) {
+            let started = Instant::now();
+            while self.is_silent() && started.elapsed() < FIRST_READ {
+                std::thread::sleep(Duration::from_millis(400));
+                lines.clear();
+                read = self.read(window, &mut lines);
+            }
         }
         match read {
             Ok(()) if lines.is_empty() => text.push_str(&format!(
@@ -197,12 +203,17 @@ impl Hand {
 
     /// Whether the window tells nothing about what is inside its frame.
     fn is_silent(&self) -> bool {
-        self.parts.iter().all(|part| part.in_frame)
+        self.parts.iter().all(|part| {
+            // Some programs draw the frame themselves, with a button without a name and their title.
+            let is_title = !part.usable && self.title.contains(&part.name);
+            part.in_frame || is_title || part.kind == "button" && part.name.is_empty()
+        })
     }
 
     /// Reads what is in the window, at once, so that it does not change meanwhile.
     fn read(&mut self, window: HWND, lines: &mut Vec<String>) -> Found<()> {
         self.parts.clear();
+        self.title = title_of(window);
         // SAFETY: all of these are plain calls of COM objects that live on this thread.
         unsafe {
             let request = self.automation.CreateCacheRequest()?;
@@ -420,6 +431,12 @@ impl Hand {
                     // SAFETY: this is a plain call of a COM object that lives on this thread.
                     if !unsafe { part.element.CurrentIsEnabled() }.is_ok_and(BOOL::as_bool) {
                         return Err(format!("{note} is disabled or gone."));
+                    }
+                    // SAFETY: as above.
+                    let own = unsafe { part.element.CurrentNativeWindowHandle() };
+                    let is_button = part.kind == "button";
+                    if is_button && own.is_ok_and(|own| click_in_dialog(window, own)) {
+                        return Ok(Some(note));
                     }
                     if use_part(&part.element) {
                         return Ok(Some(note));
