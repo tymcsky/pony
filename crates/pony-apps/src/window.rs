@@ -194,8 +194,11 @@ impl App for Window {
                 return Ok(None);
             }
             Do::Zoom => {
-                step.zoom_point()?;
-                self.clicks.add(step);
+                let target = step.target()?.to_owned();
+                let point =
+                    self.ask(move |hand, processes| hand.point(&target, Hand::front(processes)?));
+                let (x, y) = point.await?;
+                self.clicks.zoom_to((x.into(), y.into()));
                 return Ok(None);
             }
             Do::RunJs | Do::Reload => {

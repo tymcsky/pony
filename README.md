@@ -610,8 +610,8 @@ screen, the errors, and what changed after each click and key.
 - A Windows program runs outside the sandbox, so Pony asks first. The same is true for a program in a
   terminal on Windows. A program that reads the keyboard and the mouse directly, as many games do,
   does not notice the steps of Pony.
-- The model can enlarge a part of the picture with the points written on it, to find a small button in a
-  game. After a click that changes nothing, Pony shows it the surroundings of that click.
+- The model can enlarge a part of the picture with the points written on it, to read something
+  small or to click where a program does not say what it shows. After a click that changes nothing, Pony shows it the surroundings of that click.
 - On Windows, a command in the sandbox can neither see your screen nor click on it. Pony says so to the
   model at once, instead of asking you about a command that cannot work.
 - 3D pages are drawn by the processor, so they run slower than in your own browser.

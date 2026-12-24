@@ -1,7 +1,7 @@
 //! Takes a picture of a window, also if others are in front of it.
 //!
-//! Windows has two ways. A window can be asked to print itself, which always works, but a game that the
-//! graphics card shows directly may then only give an old picture, such as its start screen. What
+//! Windows has two ways. A window can be asked to print itself, which always works, but a program
+//! that the graphics card shows directly may then only give an old picture, such as its start screen. What
 //! Windows itself puts on the screen is up to date, but cannot always be had, for example while the
 //! screen is locked. So this takes both, and prefers the second.
 

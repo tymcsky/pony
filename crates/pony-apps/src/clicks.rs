@@ -21,10 +21,12 @@ impl Clicks {
             Do::Click | Do::DoubleClick | Do::RightClick | Do::Type
         );
         let point = step.target.as_deref().and_then(parse_point);
-        if step.action == Do::Zoom {
-            self.wanted = point;
-        }
         self.points.extend(point.filter(|_| clicks));
+    }
+
+    /// The next look shows the surroundings of this point.
+    pub fn zoom_to(&mut self, point: (f64, f64)) {
+        self.wanted = Some(point);
     }
 
     /// Marks the clicks since the last look, and says so. `changed` is how much of the picture is
@@ -138,15 +140,13 @@ mod tests {
         assert!(!text.unwrap().contains("surroundings"));
         assert_eq!((picture.width, picture.height), (800, 600));
 
-        let step = serde_json::json!({"action": "zoom", "target": "10,20"});
-        let step: Step = serde_json::from_value(step).unwrap();
         let mut clicks = Clicks::default();
-        clicks.add(&step);
+        clicks.zoom_to((10.0, 20.0));
         let mut picture = whole.clone();
         let text = clicks.show(Some(&mut picture), Some(3.0)).unwrap();
         assert!(text.contains("surroundings of 10,20") && !text.contains("ring"));
         assert_eq!(clicks.show(Some(&mut picture), None), None);
-        clicks.add(&step);
+        clicks.zoom_to((10.0, 20.0));
         assert!(
             clicks
                 .show(None, None)

@@ -623,11 +623,11 @@ impl Tool for UseApp {
                           - drag: from target to value\n\
                           - scroll: value is up, down or pixels\n\
                           - wait: seconds\n\
-                          - zoom: target is a point. The picture then shows only its surroundings, \
-                          larger and with the points written on it. Use it before you click \
-                          something small that has no number, such as a button in a game\n\
+                          - zoom: the picture then shows only the surroundings of target, larger \
+                          and with the points written on it. Use it to read something small, and \
+                          before you click something that has no number\n\
                           - run_js: value is JavaScript for the page, whose result you get. Use it \
-                          to read the state of a game or an app, such as player.x\n\
+                          to read the state of an app, such as cart.total\n\
                           - resize: value is a size, such as 390x844\n\
                           - reload, close\n\
                           A target is a number from the last look, such as 12, a text that can be \

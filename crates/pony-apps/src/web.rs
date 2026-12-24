@@ -516,8 +516,9 @@ impl App for Page {
                 None
             }
             Do::Zoom => {
-                step.zoom_point()?;
-                None
+                let (x, y, note) = self.find(step.target()?).await?;
+                self.clicks.zoom_to((x, y));
+                note
             }
             Do::RunJs => self.run_js(step.value()?).await?,
             Do::Resize => {
