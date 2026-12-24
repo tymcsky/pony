@@ -234,7 +234,11 @@ async fn a_game_can_be_played() {
         .await
         .unwrap();
     let after = page.look(6000, true).await.unwrap();
-    assert!(after.text.contains("pink ring") && after.text.contains("400,300"));
+    assert!(
+        after.text.contains("pink ring") && after.text.contains("400,300"),
+        "{}",
+        after.text
+    );
     let image = after.image.unwrap();
     let image = BASE64_STANDARD.decode(image.data).unwrap();
     let image = Picture::from_png(&image).unwrap();

@@ -1,5 +1,7 @@
-use pony_protocol::{Aside, AsideState, Mode, ToolStatus};
-use serde_json::json;
+use async_trait::async_trait;
+use pony_protocol::{Aside, AsideState, Mode, ToolStatus, model::ToolSpec};
+use pony_tools::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput};
+use serde_json::{Value, json};
 
 use super::{
     tests::{Client, Fixture, Script, Step, results, write},
@@ -111,21 +113,48 @@ async fn checks_take_the_place_of_only_one_conversation() {
     }
 }
 
+/// Takes a moment. A real command can take longer than the place is kept, if the computer is slow.
+struct Rest;
+
+impl Tool for Rest {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "rest".into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    fn prepare(&self, _: Value, _: &ToolContext) -> Result<Prepared, String> {
+        let access = Access::Shell("rest".into());
+        Ok(Prepared::new(access, "rest".into(), Rest))
+    }
+}
+
+#[async_trait]
+impl Action for Rest {
+    async fn run(self: Box<Self>, _: &ToolContext, _: Running) -> ToolOutput {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        ToolOutput::ok("rested")
+    }
+}
+
 #[tokio::test]
 async fn a_thread_keeps_its_place_while_a_call_is_checked() {
     let f = with_slots(
         Some(1),
         vec![
-            shell("sort a.txt -o a.txt"),
+            Step::Call(vec![("rest", json!({}))]),
             Step::Late("ALLOW"),
             Step::Late("Done."),
         ],
     );
-    let config = f.config();
+    let mut config = f.config();
+    config.tools.push(Arc::new(Rest));
     let lane = config.server.lane.clone();
     config.gate.set_mode(Mode::Auto);
     let mut client = Client::new(Thread::start(config).unwrap());
-    client.say("sort the file");
+    client.say("rest");
     let checking = |event: &Event| matches!(event, Event::Activity { message } if message.starts_with("Checking"));
     client.until(checking).await;
     // Another agent wants the server, but the call is short.
