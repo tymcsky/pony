@@ -36,8 +36,8 @@ cargo install --path crates/pony-cli --locked
 
 ### Choose a model
 
-Pony works with [a model on your own computer](#local-models), or with Claude. For Claude, save an [Anthropic API key](https://platform.claude.com/settings/keys) in the credential store
-of your system:
+Pony works with [a model on your own computer](#local-models), or with Claude. For Claude, save an
+[Anthropic API key](https://platform.claude.com/settings/keys) in the credential store of your system:
 
 ```
 pony auth login

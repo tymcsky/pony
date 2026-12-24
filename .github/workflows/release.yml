@@ -4,8 +4,6 @@ name: Release
 # workflow. The Android app is added by hand, because its key stays out of GitHub.
 on:
   workflow_dispatch:
-  push:
-    branches: [claude/project-thread-52l5ku] # TEMPORARY
 
 permissions:
   contents: read
