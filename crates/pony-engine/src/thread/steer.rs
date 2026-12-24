@@ -95,6 +95,8 @@ pub struct Steer {
     pub can_report: bool,
     /// Whether the user asked for a review whose findings the model has not reported yet.
     owes_findings: bool,
+    /// Whether the last open task of a list was finished, and nobody looked at the result yet.
+    round_done: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
     /// The file whose edits fail, and how many did in a row.
@@ -108,9 +110,16 @@ struct Tasks {
     age: u32,
     /// Whether the model stopped with open tasks in this turn and was asked about them.
     asked: bool,
+    /// Whether it is from an earlier request, and the model did not take it up again. Then nothing
+    /// pushes the model to work on it.
+    is_old: bool,
 }
 
 impl Tasks {
+    fn is_current(&self) -> bool {
+        self.is_open && !self.is_old
+    }
+
     /// What is left to do. The model does not need to hear again what is done.
     fn left(&self) -> String {
         let lines = self.list.split_inclusive('\n');
@@ -166,6 +175,10 @@ impl Steer {
         let is_new = self.request.add(text);
         if is_new {
             (self.steps, self.changed, self.delegated) = (0, false, false);
+            (self.open, self.round_done) = (0, false);
+            if let Some(tasks) = &mut self.tasks {
+                tasks.is_old = true;
+            }
             self.shown.start();
         }
         self.listed = false;
@@ -173,6 +186,37 @@ impl Steer {
         self.owes_findings &= !is_new;
         self.owes_findings |= text.contains(REPORT);
         is_new
+    }
+
+    /// What to tell the model at the beginning of a request about tasks from the one before.
+    pub fn old_tasks(&self) -> Option<String> {
+        let tasks = self.tasks.as_ref();
+        let tasks = tasks.filter(|tasks| tasks.is_open && tasks.is_old)?;
+        Some(format!(
+            "Your task list from the earlier request still has open tasks:\n{}\nDo what the person \
+             asks for now. Go on with these tasks only if the person wants that, now or by an \
+             earlier word that still holds, such as to keep going. Then write the list again with \
+             update_tasks. Otherwise leave them.",
+            tasks.left()
+        ))
+    }
+
+    /// What the person wrote before this request.
+    pub fn before(&self) -> String {
+        self.request.before()
+    }
+
+    pub fn has_steps(&self) -> bool {
+        self.steps > 0
+    }
+
+    pub fn has_changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Whether the last open task of a list was finished since the last time that this was asked.
+    pub fn take_round_done(&mut self) -> bool {
+        std::mem::take(&mut self.round_done)
     }
 
     /// What the user wrote for this request before their last message.
@@ -218,7 +262,11 @@ impl Steer {
             ));
         }
         if let Some(tasks) = self.tasks.as_ref().filter(|tasks| tasks.is_open) {
-            text.push_str(&format!("\nYour task list:\n{}", tasks.list));
+            let whose = match tasks.is_old {
+                true => " from an earlier request, which is not what to do now",
+                false => "",
+            };
+            text.push_str(&format!("\nYour task list{whose}:\n{}", tasks.list));
         }
         text
     }
@@ -240,11 +288,14 @@ impl Steer {
             list.push_str(&format!("- [{status}] {line}\n"));
         }
         self.open = open;
+        let was_open = self.tasks.as_ref().is_some_and(Tasks::is_current);
+        self.round_done = was_open && open == 0;
         self.tasks = Some(Tasks {
             list,
             is_open: open > 0,
             age: 0,
             asked: false,
+            is_old: false,
         });
     }
 
@@ -374,7 +425,7 @@ impl Steer {
                  know enough, go on yourself."
             ));
         }
-        if let Some(tasks) = self.tasks.as_mut().filter(|tasks| tasks.is_open) {
+        if let Some(tasks) = self.tasks.as_mut().filter(|tasks| tasks.is_current()) {
             tasks.age += 1;
             if tasks.age.is_multiple_of(TASKS_ARE_STALE) {
                 return Course::Note(format!(
@@ -385,18 +436,19 @@ impl Steer {
             }
         }
         if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.request.is_empty() {
-            let left = match self.tasks.as_ref().filter(|tasks| tasks.is_open) {
+            let left = match self.tasks.as_ref().filter(|tasks| tasks.is_current()) {
                 Some(tasks) => format!("\nThese tasks are open in your list:\n{}", tasks.left()),
                 None => String::new(),
             };
             return Course::Note(format!(
-                "You have taken {} steps. The request was:\n{}\n{left}\nLook at it as a whole. If \
+                "You have taken {} steps. The request was:\n{}\n{}{left}\nLook at it as a whole. If \
                  it needs parts that do not exist yet, write a simple version of them next, before \
                  you improve, tune or examine anything else. If several parts are left that are not \
                  in your list, add them with update_tasks. If all of it is done and you have seen \
                  it work, answer now.",
                 self.steps,
-                self.request.text()
+                self.request.text(),
+                self.request.before()
             ));
         }
         Course::Fine
@@ -429,7 +481,7 @@ impl Steer {
                 self.nudges += 1;
                 return Some(NOT_REPORTED.into());
             }
-            let open = |tasks: &&mut Tasks| tasks.is_open && !tasks.asked && tasks.age > 0;
+            let open = |tasks: &&mut Tasks| tasks.is_current() && !tasks.asked && tasks.age > 0;
             let Some(tasks) = self.tasks.as_mut().filter(open) else {
                 let note = self.shown.note(app)?;
                 self.nudges += 1;
@@ -697,6 +749,39 @@ mod tests {
         steer.after_calls(false);
         assert_eq!(steer.nudge("All done.", false, App::None), None);
         assert_eq!(steer.state(), "");
+    }
+
+    #[test]
+    fn tasks_of_an_earlier_request_do_not_interrupt() {
+        let mut steer = Steer::default();
+        let list = |status| json!({"tasks": [{"title": "Add sound", "status": status}]});
+        steer.asked("Improve the game");
+        assert_eq!(steer.old_tasks(), None);
+        steer.update_tasks(&list("pending"));
+        steer.after_calls(false);
+        steer.start_turn(false);
+        assert!(steer.asked("Run the game for me"));
+        assert!(steer.old_tasks().unwrap().contains("Add sound"));
+        for _ in 1..STEPS_BETWEEN_REMINDERS {
+            assert_eq!(steer.after_calls(false), Course::Fine);
+        }
+        let Course::Note(note) = steer.after_calls(false) else {
+            panic!("no reminder");
+        };
+        assert!(!note.contains("Add sound") && note.contains("- Improve the game"));
+        assert_eq!(steer.nudge("It is open.", false, App::None), None);
+        assert!(steer.state().contains("from an earlier request"));
+        // The model takes it up again.
+        steer.update_tasks(&list("in_progress"));
+        steer.after_calls(false);
+        let note = steer.nudge("It is open.", false, App::None);
+        assert!(note.unwrap().contains("Add sound"));
+        assert!(!steer.take_round_done());
+        steer.update_tasks(&list("done"));
+        assert!(steer.take_round_done() && !steer.take_round_done());
+        // It was finished before.
+        steer.update_tasks(&list("done"));
+        assert!(!steer.take_round_done());
     }
 
     #[test]

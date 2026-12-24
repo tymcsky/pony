@@ -122,6 +122,110 @@ async fn a_check_can_be_stopped() {
     assert_eq!(client.turn().await.0, TurnStatus::Interrupted);
 }
 
+fn tasks(status: &str) -> Step {
+    let tasks = json!([{"title": "Write it", "status": status}]);
+    Step::Call(vec![("update_tasks", json!({ "tasks": tasks }))])
+}
+
+const KEEP_GOING: &str = "Improve this, and keep going until I say stop";
+const GOES_ON: &str = "OK: c.txt | written\nGOES ON: keep going until I say stop";
+
+#[tokio::test]
+async fn work_goes_on_until_nothing_is_left() {
+    let f = fixture(vec![
+        Step::Say("Better."),
+        Step::Say(GOES_ON),
+        Step::Call(vec![write("d.txt")]),
+        Step::Say("Even better."),
+        Step::Say(GOES_ON),
+        Step::Say("There is nothing left to improve."),
+    ]);
+    let mut client = start(&f, |_| {});
+    client.say(KEEP_GOING);
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    // Nothing changed after the last time, so nobody asks again.
+    assert_eq!(f.requests().len(), 9);
+    assert!(last(&f, 5).contains("The person wrote: \"keep going until I say stop\""));
+    let notices = notices(&events);
+    assert_eq!(notices.matches("Going on, because you wrote").count(), 2);
+    assert!(notices.contains("found nothing more to change"));
+}
+
+#[tokio::test]
+async fn a_small_request_in_between_does_not_end_it() {
+    let mut steps = work();
+    steps.extend([
+        Step::Hang(""),
+        // The next request.
+        read("a.txt"),
+        Step::Say("It runs."),
+        Step::Say(GOES_ON),
+        Step::Say("There is nothing left to improve."),
+    ]);
+    let f = Fixture::new(steps);
+    let mut client = start(&f, |_| {});
+    client.say(KEEP_GOING);
+    while f.requests().len() < 4 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    client.thread.send(Command::Interrupt);
+    assert_eq!(client.turn().await.0, TurnStatus::Interrupted);
+    client.say("Run it for me");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let check = last(&f, 6);
+    assert!(check.contains("until I say stop\n[Here the person pressed stop.]"));
+    // Nobody looked at the work before that, so it is there too.
+    assert!(check.contains("You called write_file"), "{check}");
+    assert!(last(&f, 7).contains("They have not ended that"));
+}
+
+#[tokio::test]
+async fn words_that_the_person_did_not_write_do_not_count() {
+    let f = fixture(vec![Step::Say("Done."), Step::Say(GOES_ON)]);
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    assert_eq!(f.requests().len(), 5);
+}
+
+#[tokio::test]
+async fn a_finished_list_is_checked_before_the_answer() {
+    let f = Fixture::new(vec![
+        tasks("in_progress"),
+        read("a.txt"),
+        Step::Call(vec![write("c.txt")]),
+        tasks("done"),
+        Step::Say("OPEN: Undo | there is no code for it"),
+        Step::Call(vec![write("d.txt")]),
+        Step::Say("Undo is there too."),
+        Step::Say("OPEN: Colours | they were not changed"),
+        Step::Say("The colours are as before."),
+        Step::Say("OPEN: Colours | they were not changed"),
+        Step::Say("I did not change the colours."),
+        // The next request.
+        read("a.txt"),
+        read("b.txt"),
+        Step::Call(vec![write("e.txt")]),
+        Step::Say("Done."),
+        Step::Say("OK: all | seen"),
+    ]);
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt, make undo work, and change the colours");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    assert!(last(&f, 4).contains("has just finished its task list"));
+    let note = last(&f, 5);
+    assert!(note.contains("- Undo: there is no code for it"));
+    assert!(note.contains("the request is not"), "{note}");
+    assert_eq!(f.requests().len(), 11);
+    // What stayed open is known later, but is not what to do then.
+    client.say("Write e.txt");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let check = last(&f, 15);
+    assert!(check.contains("this was open. It counts only if"));
+    assert!(check.contains("- Colours: they were not changed"));
+}
+
 #[tokio::test]
 async fn small_things_and_questions_are_not_checked() {
     // Nothing changed.

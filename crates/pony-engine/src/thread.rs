@@ -956,6 +956,9 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
         shared.approvals.lock().unwrap().clear();
         let used = worker.used_since(before);
         let completed = status == TurnStatus::Completed;
+        if !compact {
+            worker.end_work(completed).await;
+        }
         if !completed {
             worker.own_turns.pause();
         }

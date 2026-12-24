@@ -49,6 +49,36 @@ struct Opened {
     name: String,
     app: Box<dyn App>,
     server: Option<Server>,
+    /// Whether it is a window on the screen of the person.
+    is_window: bool,
+    /// Whether it was open when the model had finished its work. The person may be using it now.
+    is_left: bool,
+}
+
+impl Opened {
+    /// Says so before a window goes away that the person may be using. The model can do it anyway,
+    /// because the person may have asked for it.
+    fn guard(&mut self) -> Result<(), String> {
+        match std::mem::take(&mut self.is_left) {
+            false => Ok(()),
+            true => Err(format!(
+                "Nothing was done. App {} has been open since you finished your work before, so the \
+                 person may be using it now, and this would close it. Only if they want that, make \
+                 the same call again. Otherwise leave it open, and go on without this. Do not end it \
+                 with a command either.",
+                self.id
+            )),
+        }
+    }
+}
+
+impl Apps {
+    /// The model has finished its work. What is still open is for the person now.
+    pub async fn leave_to_person(&self) {
+        for open in &mut self.0.lock().await.open {
+            open.is_left = open.is_window;
+        }
+    }
 }
 
 /// The background command that serves a page. It ends with the app.
@@ -375,6 +405,7 @@ impl Open {
         let known = state.open.iter().position(|open| open.name == self.name);
         let first = (state.open.len() >= MAX_OPEN).then_some(0);
         if let Some(index) = known.or(first) {
+            state.open[index].guard()?;
             state.open.remove(index).close(context).await;
         }
         let (mut server, mut log) = (None, String::new());
@@ -410,6 +441,8 @@ impl Open {
             name: self.name.clone(),
             app,
             server,
+            is_window: self.kind == Kind::Window,
+            is_left: false,
         };
         let mut text = format!("Opened as app {id}.");
         if let Some(server) = &opened.server {
@@ -696,6 +729,9 @@ impl Use {
                 false => format!("There is no such app. Open are: {}.", open.join(", ")),
             });
         };
+        if (self.steps.iter()).any(|step| matches!(step.action, Do::Close | Do::Reload)) {
+            state.open[index].guard()?;
+        }
         let mut text = String::new();
         let mut failed = false;
         for (number, step) in (1..).zip(&self.steps) {
@@ -831,6 +867,43 @@ mod tests {
         let other = "Docs: https://vite.dev. Listening on http://127.0.0.1:3000.";
         assert_eq!(found(other).as_deref(), Some("http://127.0.0.1:3000/"));
         assert_eq!(found("https://vite.dev"), None);
+    }
+
+    #[tokio::test]
+    async fn a_window_that_the_person_may_use_is_not_closed_unasked() {
+        struct Still;
+        #[async_trait]
+        impl App for Still {
+            async fn step(&mut self, _: &Step) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+            async fn look(&mut self, _: usize, _: bool) -> Result<Look, String> {
+                Ok(Look::default())
+            }
+        }
+        let project = Project::new(&[]);
+        let open = |id, is_window| Opened {
+            id,
+            name: id.to_string(),
+            app: Box::new(Still),
+            server: None,
+            is_window,
+            is_left: false,
+        };
+        let apps = &project.context.apps;
+        apps.0
+            .lock()
+            .await
+            .open
+            .extend([open(1, true), open(2, false)]);
+        let close = |app: usize| json!({"app": app, "steps": [{"action": "close"}]});
+        project.context.leave_apps_open().await;
+        let refused = project.call(&UseApp, close(1)).await;
+        assert!(refused.is_error && refused.text.contains("may be using it"));
+        // The person sees no page that only the model has open.
+        assert!(!project.call(&UseApp, close(2)).await.is_error);
+        assert!(!project.call(&UseApp, close(1)).await.is_error);
+        assert!(apps.0.lock().await.open.is_empty());
     }
 
     #[test]
