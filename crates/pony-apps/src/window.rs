@@ -46,6 +46,7 @@ use windows::{
 
 use crate::{
     App, Do, Group, Look, Picture, Step,
+    clicks::Clicks,
     keys::{Chord, Key},
     parse_point, parse_ref, parse_size, start,
 };
@@ -69,6 +70,7 @@ pub struct Window {
     /// The thread that talks to the window. It ends when this is dropped.
     work: mpsc::Sender<Job>,
     before: Option<Picture>,
+    clicks: Clicks,
 }
 
 type Job = Box<dyn FnOnce(&mut Hand) + Send>;
@@ -111,6 +113,7 @@ impl Window {
             printed,
             work,
             before: None,
+            clicks: Clicks::default(),
         };
         let started = Instant::now();
         loop {
@@ -197,9 +200,10 @@ impl App for Window {
             }
             _ => step.seconds(0.05),
         };
-        let step = step.clone();
-        let note = self.ask(move |hand, processes| hand.step(&step, hold, processes));
+        let own = step.clone();
+        let note = self.ask(move |hand, processes| hand.step(&own, hold, processes));
         let note = note.await?;
+        self.clicks.add(step);
         sleep(Duration::from_millis(150)).await;
         Ok(note)
     }
@@ -219,9 +223,10 @@ impl App for Window {
                 .await?;
             look.text = seen.text;
             look.draws = seen.is_silent;
-            if let Some(picture) = seen.picture {
+            if let Some(mut picture) = seen.picture {
                 let small = picture.shrink(SMALL_PICTURE);
-                if let Some(changed) = self.before.as_ref().and_then(|b| small.changed(b)) {
+                let changed = self.before.as_ref().and_then(|b| small.changed(b));
+                if let Some(changed) = changed {
                     let changed = crate::web::percent(changed);
                     look.text.push_str(&format!(
                         "\nSince the last look, {changed} of the picture changed."
@@ -229,6 +234,11 @@ impl App for Window {
                 }
                 self.before = Some(small.clone());
                 look.picture = Some(small);
+                let shown = with_image.then_some(&mut picture);
+                if let Some(clicks) = self.clicks.show(shown, changed) {
+                    look.text.push('\n');
+                    look.text.push_str(&clicks);
+                }
                 if with_image {
                     look.image = Some(ImageData {
                         media_type: "image/png".into(),

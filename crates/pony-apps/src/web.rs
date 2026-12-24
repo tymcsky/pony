@@ -20,6 +20,7 @@ use tokio::{
 use crate::{
     App, Do, Look, Picture, Step,
     browser::{Browser, Caller, Event, TIMED_OUT},
+    clicks::Clicks,
     keys::{Chord, Key},
     parse_point, parse_size, start,
 };
@@ -65,6 +66,7 @@ pub struct Page {
     /// Where the mouse is.
     mouse: (f64, f64),
     before: Option<Picture>,
+    clicks: Clicks,
 }
 
 #[derive(Default)]
@@ -161,6 +163,7 @@ impl Page {
             listener,
             mouse: (0.0, 0.0),
             before: None,
+            clicks: Clicks::default(),
         };
         page.resize(options.size).await?;
         let go = json!({"url": options.address});
@@ -526,6 +529,7 @@ impl App for Page {
             }
             Do::Close => None,
         };
+        self.clicks.add(step);
         // A click can lead to another page.
         sleep(Duration::from_millis(60)).await;
         if *self.loads.borrow() != before {
@@ -555,15 +559,24 @@ impl App for Page {
             draws: facts["canvas"] == true,
             ..Look::default()
         };
+        let mut marked = None;
         match self.picture("png").await {
             Ok(data) => {
                 let bytes = BASE64_STANDARD.decode(data).map_err(|e| e.to_string())?;
-                let picture = Picture::from_png(&bytes)?.shrink(SMALL_PICTURE);
-                if let Some(changed) = self.before.as_ref().and_then(|b| picture.changed(b)) {
+                let mut whole = Picture::from_png(&bytes)?;
+                let picture = whole.shrink(SMALL_PICTURE);
+                let changed = self.before.as_ref().and_then(|b| picture.changed(b));
+                if let Some(changed) = changed {
                     text.push_str(&format!(
                         "\nSince the last look, {} of the picture changed.",
                         percent(changed)
                     ));
+                }
+                let shown = with_image.then_some(&mut whole);
+                if let Some(clicks) = self.clicks.show(shown, changed) {
+                    text.push('\n');
+                    text.push_str(&clicks);
+                    marked = Some(whole);
                 }
                 self.before = Some(picture.clone());
                 look.picture = Some(picture);
@@ -571,9 +584,12 @@ impl App for Page {
             Err(error) => text.push_str(&format!("\nThere is no picture: {error}")),
         }
         if with_image && look.picture.is_some() {
-            let data = self.picture("jpeg").await?;
+            let (kind, data) = match marked {
+                Some(picture) => ("png", BASE64_STANDARD.encode(picture.to_png()?)),
+                None => ("jpeg", self.picture("jpeg").await?),
+            };
             look.image = Some(ImageData {
-                media_type: "image/jpeg".into(),
+                media_type: format!("image/{kind}"),
                 data,
             });
         }

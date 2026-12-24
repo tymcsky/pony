@@ -70,6 +70,29 @@ impl Picture {
         }
     }
 
+    /// Draws a ring around a point. The point itself stays as it is, so that one can see what is there.
+    pub fn mark(&mut self, at: (f64, f64)) {
+        const REACH: i32 = 16;
+        for down in -REACH..=REACH {
+            for right in -REACH..=REACH {
+                let colour = match f64::from(right).hypot(f64::from(down)) {
+                    12.0..15.0 => [255, 0, 255],
+                    // It can be seen on every background.
+                    10.5..16.0 => [255, 255, 255],
+                    _ => continue,
+                };
+                let (x, y) = (at.0 as i32 + right, at.1 as i32 + down);
+                let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+                    continue;
+                };
+                if x < self.width && y < self.height {
+                    let at = (y * self.width + x) * 3;
+                    self.rgb[at..at + 3].copy_from_slice(&colour);
+                }
+            }
+        }
+    }
+
     fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
         let at = (y * self.width + x) * 3;
         [self.rgb[at], self.rgb[at + 1], self.rgb[at + 2]]
@@ -229,6 +252,17 @@ mod tests {
         let enemy = painted(|x, y| if x < 3 { [255, 0, 0] } else { half(x, y) });
         assert_eq!(enemy.changed(&field), Some(10.0));
         assert_eq!(field.changed(&field.shrink(10)), None);
+    }
+
+    #[test]
+    fn a_mark_leaves_the_point_itself_visible() {
+        let mut picture = painted(|_, _| [0, 0, 0]);
+        picture.mark((15.0, 15.0));
+        assert_eq!(picture.pixel(15, 15), [0, 0, 0]);
+        assert_eq!(picture.pixel(28, 15), [255, 0, 255]);
+        // Marks at the edge and outside are cut off.
+        picture.mark((0.0, 29.0));
+        picture.mark((-5.0, 900.0));
     }
 
     #[test]

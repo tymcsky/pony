@@ -2,7 +2,8 @@
 
 use std::{path::Path, time::Duration};
 
-use pony_apps::{App, Look, Page, PageOptions, Step, find_browser};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use pony_apps::{App, Look, Page, PageOptions, Picture, Step, find_browser};
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -228,6 +229,17 @@ async fn a_game_can_be_played() {
     assert!(!after.text.contains("caught the mouse"), "{}", after.text);
     let image = page.look(1000, true).await.unwrap().image.unwrap();
     assert_eq!(image.media_type, "image/jpeg");
+
+    step(&mut page, json!({"action": "click", "target": "400,300"}))
+        .await
+        .unwrap();
+    let after = page.look(6000, true).await.unwrap();
+    assert!(after.text.contains("pink ring") && after.text.contains("400,300"));
+    let image = after.image.unwrap();
+    let image = BASE64_STANDARD.decode(image.data).unwrap();
+    let image = Picture::from_png(&image).unwrap();
+    let ring = (300 * image.width + 413) * 3;
+    assert_eq!(image.rgb[ring..ring + 3], [255, 0, 255]);
 }
 
 #[tokio::test]

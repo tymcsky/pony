@@ -127,8 +127,13 @@ than looking, or names `.git`, `.pony` or a file that usually holds secrets. `/u
 commands change in the project, except for files that Git ignores. To be asked about every command,
 add the rule `ask = ["shell"]`.
 
+In `accept-edits` and `auto`, Pony also deletes a file in the project without asking if it made that file
+itself in this session and nobody else has changed it since, such as a test script. In `auto`, PowerShell
+commands that only list the names of files can look anywhere on the computer, except in `.pony` and
+where a rule is against it. What is in files outside the project still asks.
+
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
-you wrote and that one call, not the files or pages that Pony read. Routine steps then run, such as
+you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as
 building, testing, or installing the project's packages. You are asked if a call deletes something for good,
 pushes, publishes, changes something outside the project, could send data away, or is not what you
 asked for, and also if the check gives no clear answer. Your `ask` and `deny` rules, files that

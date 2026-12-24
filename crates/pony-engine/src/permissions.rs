@@ -682,6 +682,7 @@ impl Gate {
         let may_read = |path: &Path| self.check_read(path) == Verdict::Allow;
         reads.iter().all(|read| match read {
             Read::Path(path) => paths::resolve(&self.root, path).is_ok_and(|path| may_read(&path)),
+            Read::Names(path) => paths::resolve(&self.root, path).is_ok_and(|p| self.may_list(&p)),
             Read::GoTo(path) => paths::resolve(&self.root, path).is_ok_and(|p| p == self.root),
             Read::Git(words) => self.only_reads(words),
             Read::Contents(files) => {
@@ -690,6 +691,31 @@ impl Gate {
                     may_read(&base) && self.allows_contents(&base, files, &mut budget)
                 })
             }
+        })
+    }
+
+    /// Whether the names in a folder may be listed. In auto mode, this can be anywhere on this computer,
+    /// except in Pony's own folder, and unless a rule is against it. What is in the files still counts
+    /// as reading them.
+    fn may_list(&self, folder: &Path) -> bool {
+        match self.check_read(folder) {
+            Verdict::Allow => true,
+            Verdict::Ask { person, .. } => {
+                !person && self.mode() == Mode::Auto && !folder.starts_with(&self.home)
+            }
+            Verdict::Deny { .. } => false,
+        }
+    }
+
+    /// Whether a command does nothing but delete some of these files, which the agent made itself, and
+    /// it may change them without asking.
+    pub fn only_deletes(&self, script: &str, own: &[PathBuf]) -> bool {
+        let Some(files) = command::deleted_files(script, self.shell) else {
+            return false;
+        };
+        files.iter().all(|file| {
+            paths::resolve(&self.root, file)
+                .is_ok_and(|path| own.contains(&path) && self.check_write(&path) == Verdict::Allow)
         })
     }
 
@@ -960,6 +986,82 @@ mod tests {
         assert_eq!(f.check("shell", "cat env:SECRET"), "ask");
         fs::write(f.gate.root.join(".env"), "").unwrap();
         assert_eq!(f.check("shell", "ls -Force | cat"), "ask");
+    }
+
+    #[test]
+    fn auto_mode_lists_names_anywhere_but_reads_nothing_there() {
+        let mut f = fixture(&[], &[], &[]);
+        let outside = f.gate.root.parent().unwrap().to_path_buf();
+        let rule = |name: &str| {
+            let folder = outside.join(name).display().to_string();
+            vec![
+                format!("read({}/**)", folder.replace('\\', "/"))
+                    .parse()
+                    .unwrap(),
+            ]
+        };
+        f.gate.rules.ask = rule("asks");
+        f.gate.rules.deny = rule("secret");
+        f.gate.shell = ShellKind::PowerShell;
+        let search = "Get-ChildItem -Path '..' -Filter 'Godot*' -Directory -Recurse \
+                      -ErrorAction SilentlyContinue 2>$null | Select-Object -First 5 FullName";
+        assert_eq!(f.check("shell", search), "ask");
+        f.gate.set_mode(Mode::Auto);
+        assert_eq!(f.check("shell", search), "allow");
+        assert_eq!(f.check("shell", "Test-Path ../x"), "allow");
+        for script in [
+            "ls ../secret/x",
+            "ls ../asks/x",
+            "gc ../x.txt",
+            "ls .. -Recurse | gc",
+            "ls .. | Remove-Item",
+        ] {
+            assert_eq!(f.check("shell", script), "ask", "{script}");
+        }
+        // Elsewhere, this is a plain name of a file in the project.
+        #[cfg(windows)]
+        assert_eq!(f.check("shell", r"ls \\server\share"), "ask");
+    }
+
+    #[test]
+    fn only_its_own_files_are_deleted_without_a_question() {
+        let mut f = fixture(&[], &["edit(asks.gd)"], &[]);
+        let root = f.gate.root.clone();
+        let outside = root.parent().unwrap().join("outside.gd");
+        let own: Vec<_> = ["test.gd", "a b.gd", "asks.gd", ".git/x"]
+            .iter()
+            .map(|name| root.join(name))
+            .chain([outside])
+            .collect();
+        f.gate.set_mode(Mode::Auto);
+        f.gate.shell = ShellKind::PowerShell;
+        for script in [
+            "Remove-Item test.gd -ErrorAction SilentlyContinue",
+            "remove-item -Path 'a b.gd' -Force; del test.gd",
+            "rm test.gd, ./test.gd 2>$null",
+        ] {
+            assert!(f.gate.only_deletes(script, &own), "{script}");
+        }
+        for script in [
+            "Remove-Item test.gd, other.gd",
+            "Remove-Item *.gd",
+            "Remove-Item . -Recurse",
+            "Remove-Item asks.gd",
+            "Remove-Item .git/x",
+            "Remove-Item ../outside.gd",
+            "Remove-Item 'test.gd,a b.gd'",
+            "Remove-Item test.gd -Stream x",
+            "Remove-Item test.gd; cargo test",
+            "Remove-Item",
+            "cd ..; Remove-Item test.gd",
+        ] {
+            assert!(!f.gate.only_deletes(script, &own), "{script}");
+        }
+        f.gate.shell = ShellKind::Posix;
+        assert!(f.gate.only_deletes("rm -f test.gd 'a b.gd'", &own));
+        assert!(!f.gate.only_deletes("rm -rf test.gd", &own));
+        f.gate.set_mode(Mode::Ask);
+        assert!(!f.gate.only_deletes("rm test.gd", &own));
     }
 
     #[test]

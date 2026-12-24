@@ -62,7 +62,7 @@ mod tests {
             r"ls '~/a/b'",
             r#"$p = "$env:USERPROFILE\a\b"; ls $p"#,
         ] {
-            let read = Read::Path("C:/Users/u v/a/b".into());
+            let read = Read::Names("C:/Users/u v/a/b".into());
             assert_eq!(
                 reads(script, Some(r"C:\Users\u v")),
                 Some(vec![read]),

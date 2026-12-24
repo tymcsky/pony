@@ -5,6 +5,7 @@
 //! because many local models cannot see pictures.
 
 mod browser;
+mod clicks;
 mod group;
 mod keys;
 mod picture;

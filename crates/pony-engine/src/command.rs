@@ -140,6 +140,47 @@ pub fn rough_split(script: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The files that a command deletes, if it does nothing else and names each of them.
+pub fn deleted_files(script: &str, shell: ShellKind) -> Option<Vec<String>> {
+    let powershell = shell == ShellKind::PowerShell;
+    // Without its quotes, a comma in a name looks like one between two names.
+    if powershell && script.contains(',') && script.contains(['\'', '"']) {
+        return None;
+    }
+    let mut files = Vec::new();
+    for words in split(script, shell)? {
+        let (program, args) = words.split_first()?;
+        let program = program.to_lowercase();
+        let deletes: &[&str] = match powershell {
+            true => &["remove-item", "rm", "del", "ri", "erase"],
+            false => &["rm"],
+        };
+        if !deletes.contains(&&*program) {
+            return None;
+        }
+        let before = files.len();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match (powershell, &*arg.to_lowercase()) {
+                (true, "-force" | "-path" | "-literalpath") | (false, "-f") => {}
+                (true, "-erroraction" | "-ea") => {
+                    args.next()?;
+                }
+                (_, option) if option.starts_with('-') => return None,
+                (true, _) => {
+                    let names = arg.split(',').filter(|name| !name.is_empty());
+                    files.extend(names.map(str::to_owned));
+                }
+                (false, _) => files.push(arg.clone()),
+            }
+        }
+        if files.len() == before {
+            return None;
+        }
+    }
+    Some(files)
+}
+
 /// The arguments of a command that only reads files and prints. `None` if it could do more. Each
 /// argument that could name a file still has to be checked.
 pub fn read_only_args(words: &[String]) -> Option<&[String]> {

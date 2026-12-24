@@ -1431,6 +1431,12 @@ impl Worker {
                 person,
             } => (reason, session, person),
         };
+        if !person
+            && let Access::Shell(script) = &prepared.access
+            && gate.only_deletes(script, &self.config.context.own_files())
+        {
+            return Some(Decision::Allow);
+        }
         let reason = match gate.mode() == Mode::Auto && !person {
             false => reason,
             true => match self.check_call(prepared, &item.input, cancel).await {
