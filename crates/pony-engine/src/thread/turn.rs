@@ -15,8 +15,7 @@ use pony_protocol::{
     new_id,
 };
 use pony_providers::{
-    ErrorKind, ModelReply, ModelRequest, ProviderError, Stop, StreamPart, Tuning, model_info,
-    shorten_reasoning,
+    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info, shorten_reasoning,
 };
 use pony_tools::{APP_TOOLS, Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
@@ -31,9 +30,9 @@ use super::{
     offer::Offers,
     own_turns::OwnTurns,
     pictures,
-    repeats::Repeats,
-    steer::{App, Course, REPORT, Steer},
+    steer::{App, Course, Done, REPORT, Steer},
     transcript::{RESULT_BYTES, recent, transcript},
+    watch::{self, Rut, Watch},
 };
 use crate::{
     agents::TOOL_NAMES,
@@ -747,8 +746,8 @@ impl Worker {
                         Course::Stuck => {
                             self.push(Message::user(results))?;
                             return Err(
-                                "Stopped because the model kept repeating the same calls. \
-                                        Tell it how to go on, or start again with /clear."
+                                "Stopped because the model kept repeating calls that brought nothing \
+                                 new. Tell it how to go on, or start again with /clear."
                                     .into(),
                             );
                         }
@@ -1090,7 +1089,6 @@ impl Worker {
         if self.sees == Some(false) && messages.iter().any(|m| pictures::count(&m.content) > 0) {
             pictures::leave_out(seen.to_mut());
         }
-        let messages = &*seen;
         // Without the conversation, tools would only mislead the model.
         let offer = self.offers.now();
         let (system, tools) = match purpose {
@@ -1110,7 +1108,7 @@ impl Worker {
                 effort,
                 system,
                 tools,
-                messages,
+                messages: &seen,
                 max_output: self.max_output(&model, purpose),
                 tuning: self.tuning(&model, server, purpose),
             };
@@ -1126,7 +1124,8 @@ impl Worker {
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
-            let mut repeats = Repeats::default();
+            let mut watch = Watch::default();
+            let mut rut = None;
             // In a block of its own, so that the server hears at once if nobody waits any more.
             let outcome = {
                 let send = server.provider.send(request, &sender);
@@ -1136,12 +1135,12 @@ impl Worker {
                         biased;
                         () = cancel.cancelled() => break None,
                         Some(part) = parts.recv() => {
-                            let is_stuck = repeats_itself(&mut repeats, &part);
+                            rut = watch.add(&part);
                             if !quiet {
                                 streamed.add(part, &self.shared);
                             }
-                            if is_stuck {
-                                break Some(Err(only_repeats()));
+                            if let Some(rut) = rut {
+                                break Some(Err(rut.error()));
                             }
                         }
                         reply = &mut send => break Some(reply),
@@ -1176,6 +1175,9 @@ impl Worker {
                     too_long: error.too_long,
                     is_picture: pictures::is_refusal(&error),
                 });
+            }
+            if rut == Some(Rut::Thoughts) {
+                watch::tell(seen.to_mut());
             }
             drop(permit);
             let delay = Duration::from_secs(1 << retries);
@@ -1265,24 +1267,35 @@ impl Worker {
 
     /// Shortens results that the model already has, and says whether it is going in circles.
     fn steer(&mut self, calls: &[Call], results: &mut [Block], statuses: &[ToolStatus]) -> Course {
-        let mut all_same = true;
         for ((call, block), status) in calls.iter().zip(results).zip(statuses) {
             let Block::ToolResult { text, image, .. } = block else {
                 continue;
             };
-            if *status == ToolStatus::Succeeded {
+            let failed = match status {
+                ToolStatus::Succeeded => false,
+                ToolStatus::Failed => true,
+                _ => {
+                    self.steer.circles.follow_other();
+                    continue;
+                }
+            };
+            if !failed {
                 self.steer.follow(&call.name, &call.input);
             }
-            let done = matches!(status, ToolStatus::Succeeded | ToolStatus::Failed);
-            let failed = *status == ToolStatus::Failed;
-            let same = done
-                && image.is_none()
-                && self
-                    .steer
+            // This needs the whole result, so it comes before the result is replaced.
+            self.steer.circles.follow(&Done {
+                name: &call.name,
+                input: &call.input,
+                text,
+                image: image.as_ref(),
+                failed,
+            });
+            if image.is_none() {
+                self.steer
                     .check_result(&call.name, &call.input, text, failed);
-            all_same &= same;
+            }
         }
-        self.steer.after_calls(all_same)
+        self.steer.after_calls()
     }
 
     async fn run_call(&self, call: &Call, cancel: &CancellationToken) -> (Block, ToolStatus) {
@@ -1602,26 +1615,6 @@ fn in_words(tool: &str) -> String {
         first.make_ascii_uppercase();
     }
     letters
-}
-
-fn repeats_itself(repeats: &mut Repeats, part: &StreamPart) -> bool {
-    match part {
-        StreamPart::Text(text) | StreamPart::Reasoning(text) => repeats.add(text),
-        StreamPart::ToolCall { .. } => {
-            repeats.start_again();
-            false
-        }
-    }
-}
-
-/// Another try usually goes well, because the model chooses its words anew.
-fn only_repeats() -> ProviderError {
-    ProviderError {
-        kind: ErrorKind::Other,
-        message: "The model wrote the same text over and over".into(),
-        too_long: false,
-        retryable: true,
-    }
 }
 
 /// Turns the parts of a reply into items while they arrive.

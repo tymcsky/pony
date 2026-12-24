@@ -10,11 +10,14 @@ mod hub;
 mod offer;
 mod own_turns;
 mod pictures;
+mod question;
 mod repeats;
+mod rethinking;
 mod steer;
 mod suggest;
 mod transcript;
 mod turn;
+mod watch;
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -982,6 +985,8 @@ mod auto_tests;
 mod copy_tests;
 #[cfg(test)]
 mod finish_tests;
+#[cfg(test)]
+mod loop_tests;
 #[cfg(test)]
 mod own_turns_tests;
 #[cfg(test)]

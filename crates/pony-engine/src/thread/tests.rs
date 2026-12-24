@@ -20,6 +20,8 @@ pub enum Step {
     Say(&'static str),
     Call(Vec<(&'static str, Value)>),
     Stop(Stop, Vec<Block>),
+    /// Sends some thoughts and then never finishes.
+    Ponder(String),
     /// Sends some text and then never finishes.
     Hang(&'static str),
     Fail(bool),
@@ -134,6 +136,10 @@ impl Provider for Script {
                 (vec![Block::Text { text: text.into() }], Stop::EndTurn)
             }
             Step::Stop(stop, content) => (content, stop),
+            Step::Ponder(text) => {
+                parts.send(StreamPart::Reasoning(text)).unwrap();
+                std::future::pending().await
+            }
             Step::Hang(text) => {
                 parts.send(StreamPart::Text(text.into())).unwrap();
                 std::future::pending().await
@@ -551,7 +557,7 @@ async fn an_edit_that_keeps_failing_does_not_go_on_for_ever() {
     client.say("Change it.");
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { .. }));
-    assert_eq!(f.requests().len(), 10);
+    assert_eq!(f.requests().len(), 8);
 }
 
 #[tokio::test]
@@ -1187,7 +1193,7 @@ async fn a_model_that_goes_in_circles_is_told_and_then_stopped() {
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { .. }));
     let requests = f.requests();
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 7);
     let last = |index: usize| texts(requests[index].last().unwrap()).concat();
     assert!(last(1).contains("a line of text"));
     assert!(last(2).contains("exactly the same") && !last(2).contains("a line of text"));

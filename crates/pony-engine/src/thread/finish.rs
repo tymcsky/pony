@@ -11,7 +11,7 @@ use pony_protocol::{
 use pony_tools::clip;
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, asker::Question, transcript::whole, turn::Worker};
+use super::{Shared, asker::Question, question::asks_person, transcript::whole, turn::Worker};
 use crate::prompt;
 
 const MAX_THINKING: u64 = 2_048;
@@ -95,7 +95,7 @@ impl Worker {
         let is_possible = self.may_look()
             // It may be waiting for the person.
             && !answer.is_empty()
-            && !answer.ends_with('?');
+            && !asks_person(answer);
         if !is_possible {
             return false;
         }
