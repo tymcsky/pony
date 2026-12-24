@@ -28,6 +28,8 @@ pub struct Terminal {
     /// Closing it ends what still runs in the terminal.
     master: Option<Box<dyn MasterPty + Send>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// When it last got something to react to.
+    sent: Instant,
     /// How the last look was.
     before: Option<String>,
 }
@@ -119,6 +121,7 @@ impl Terminal {
             writer,
             master: Some(pair.master),
             killer: child.clone_killer(),
+            sent: Instant::now(),
             before: None,
         };
         let reading = screen.clone();
@@ -155,7 +158,8 @@ impl Terminal {
             self.answer();
             {
                 let screen = self.screen.lock().unwrap();
-                let quiet = screen.changed.elapsed() >= QUIET;
+                // It may still be working on its answer to the last key.
+                let quiet = screen.changed.max(self.sent).elapsed() >= QUIET;
                 let empty = !screen.printed || screen.parser.screen().contents().trim().is_empty();
                 let limit = if empty { START_TIME } else { SETTLE_TIME };
                 let done = screen.ended.is_some() || !empty;
@@ -176,6 +180,7 @@ impl Terminal {
         if let Some(code) = self.screen.lock().unwrap().ended {
             return Err(format!("The program has ended with exit code {code}."));
         }
+        self.sent = Instant::now();
         let sent = self.writer.write_all(text.as_bytes());
         let sent = sent.and_then(|()| self.writer.flush());
         sent.map_err(|error| format!("The program takes no input: {error}"))
@@ -391,6 +396,20 @@ mod tests {
         );
         let text = app.look(4000, false).await.unwrap().text;
         assert!(text.contains("Nothing changed"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_look_waits_for_a_slow_answer() {
+        let mut app = open(
+            "stty raw -echo; printf ready; dd bs=1 count=1 >/dev/null 2>&1; sleep 0.2; printf slow; sleep 30",
+        );
+        let text = app.look(4000, false).await.unwrap().text;
+        assert!(text.contains("ready"), "{text}");
+        step(&mut app, json!({"action": "press", "value": "x"}))
+            .await
+            .unwrap();
+        let text = app.look(4000, false).await.unwrap().text;
+        assert!(text.contains("slow"), "{text}");
     }
 
     #[tokio::test]

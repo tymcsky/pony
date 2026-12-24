@@ -156,7 +156,8 @@ you wrote, that one call and the names of the files that Pony itself made, not t
 building, testing, or installing the project's packages. You are asked if a call deletes something for good,
 pushes, publishes, changes something outside the project, could send data away, or is not what you
 asked for, and also if the check gives no clear answer. Your `ask` and `deny` rules, files that
-usually hold secrets, and `.git` and `.pony` are never left to it. It is a model and can be wrong, so
+usually hold secrets, and `.git` and `.pony` are never left to it, except for commands that use the
+project's folder for downloaded [tools](#projects). It is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
 request. On a local server it takes the place of a conversation for a moment, so give the server
 [room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:

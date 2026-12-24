@@ -163,6 +163,36 @@ async fn auto_mode_leaves_rules_and_guarded_files_to_the_person() {
     assert_eq!(f.requests().len(), 6);
 }
 
+#[tokio::test]
+async fn commands_that_use_the_tools_of_the_project_are_checked() {
+    let tools = "/home/u/.pony/projects/game-1/tools";
+    let f = Fixture::new(vec![
+        shell(&format!("echo {tools}/engine > c.txt")),
+        Step::Say("ALLOW"),
+        shell(&format!("echo {tools}/../../../config.toml > d.txt")),
+        Step::Say("Done."),
+    ]);
+    let mut config = f.config();
+    let kind = config.context.shell.kind;
+    let gate = Gate::new(f.root.clone(), config.home.clone(), kind, Rules::default());
+    config.gate = Arc::new(gate.with_tools(Some(tools.into())));
+    config.gate.set_mode(Mode::Auto);
+    config.context = config.context.with_tools(Some(tools.into()));
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("build it");
+    let approval = client.approval().await;
+    assert!(
+        approval.detail.contains("config.toml"),
+        "{}",
+        approval.detail
+    );
+    assert!(f.root.join("c.txt").exists());
+    client.decide(&approval.id, Decision::Deny { reason: None });
+    client.turn().await;
+    let check = f.requests()[1][0].text();
+    assert!(check.contains("PONY_TOOLS is this folder") && check.contains(tools));
+}
+
 fn write_guarded() -> Step {
     let input = json!({"path": ".git/hooks/x", "content": "x"});
     Step::Call(vec![("write_file", input)])

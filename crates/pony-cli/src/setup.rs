@@ -334,6 +334,7 @@ impl Session {
         let gate = Gate::new(self.folders.root.clone(), home.clone(), shell.kind, rules);
         let gate = gate
             .with_contained(contained)
+            .with_tools(self.tools.clone())
             .with_user_folder(shell.user_folder());
         let skills = self.skills.all.iter();
         let shared = self.project.iter().map(|project| project.folder.clone());
