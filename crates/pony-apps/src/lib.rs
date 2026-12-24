@@ -14,6 +14,7 @@ mod terminal;
 mod web;
 #[cfg(windows)]
 mod window;
+mod zoom;
 
 use async_trait::async_trait;
 use pony_protocol::model::ImageData;
@@ -43,6 +44,8 @@ pub enum Do {
     Drag,
     Scroll,
     Wait,
+    /// Shows the surroundings of a point larger at the next look.
+    Zoom,
     RunJs,
     Resize,
     Reload,
@@ -90,6 +93,11 @@ impl Step {
         target
             .filter(|target| !target.is_empty())
             .ok_or_else(|| "This action needs a target.".into())
+    }
+
+    /// The point that is to be shown larger.
+    fn zoom_point(&self) -> Result<(f64, f64), String> {
+        parse_point(self.target()?).ok_or_else(|| "Zoom to a point, such as 400,300.".into())
     }
 
     fn value(&self) -> Result<&str, String> {

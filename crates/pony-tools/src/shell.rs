@@ -19,6 +19,7 @@ use crate::{
     hang::{self, Watch},
     outcome, parse,
     process::End,
+    screen,
 };
 
 const DEFAULT_TIMEOUT: u64 = 120;
@@ -425,7 +426,8 @@ impl RunCommand {
             };
             format!(
                 " It runs in a sandbox: it can write only to the project folder and the temporary \
-                 folder {temp}.{network}{reading} If a command needs more, such as installing \
+                 folder {temp}. Inside the project, .pony and .git/config stay read-only, so \
+                 write logs and other files of your own to {temp}.{network}{reading} If a command needs more, such as installing \
                  packages, set outside_sandbox, and the person is asked.{downloads}"
             )
         });
@@ -511,6 +513,14 @@ impl Tool for RunCommand {
         let seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT);
         // Without a sandbox there is no difference.
         let outside = input.outside_sandbox && context.sandbox.is_some();
+        // Only there do commands in the sandbox get a screen of their own.
+        if cfg!(windows)
+            && context.sandbox.is_some()
+            && !outside
+            && let Some(problem) = screen::problem(&input.command, context)
+        {
+            return Err(problem);
+        }
         if outside {
             title.push_str(" (outside the sandbox)");
         }

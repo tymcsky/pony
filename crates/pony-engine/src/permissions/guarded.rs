@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use pony_tools::paths;
+use pony_tools::{ShellKind, paths};
+
+use crate::command;
 
 /// Whether a command names a file that holds secrets, or one of Git's or Pony's own. The folder
 /// `tools` is in Pony's own folder too, but the agent is told to use what is in there, so its path
@@ -25,6 +27,15 @@ pub(super) fn names_guarded_files(script: &str, root: &Path, tools: Option<&Path
         }
         _ => parts(&script).any(is_own),
     }
+}
+
+/// Whether a command deletes something in the project's `.pony`.
+pub(super) fn deletes_from_pony(script: &str, root: &Path, shell: ShellKind) -> bool {
+    let own = root.join(".pony");
+    command::deleted_files(script, shell).is_some_and(|files| {
+        let mut files = files.iter();
+        files.any(|file| paths::resolve(root, file).is_ok_and(|path| path.starts_with(&own)))
+    })
 }
 
 /// Whether a path goes through a folder of Git or Pony.

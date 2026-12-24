@@ -242,8 +242,10 @@ async fn a_game_can_be_played() {
     let image = after.image.unwrap();
     let image = BASE64_STANDARD.decode(image.data).unwrap();
     let image = Picture::from_png(&image).unwrap();
-    let ring = (300 * image.width + 413) * 3;
-    assert_eq!(image.rgb[ring..ring + 3], [255, 0, 255]);
+    // The game is still, so the click counts as a miss, and only its surroundings are shown.
+    assert!(after.text.contains("surroundings"), "{}", after.text);
+    let pink = image.rgb.chunks_exact(3).filter(|p| *p == [255, 0, 255]);
+    assert!(pink.count() > 1000);
 }
 
 #[tokio::test]

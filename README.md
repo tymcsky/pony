@@ -610,6 +610,10 @@ screen, the errors, and what changed after each click and key.
 - A Windows program runs outside the sandbox, so Pony asks first. The same is true for a program in a
   terminal on Windows. A program that reads the keyboard and the mouse directly, as many games do,
   does not notice the steps of Pony.
+- The model can enlarge a part of the picture with the points written on it, to find a small button in a
+  game. After a click that changes nothing, Pony shows it the surroundings of that click.
+- On Windows, a command in the sandbox can neither see your screen nor click on it. Pony says so to the
+  model at once, instead of asking you about a command that cannot work.
 - 3D pages are drawn by the processor, so they run slower than in your own browser.
 - A model that can see gets a picture. The others get it in words: its colours, where something is
   drawn, and how much of it changed. Pony asks the server whether the model can see. If it is wrong,
@@ -621,7 +625,8 @@ screen, the errors, and what changed after each click and key.
 
 Rules decide whether a command runs. The sandbox limits what it can do then: it can change only
 the project, the project's folder for downloaded tools and a temporary folder of the session. Inside the project, `.pony` and the files that make Git run
-programs (`.git/hooks` and `.git/config`) stay read-only.
+programs (`.git/hooks` and `.git/config`) stay read-only. Pony does not ask you about
+deleting something in `.pony` from inside the sandbox, because that cannot work.
 
 | System | Method | Network |
 |---|---|---|

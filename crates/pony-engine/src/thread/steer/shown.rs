@@ -139,7 +139,7 @@ fn is_used(input: &Value) -> bool {
     steps.iter().any(|step| {
         !matches!(
             step["action"].as_str(),
-            None | Some("wait" | "resize" | "reload" | "close")
+            None | Some("wait" | "zoom" | "resize" | "reload" | "close")
         )
     })
 }

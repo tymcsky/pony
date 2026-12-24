@@ -515,6 +515,10 @@ impl App for Page {
                 sleep(step.seconds(1.0)).await;
                 None
             }
+            Do::Zoom => {
+                step.zoom_point()?;
+                None
+            }
             Do::RunJs => self.run_js(step.value()?).await?,
             Do::Resize => {
                 self.resize(parse_size(step.value()?)?).await?;

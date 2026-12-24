@@ -145,3 +145,22 @@ fn changes_to_the_tools_of_the_project_can_be_checked() {
     let verdict = f.gate.check(&Access::Write(mine.join("tools/a.ps1")));
     assert!(matches!(verdict, Verdict::Deny { .. }), "{verdict:?}");
 }
+
+#[test]
+fn a_deletion_that_the_sandbox_stops_does_not_ask() {
+    let mut f = fixture(ShellKind::PowerShell);
+    let script = r"Remove-Item .pony/clickpath.txt -Force";
+    f.asks_the_person(script);
+    f.gate.sandboxed = true;
+    for gate in [&f.gate, &f.gate.for_agent(false)] {
+        let verdict = gate.check(&Access::Shell(script.into()));
+        assert!(
+            matches!(&verdict, Verdict::Deny { reason } if reason.contains("outside_sandbox")),
+            "{verdict:?}"
+        );
+    }
+    // Outside the sandbox it works, so that is for the person to decide.
+    let outside = f.gate.check(&Access::Unsandboxed(script.into()));
+    assert!(matches!(outside, Verdict::Ask { person: true, .. }));
+    f.asks_the_person(r"Remove-Item .git/config");
+}

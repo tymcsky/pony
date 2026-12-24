@@ -8,6 +8,7 @@
 // Windows names its constants like this, and they are also used as patterns.
 #![allow(non_upper_case_globals)]
 
+mod capture;
 mod reacts;
 
 use std::{
@@ -28,11 +29,7 @@ use tokio::{
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
-        Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, ScreenToClient, SelectObject,
-        },
-        Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
+        Graphics::Gdi::ScreenToClient,
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
         },
@@ -53,6 +50,7 @@ use crate::{
     parse_point, parse_ref, parse_size, start,
 };
 
+use capture::{capture, empty_colour};
 use reacts::reacts;
 
 /// A first start may have to build the program.
@@ -64,8 +62,6 @@ const MAX_ELEMENTS: usize = 600;
 const MAX_DEPTH: usize = 60;
 const MAX_PRINTED: usize = 3_000;
 const SMALL_PICTURE: usize = 240;
-/// Also shows what the graphics card has drawn.
-const WITH_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 
 pub struct Window {
     child: Child,
@@ -195,6 +191,11 @@ impl App for Window {
         let hold = match step.action {
             Do::Wait => {
                 sleep(step.seconds(1.0)).await;
+                return Ok(None);
+            }
+            Do::Zoom => {
+                step.zoom_point()?;
+                self.clicks.add(step);
                 return Ok(None);
             }
             Do::RunJs | Do::Reload => {
@@ -400,9 +401,10 @@ impl Hand {
         text.push_str("\n\n");
         let mut lines = Vec::new();
         match self.read(window, &mut lines) {
-            Ok(()) if lines.is_empty() => text.push_str(
-                "(The window tells nothing about its content. Use points such as 200,150.)",
-            ),
+            Ok(()) if lines.is_empty() => text.push_str(&format!(
+                "(The window tells nothing about its content. Use points such as 200,150. They are \
+                 counted in the {width}x{height} of this window.)"
+            )),
             Ok(()) => {
                 let all = lines.join("\n");
                 let shown = start(&all, max);
@@ -413,9 +415,18 @@ impl Hand {
             }
             Err(error) => text.push_str(&format!("(The content cannot be read: {error})")),
         }
+        let picture = capture(window);
+        if let Some(colour) = picture.as_ref().and_then(|p| empty_colour(p, window)) {
+            text.push_str(&format!(
+                "\nThe picture shows nothing inside the window but one colour: {colour}. The program \
+                 may still be loading, so wait and look again. If that stays so, Pony may not be able \
+                 to see what it draws. Steps can still work then, so let the program print what it \
+                 does."
+            ));
+        }
         Ok(Seen {
             text,
-            picture: capture(window),
+            picture,
             is_silent: self.parts.is_empty(),
         })
     }
@@ -693,7 +704,7 @@ impl Hand {
                     unsafe { SetWindowPos(window, None, 0, 0, width as i32, height as i32, flags) };
                 done.map_err(|error| error.to_string())?;
             }
-            Do::Wait | Do::RunJs | Do::Reload | Do::Close => {}
+            Do::Wait | Do::Zoom | Do::RunJs | Do::Reload | Do::Close => {}
         }
         Ok(None)
     }
@@ -936,51 +947,4 @@ fn child_at(window: HWND, at: (i32, i32)) -> (HWND, isize) {
         child = next;
     }
     (child, place_in(child, window, at))
-}
-
-/// A picture of the window, also if others are in front of it.
-fn capture(window: HWND) -> Option<Picture> {
-    let area = area_of(window);
-    let (width, height) = (area.right - area.left, area.bottom - area.top);
-    if !(1..=8000).contains(&width) || !(1..=8000).contains(&height) {
-        return None;
-    }
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            // The first line is at the top.
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits = std::ptr::null_mut();
-    // SAFETY: the bitmap has four bytes for each pixel, and is read before it is deleted. Everything
-    // that is created here is deleted here.
-    unsafe {
-        let canvas = CreateCompatibleDC(None);
-        let bitmap = CreateDIBSection(Some(canvas), &info, DIB_RGB_COLORS, &mut bits, None, 0);
-        let mut picture = None;
-        if let Ok(bitmap) = bitmap {
-            let old = SelectObject(canvas, bitmap.into());
-            if PrintWindow(window, canvas, WITH_CONTENT).as_bool() && !bits.is_null() {
-                let size = width as usize * height as usize * 4;
-                let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), size);
-                let rgb = pixels.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]);
-                picture = Some(Picture {
-                    width: width as usize,
-                    height: height as usize,
-                    rgb: rgb.collect(),
-                });
-            }
-            SelectObject(canvas, old);
-            let _ = DeleteObject(bitmap.into());
-        }
-        let _ = DeleteDC(canvas);
-        picture
-    }
 }

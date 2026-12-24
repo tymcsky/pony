@@ -234,6 +234,8 @@ pub struct Gate {
     free: bool,
     /// The sandbox keeps commands in the project and off the network.
     contained: bool,
+    /// Commands run in a sandbox, in which `.pony` stays as it is.
+    sandboxed: bool,
 }
 
 impl Gate {
@@ -252,6 +254,7 @@ impl Gate {
             read_only: false,
             free: false,
             contained: false,
+            sandboxed: false,
         }
     }
 
@@ -259,6 +262,12 @@ impl Gate {
     /// where edits are.
     pub fn with_contained(mut self, contained: bool) -> Self {
         self.contained = contained;
+        self
+    }
+
+    /// Says whether commands run in a sandbox, whatever that allows.
+    pub fn with_sandbox(mut self, sandboxed: bool) -> Self {
+        self.sandboxed = sandboxed;
         self
     }
 
@@ -277,6 +286,7 @@ impl Gate {
             read_only: self.read_only || read_only,
             free: false,
             contained: self.contained,
+            sandboxed: self.sandboxed,
         }
     }
 
@@ -591,6 +601,10 @@ impl Gate {
         {
             return Verdict::Allow;
         }
+        if self.sandboxed && !planning && guarded::deletes_from_pony(script, &self.root, self.shell)
+        {
+            return deny(KEPT_BY_SANDBOX);
+        }
         let Some(mut commands) = plain else {
             if let Some(reason) = frozen {
                 return deny(reason);
@@ -812,6 +826,9 @@ const MAX_LISTED: usize = 20_000;
 
 const READ_ONLY: &str = "Your task is only to look, so you may not change anything, and only commands \
                          that just read are allowed, such as git status.";
+const KEPT_BY_SANDBOX: &str = "The sandbox does not let commands change .pony, so this cannot work. If \
+                               you made the file yourself and it has to go, set outside_sandbox, and \
+                               the person is asked. Write the next one to the temporary folder.";
 const PLAN_MODE: &str = "Plan mode is on, so nothing may be changed yet, and only commands that \
                          just read are allowed, such as git status. Finish the plan with other \
                          tools and show it with present_plan.";

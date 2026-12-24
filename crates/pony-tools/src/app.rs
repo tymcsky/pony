@@ -188,7 +188,9 @@ impl Tool for OpenApp {
                  http://localhost:5173. If the page needs a server that does not run yet, set \
                  command too, such as \"npm run dev\". The server ends with the app.\n\
                  - A program in a terminal that asks something or fills the screen: set command and \
-                 kind \"terminal\". Use shell for one that only prints.{windows}"
+                 kind \"terminal\". Use shell for one that only prints.{windows}\n\
+                 If a command writes a log, let it do so in the temporary folder, not \
+                 in .pony."
             ),
             input_schema: json!({
                 "type": "object",
@@ -621,6 +623,9 @@ impl Tool for UseApp {
                           - drag: from target to value\n\
                           - scroll: value is up, down or pixels\n\
                           - wait: seconds\n\
+                          - zoom: target is a point. The picture then shows only its surroundings, \
+                          larger and with the points written on it. Use it before you click \
+                          something small that has no number, such as a button in a game\n\
                           - run_js: value is JavaScript for the page, whose result you get. Use it \
                           to read the state of a game or an app, such as player.x\n\
                           - resize: value is a size, such as 390x844\n\
@@ -639,7 +644,7 @@ impl Tool for UseApp {
                             "properties": {
                                 "action": {"type": "string", "enum": [
                                     "click", "double_click", "right_click", "type", "press", "move",
-                                    "drag", "scroll", "wait", "run_js", "resize", "reload", "close",
+                                    "drag", "scroll", "wait", "zoom", "run_js", "resize", "reload", "close",
                                 ]},
                                 "target": {"type": "string"},
                                 "value": {"type": "string"},
@@ -694,6 +699,7 @@ fn describe(step: &Step) -> String {
         Do::Drag => format!("drag {target} to {value}"),
         Do::Scroll => format!("scroll {value}"),
         Do::Wait => "wait".into(),
+        Do::Zoom => format!("zoom to {target}"),
         Do::RunJs => format!("run {value}"),
         Do::Resize => format!("resize to {value}"),
         Do::Reload => "reload".into(),
