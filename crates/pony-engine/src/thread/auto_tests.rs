@@ -193,6 +193,33 @@ async fn commands_that_use_the_tools_of_the_project_are_checked() {
     assert!(check.contains("PONY_TOOLS is this folder") && check.contains(tools));
 }
 
+#[tokio::test]
+async fn an_unclear_answer_is_asked_for_again() {
+    let f = Fixture::new(vec![
+        shell("sort a.txt -o a.txt"),
+        Step::Say("Looks like a normal step."),
+        Step::Say("ALLOW"),
+        shell("sort a.txt -o b.txt"),
+        Step::Say("Hm."),
+        Step::Say("It is\nfine."),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("sort the file");
+    let approval = client.approval().await;
+    assert!(approval.detail.contains("b.txt"), "{}", approval.detail);
+    // The person sees what went wrong.
+    assert_eq!(
+        approval.reason,
+        "The check of auto mode gave no clear answer: It is fine."
+    );
+    client.decide(&approval.id, Decision::Deny { reason: None });
+    client.turn().await;
+    let requests = f.requests();
+    assert_eq!(requests.len(), 7);
+    assert!(requests[2][0].text().ends_with(prompt::CHECK_AGAIN));
+}
+
 fn write_guarded() -> Step {
     let input = json!({"path": ".git/hooks/x", "content": "x"});
     Step::Call(vec![("write_file", input)])

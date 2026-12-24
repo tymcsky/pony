@@ -149,13 +149,14 @@ add the rule `ask = ["shell"]`.
 In `accept-edits` and `auto`, Pony also deletes a file in the project without asking if it made that file
 itself in this session and nobody else has changed it since, such as a test script. In `auto`, PowerShell
 commands that only list the names of files can look anywhere on the computer, except in `.pony` and
-where a rule is against it. What is in files outside the project still asks.
+where a rule is against it. What is in files outside the project still asks. The temporary folder that the
+sandbox gives a session can be read in every mode.
 
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
 you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as
 building, testing, or installing the project's packages. You are asked if a call deletes something for good,
 pushes, publishes, changes something outside the project, could send data away, or is not what you
-asked for, and also if the check gives no clear answer. Your `ask` and `deny` rules, files that
+asked for, and also if the check gives no clear answer twice. Your `ask` and `deny` rules, files that
 usually hold secrets, and `.git` and `.pony` are never left to it, except for commands that use the
 project's folder for downloaded [tools](#projects). It is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short

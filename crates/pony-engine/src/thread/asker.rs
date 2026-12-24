@@ -46,6 +46,9 @@ pub struct Question<'a> {
     /// Whether the thread goes on with its work right after this, so that it should keep its place in
     /// front of the server.
     pub comes_back: bool,
+    /// Whether the answer has to begin with a certain word. The model may have used it in its thoughts,
+    /// so nothing may keep it from repeating words.
+    pub fixed_word: bool,
 }
 
 impl Asker {
@@ -86,6 +89,7 @@ impl Asker {
             last_thought,
             gives_way,
             comes_back,
+            fixed_word,
         } = question;
         let (server, model_name) =
             find_server(&self.server, &self.other_servers, &self.models, model)?;
@@ -95,6 +99,10 @@ impl Asker {
             let max = tuning.max_thinking_tokens.unwrap_or(max_thinking);
             tuning.max_thinking_tokens = Some(max.min(max_thinking));
             tuning.last_thought = Some(last_thought);
+        }
+        if fixed_word {
+            tuning.presence_penalty = None;
+            tuning.repeat_penalty = None;
         }
         let request = ModelRequest {
             model: model_name,
