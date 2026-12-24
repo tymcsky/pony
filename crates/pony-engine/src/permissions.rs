@@ -6,6 +6,7 @@
 //! inside it, and in plan mode nothing may change. Auto mode is like accepted edits, but the model
 //! first looks at what would ask, except for what only the person may decide.
 
+mod guarded;
 #[cfg(test)]
 mod shared_files_tests;
 
@@ -219,6 +220,8 @@ pub struct Gate {
     /// More folders that may be read, such as those of skills.
     readable: Vec<PathBuf>,
     shell: ShellKind,
+    /// The project's folder for downloaded tools, which is in `home`.
+    tools: Option<PathBuf>,
     /// What `~` means in a command, if that is known.
     user_folder: Option<String>,
     rules: Rules,
@@ -241,6 +244,7 @@ impl Gate {
             home,
             readable: Vec::new(),
             shell,
+            tools: None,
             user_folder: None,
             rules,
             grants: Arc::default(),
@@ -265,6 +269,7 @@ impl Gate {
             home: self.home.clone(),
             readable: self.readable.clone(),
             shell: self.shell,
+            tools: self.tools.clone(),
             user_folder: self.user_folder.clone(),
             rules: self.rules.clone(),
             grants: self.grants.clone(),
@@ -319,6 +324,12 @@ impl Gate {
     /// Allows reading these folders, which must have their links resolved.
     pub fn with_readable(mut self, folders: Vec<PathBuf>) -> Self {
         self.readable = folders;
+        self
+    }
+
+    /// Says where the project's downloaded tools are. Commands that use them are like any others.
+    pub fn with_tools(mut self, folder: Option<PathBuf>) -> Self {
+        self.tools = folder;
         self
     }
 
@@ -633,27 +644,12 @@ impl Gate {
             matches!(&*name, "git" | "git.exe")
                 && command::read_only_args(&self.without_root(words)).is_none()
         });
-        uses_git || self.names_guarded_files(script)
-    }
-
-    /// Whether a command names a file that holds secrets, or one of Git's or Pony's own.
-    fn names_guarded_files(&self, script: &str) -> bool {
-        let ends = |c: char| c.is_whitespace() || "'\"`,;:=|&<>(){}".contains(c);
-        script.split(ends).any(|word| {
-            let word = word.to_lowercase().replace('\\', "/");
-            let guarded = word
-                .split('/')
-                .any(|part| matches!(part, ".git" | ".pony" | ".git*" | ".pony*"));
-            guarded || {
-                paths::is_sensitive(Path::new(&word))
-                    && paths::resolve(&self.root, &word).is_ok_and(|path| path.exists())
-            }
-        })
+        uses_git || guarded::names_guarded_files(script, &self.root, None)
     }
 
     /// Asks about a command. In auto mode, only the person decides about one that names such files.
     fn ask_about(&self, script: &str, reason: String, grant: Grant) -> Verdict {
-        match self.names_guarded_files(script) {
+        match guarded::names_guarded_files(script, &self.root, self.tools.as_deref()) {
             true => ask_person(reason, Some(grant)),
             false => ask(reason, Some(grant)),
         }
