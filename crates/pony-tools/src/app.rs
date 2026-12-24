@@ -34,6 +34,14 @@ const SERVER_TIME: Duration = Duration::from_secs(120);
 const WINDOW_SIZE: (u32, u32) = (1280, 720);
 const TERMINAL_SIZE: (u32, u32) = (100, 30);
 
+/// How to reach a window that ignores what comes from the background.
+const REAL: &str = "\n\
+    Steps in a window go to it in the background, so the person can go on working. Some programs ignore \
+    that, for example when you draw, use a shortcut such as Ctrl+A or play. Only then set real to true. \
+    The window comes to the front, and the step uses the real mouse and keyboard, which the person then \
+    cannot use. They get them back after the call, and an open menu closes then, so take steps that \
+    belong together in one call.";
+
 /// What the model has opened. It ends with the session.
 #[derive(Default)]
 pub struct Apps(Mutex<State>);
@@ -608,7 +616,7 @@ struct Use {
 
 impl Tool for UseApp {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
+        let mut spec = ToolSpec {
             name: NAMES[1].into(),
             description:
                 "Takes steps in an app that you opened with open_app, one after the other, \
@@ -659,7 +667,15 @@ impl Tool for UseApp {
                 "required": ["steps"],
                 "additionalProperties": false,
             }),
+        };
+        if cfg!(windows) {
+            spec.description.push_str(REAL);
+            spec.input_schema["properties"]["steps"]["items"]["properties"]["real"] = json!({
+                "type": "boolean",
+                "description": "Only for a window that ignores the step without it",
+            });
         }
+        spec
     }
 
     fn prepare(&self, input: Value, _: &ToolContext) -> Result<Prepared, String> {
@@ -705,7 +721,10 @@ fn describe(step: &Step) -> String {
         Do::Reload => "reload".into(),
         Do::Close => "close".into(),
     };
-    text.trim_end().into()
+    match step.real {
+        true => format!("{} with your mouse and keyboard", text.trim_end()),
+        false => text.trim_end().into(),
+    }
 }
 
 #[async_trait]
@@ -860,6 +879,20 @@ mod tests {
         ] {
             assert!(access(wrong.clone()).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_step_with_the_mouse_of_the_person_says_so() {
+        let steps = json!({"steps": [
+            {"action": "press", "value": "Ctrl+A", "real": true},
+            {"action": "click", "target": "5,6"},
+        ]});
+        let project = Project::new(&[]);
+        let prepared = UseApp.prepare(steps, &project.context).unwrap();
+        assert_eq!(
+            prepared.title,
+            "Press Ctrl+A with your mouse and keyboard, click 5,6"
+        );
     }
 
     #[test]

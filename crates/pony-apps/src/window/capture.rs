@@ -18,7 +18,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetClientRect,
 };
 
-use super::area_of;
+use super::owned::area_of;
 use crate::Picture;
 
 mod composed;

@@ -603,15 +603,20 @@ screen, the errors, and what changed after each click and key.
 |---|---|
 | Web pages, from a file or a development server | in Chrome, Edge, Chromium or Brave, without a window and without your profile |
 | Programs in a terminal | in a terminal of their own |
-| Windows programs with a window | on your screen, without moving your mouse |
+| Windows programs with a window | on your screen, in the background as far as the program allows |
 
 - A page can use this computer and the usual sites for libraries, such as jsDelivr, unpkg and Google
   Fonts. Everything else is blocked. Pony asks before it opens another site.
 - A Windows program runs outside the sandbox, so Pony asks first. The same is true for a program in a
-  terminal on Windows. A program that reads the keyboard and the mouse directly, as many games do,
-  does not notice the steps of Pony.
-- The model can enlarge a part of the picture with the points written on it, to read something
-  small or to click where a program does not say what it shows. After a click that changes nothing, Pony shows it the surroundings of that click.
+  terminal on Windows.
+- Some Windows programs ignore steps from the background, such as drawing programs and many games. Pony
+  then brings the program to the front and uses your mouse and keyboard for a moment. It waits until you
+  have not touched them for a second, only acts in windows of that program, and gives you back your pointer
+  and your window afterwards.
+- Pony never uses a program that was open before, because that one is yours.
+- The model can enlarge a part of the picture with the points written on it, to read something small or to
+  click where a program does not say what it shows. After a click that changes nothing, Pony shows it the
+  surroundings of that click.
 - On Windows, a command in the sandbox can neither see your screen nor click on it. Pony says so to the
   model at once, instead of asking you about a command that cannot work.
 - 3D pages are drawn by the processor, so they run slower than in your own browser.
