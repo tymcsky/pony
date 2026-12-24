@@ -4,6 +4,8 @@ name: Release
 # workflow. The Android app is added by hand, because its key stays out of GitHub.
 on:
   workflow_dispatch:
+  push:
+    branches: [claude/project-thread-52l5ku] # TEMPORARY
 
 permissions:
   contents: read
@@ -72,12 +74,12 @@ jobs:
             mkdir "$folder"
             # An artifact forgets that a file is a program.
             install -m 755 "built/program-$system/pony" "$folder/pony"
-            cp README.md LICENSE THIRD-PARTY.txt "$folder"
+            cp README.md THIRD-PARTY.txt "$folder"
             tar -czf "files/$folder.tar.gz" "$folder"
           done
           folder="pony-$version-windows-x64"
           mkdir "$folder"
-          cp built/program-windows-x64/pony.exe README.md LICENSE THIRD-PARTY.txt "$folder"
+          cp built/program-windows-x64/pony.exe README.md THIRD-PARTY.txt "$folder"
           zip -r "files/$folder.zip" "$folder"
           cp built/pony-desktop-windows/*.exe "files/Pony-$version-windows-x64-setup.exe"
           cp THIRD-PARTY.txt files
