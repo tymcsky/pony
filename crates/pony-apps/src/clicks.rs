@@ -81,8 +81,8 @@ impl Clicks {
         };
         if missed {
             text.push_str(
-                " Nothing changed, so the click probably missed. Compare the point with what you \
-                 wanted to click, and correct it by the distance.",
+                " Nothing changed, so the click probably missed, or what it did cannot be seen. If the \
+                 point is not on what you wanted to click, correct it by the distance.",
             );
         }
         Some(text)
