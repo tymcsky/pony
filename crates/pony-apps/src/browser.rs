@@ -33,7 +33,8 @@ use tokio_tungstenite::{
 
 use crate::{Group, proxy};
 
-const START_TIME: Duration = Duration::from_secs(30);
+/// The first start after the computer was turned on can take half a minute on Windows.
+const START_TIME: Duration = Duration::from_secs(90);
 const CALL_TIME: Duration = Duration::from_secs(20);
 const INPUT_TIME: Duration = Duration::from_secs(6);
 /// A picture of a large window can have a few megabytes.

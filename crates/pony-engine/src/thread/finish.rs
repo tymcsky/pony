@@ -250,6 +250,7 @@ impl Worker {
             last_thought: prompt::ANSWER_FINISH,
             gives_way: false,
             comes_back: true,
+            fixed_word: false,
         };
         let asked = self
             .asker

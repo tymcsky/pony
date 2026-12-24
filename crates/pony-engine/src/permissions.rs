@@ -478,11 +478,14 @@ impl Gate {
             return deny(reason);
         }
         // Changing these could widen the agent's own permissions, or run code later.
-        let guarded = path.starts_with(&self.home)
-            || path.components().any(|part| {
-                let part = part.as_os_str().to_string_lossy().to_lowercase();
-                part == ".git" || part == ".pony"
-            });
+        let in_tools = self
+            .tools
+            .as_ref()
+            .and_then(|tools| path.strip_prefix(tools).ok());
+        let guarded = match in_tools {
+            Some(rest) => guarded::is_in_own_folder(rest),
+            None => path.starts_with(&self.home) || guarded::is_in_own_folder(path),
+        };
         if guarded {
             return ask_person("Changes to Git's and Pony's own files always ask", None);
         }
@@ -499,6 +502,7 @@ impl Gate {
         }
         match inside {
             true => ask("Changes to files ask first", Some(Grant::ProjectEdits)),
+            false if in_tools.is_some() => ask("The file is among the project's tools", None),
             false => ask("The file is outside the project", None),
         }
     }

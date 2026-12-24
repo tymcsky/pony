@@ -23,6 +23,9 @@ const MAX_CALL_BYTES: usize = 12_000;
 const MESSAGES: usize = 8;
 const MAX_OWN_FILES: usize = 40;
 const MESSAGE_BYTES: usize = 2_000;
+const MAX_REASON: usize = 300;
+/// What models put around a word to stress it.
+const MARKS: [char; 3] = ['*', '`', '"'];
 
 pub enum Checked {
     Fine,
@@ -83,28 +86,51 @@ impl Worker {
         }
         let message = "Checking whether this needs you".to_owned();
         self.shared.emit(Event::Activity { message });
-        let answer = tokio::time::timeout(
-            TIME_LIMIT,
-            self.ask_about(&call, &model, parent.as_deref(), cancel),
-        )
-        .await;
-        match answer {
-            Ok(Ok(Some(answer))) => match verdict(&answer) {
-                Ok(()) => {
-                    self.checked.lock().unwrap().insert(call);
-                    Checked::Fine
-                }
-                Err(Some(why)) => Checked::Unsure(why),
-                Err(None) => Checked::Unknown,
-            },
-            Ok(Ok(None)) => Checked::Stopped,
-            Ok(Err(_)) | Err(_) => Checked::Unknown,
+        let answer = self.answer_about(&call, &model, parent.as_deref(), cancel);
+        // Without an answer the usual reason to ask is shown.
+        let answer = tokio::time::timeout(TIME_LIMIT, answer).await;
+        let checked = answer.unwrap_or(Checked::Unknown);
+        if matches!(checked, Checked::Fine) {
+            self.checked.lock().unwrap().insert(call);
         }
+        checked
+    }
+
+    /// Asks a second time if the answer is not clear, which happens to small models.
+    async fn answer_about(
+        &self,
+        call: &str,
+        model: &str,
+        parent: Option<&Shared>,
+        cancel: &CancellationToken,
+    ) -> Checked {
+        let mut last = String::new();
+        for ending in ["ALLOW or ASK?", prompt::CHECK_AGAIN] {
+            let answer = match self.ask_about(call, ending, model, parent, cancel).await {
+                Ok(Some(answer)) => answer,
+                Ok(None) => return Checked::Stopped,
+                Err(_) => return Checked::Unknown,
+            };
+            match verdict(&answer) {
+                Ok(()) => return Checked::Fine,
+                Err(Some(why)) => return Checked::Unsure(why),
+                Err(None) => last = answer,
+            }
+        }
+        let last = last.split_whitespace().collect::<Vec<_>>().join(" ");
+        Checked::Unsure(match last.is_empty() {
+            true => "The check of auto mode gave no answer".into(),
+            false => format!(
+                "The check of auto mode gave no clear answer: {}",
+                clip(&last, MAX_REASON)
+            ),
+        })
     }
 
     async fn ask_about(
         &self,
         call: &str,
+        ending: &str,
         model: &str,
         parent: Option<&Shared>,
         cancel: &CancellationToken,
@@ -137,9 +163,16 @@ impl Worker {
         let context = &self.config.context;
         if let Some(tools) = &context.tools {
             text.push_str(&format!(
-                "\nPONY_TOOLS is this folder. The agent may download tools into it and run them from \
-                 there, but the rest of Pony's own folder is not for it:\n{}\n",
+                "\nPONY_TOOLS is this folder. The agent may download tools into it, write scripts \
+                 there and run them, but the rest of Pony's own folder is not for it:\n{}\n",
                 tools.display()
+            ));
+        }
+        if let Some(sandbox) = &context.sandbox {
+            text.push_str(&format!(
+                "\nThe temporary folder of commands, such as $env:TEMP or $TMPDIR, belongs to this \
+                 session alone and is deleted with it. The agent may use it like the project:\n{}\n",
+                sandbox.temp().display()
             ));
         }
         let own = context.own_files();
@@ -156,7 +189,7 @@ impl Worker {
                 own.join("\n- ")
             ));
         }
-        text.push_str(&format!("\n<call>\n{call}\n</call>\n\nALLOW or ASK?"));
+        text.push_str(&format!("\n<call>\n{call}\n</call>\n\n{ending}"));
         let messages = [Message::user(vec![Block::Text { text }])];
         let question = Question {
             // It takes the place in front of the server that the thread has.
@@ -170,6 +203,7 @@ impl Worker {
             last_thought: prompt::ANSWER_CHECK,
             gives_way: false,
             comes_back: true,
+            fixed_word: true,
         };
         let reply = self
             .asker
@@ -198,22 +232,46 @@ pub(super) fn said(shared: &Shared) -> String {
 
 /// `Err` holds what the user should decide about, or nothing if the answer makes no sense.
 fn verdict(answer: &str) -> Result<(), Option<String>> {
-    let answer = answer.trim().trim_matches(['*', '`']);
-    if answer.trim_end_matches('.') == "ALLOW" {
-        return Ok(());
+    let lines = answer.lines().map(|line| line.trim().trim_matches(MARKS));
+    let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
+    if let Some(why) = lines.iter().find_map(|line| line.strip_prefix("ASK")) {
+        let why = why.trim_matches(|c: char| c.is_whitespace() || ":.-*`\"".contains(c));
+        let why = clip(&capitalized(why), MAX_REASON);
+        return Err(Some(why).filter(|why| !why.is_empty()));
     }
-    let Some(why) = answer.strip_prefix("ASK") else {
-        return Err(None);
+    // Some models explain themselves before or after the word that counts.
+    let ends = [lines.first(), lines.last()];
+    let allows = ends.into_iter().flatten().any(|line| is_allow(line));
+    match allows && !has_condition(answer) {
+        true => Ok(()),
+        false => Err(None),
+    }
+}
+
+/// Whether a line is only this word, or the word and an explanation of it, but not a sentence such as
+/// "Allow it to run first".
+fn is_allow(line: &str) -> bool {
+    let Some((word, rest)) = line.split_at_checked("ALLOW".len()) else {
+        return false;
     };
-    let why = why.trim_start_matches([':', '*', ' ']).lines().next();
-    let why = why.unwrap_or_default().trim().trim_end_matches('.');
-    if why.is_empty() {
-        return Err(None);
-    }
-    let mut letters = why.chars();
+    let rest = rest.trim_start_matches(MARKS).trim_start();
+    word.eq_ignore_ascii_case("ALLOW")
+        && (rest.is_empty() || rest.starts_with([':', '.', '-', '–', '—', '(']))
+}
+
+/// An answer that also names the other choice or a condition is not clear.
+fn has_condition(answer: &str) -> bool {
+    let mut words = answer.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| {
+        let word = word.to_lowercase();
+        ["ask", "if", "unless", "only", "but", "not", "however"].contains(&&*word)
+    })
+}
+
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string());
-    let why = format!("{}{}", first.unwrap_or_default(), letters.as_str());
-    Err(Some(clip(&why, 300)))
+    first.unwrap_or_default() + letters.as_str()
 }
 
 #[cfg(test)]
@@ -222,17 +280,33 @@ mod tests {
 
     #[test]
     fn only_a_clear_answer_allows_a_call() {
-        for answer in ["ALLOW", " ALLOW.\n", "**ALLOW**"] {
-            assert_eq!(verdict(answer), Ok(()));
+        for answer in [
+            "ALLOW",
+            " ALLOW.\n",
+            "**ALLOW**",
+            "Allow",
+            "**ALLOW**: it runs the project",
+            "ALLOW\n\nThis is a normal test run.",
+            "It runs the game that the person asked for.\nALLOW",
+        ] {
+            assert_eq!(verdict(answer), Ok(()), "{answer}");
         }
         let why = |answer| verdict(answer).unwrap_err();
         assert_eq!(
             why("ASK: it pushes to main."),
             Some("It pushes to main".into())
         );
+        assert_eq!(
+            why("The command is odd.\n**ASK:** it deletes ALLOW.txt"),
+            Some("It deletes ALLOW.txt".into())
+        );
         for answer in [
             "",
             "ASK",
+            "ALLOW, but only if the person agrees",
+            "ALLOW: if nothing else is there",
+            "Allow it to run",
+            "ALLOW\nHowever, it deletes a folder.",
             "I would ALLOW it",
             "ALLOW, or ASK: it deletes",
             "allowed",

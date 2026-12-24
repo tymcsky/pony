@@ -1,5 +1,7 @@
-use pony_protocol::{Aside, AsideState, Mode, ToolStatus};
-use serde_json::json;
+use async_trait::async_trait;
+use pony_protocol::{Aside, AsideState, Mode, ToolStatus, model::ToolSpec};
+use pony_tools::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput};
+use serde_json::{Value, json};
 
 use super::{
     tests::{Client, Fixture, Script, Step, results, write},
@@ -111,21 +113,48 @@ async fn checks_take_the_place_of_only_one_conversation() {
     }
 }
 
+/// Takes a moment. A real command can take longer than the place is kept, if the computer is slow.
+struct Rest;
+
+impl Tool for Rest {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "rest".into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    fn prepare(&self, _: Value, _: &ToolContext) -> Result<Prepared, String> {
+        let access = Access::Shell("rest".into());
+        Ok(Prepared::new(access, "rest".into(), Rest))
+    }
+}
+
+#[async_trait]
+impl Action for Rest {
+    async fn run(self: Box<Self>, _: &ToolContext, _: Running) -> ToolOutput {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        ToolOutput::ok("rested")
+    }
+}
+
 #[tokio::test]
 async fn a_thread_keeps_its_place_while_a_call_is_checked() {
     let f = with_slots(
         Some(1),
         vec![
-            shell("sort a.txt -o a.txt"),
+            Step::Call(vec![("rest", json!({}))]),
             Step::Late("ALLOW"),
             Step::Late("Done."),
         ],
     );
-    let config = f.config();
+    let mut config = f.config();
+    config.tools.push(Arc::new(Rest));
     let lane = config.server.lane.clone();
     config.gate.set_mode(Mode::Auto);
     let mut client = Client::new(Thread::start(config).unwrap());
-    client.say("sort the file");
+    client.say("rest");
     let checking = |event: &Event| matches!(event, Event::Activity { message } if message.starts_with("Checking"));
     client.until(checking).await;
     // Another agent wants the server, but the call is short.
@@ -191,6 +220,33 @@ async fn commands_that_use_the_tools_of_the_project_are_checked() {
     client.turn().await;
     let check = f.requests()[1][0].text();
     assert!(check.contains("PONY_TOOLS is this folder") && check.contains(tools));
+}
+
+#[tokio::test]
+async fn an_unclear_answer_is_asked_for_again() {
+    let f = Fixture::new(vec![
+        shell("sort a.txt -o a.txt"),
+        Step::Say("Looks like a normal step."),
+        Step::Say("ALLOW"),
+        shell("sort a.txt -o b.txt"),
+        Step::Say("Hm."),
+        Step::Say("It is\nfine."),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("sort the file");
+    let approval = client.approval().await;
+    assert!(approval.detail.contains("b.txt"), "{}", approval.detail);
+    // The person sees what went wrong.
+    assert_eq!(
+        approval.reason,
+        "The check of auto mode gave no clear answer: It is fine."
+    );
+    client.decide(&approval.id, Decision::Deny { reason: None });
+    client.turn().await;
+    let requests = f.requests();
+    assert_eq!(requests.len(), 7);
+    assert!(requests[2][0].text().ends_with(prompt::CHECK_AGAIN));
 }
 
 fn write_guarded() -> Step {

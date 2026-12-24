@@ -94,6 +94,7 @@ impl Worker {
                     last_thought: prompt::WRITE_SUGGESTIONS,
                     gives_way: true,
                     comes_back: false,
+                    fixed_word: false,
                 };
                 let reply = asker.ask(&shared, question, |_| {}, || {}, &stop).await;
                 if stop.is_cancelled() {

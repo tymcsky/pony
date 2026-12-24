@@ -338,7 +338,10 @@ impl Session {
             .with_user_folder(shell.user_folder());
         let skills = self.skills.all.iter();
         let shared = self.project.iter().map(|project| project.folder.clone());
+        // Commands write there what the model reads next, such as logs and pictures.
+        let temp = sandbox.map(|sandbox| sandbox.temp().to_owned());
         let readable = skills.map(|skill| skill.folder.clone()).chain(shared);
+        let readable = readable.chain(temp);
         let gate = gate.with_readable(readable.collect());
         let gate = match &self.copy {
             Some(copy) => gate.in_copy(copy.files.root.clone(), false),

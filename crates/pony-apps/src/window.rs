@@ -8,6 +8,8 @@
 // Windows names its constants like this, and they are also used as patterns.
 #![allow(non_upper_case_globals)]
 
+mod reacts;
+
 use std::{
     process::Stdio,
     sync::{Arc, Mutex, mpsc},
@@ -50,6 +52,8 @@ use crate::{
     keys::{Chord, Key},
     parse_point, parse_ref, parse_size, start,
 };
+
+use reacts::reacts;
 
 /// A first start may have to build the program.
 const START_TIME: Duration = Duration::from_secs(180);
@@ -376,8 +380,7 @@ impl Hand {
         let area = area_of(window);
         let (width, height) = (area.right - area.left, area.bottom - area.top);
         let mut text = format!("Window {:?}, {width}x{height}", title_of(window));
-        // SAFETY: this takes any window.
-        if unsafe { IsHungAppWindow(window) }.as_bool() {
+        if !reacts(window) {
             text.push_str("\nThe window does not react. The program may hang.");
             return Ok(Seen {
                 text,

@@ -115,3 +115,33 @@ fn a_rule_still_sees_what_the_person_wrote() {
     let verdict = f.gate.check(&Access::Shell(script.into()));
     assert!(matches!(verdict, Verdict::Deny { .. }), "{verdict:?}");
 }
+
+#[test]
+fn changes_to_the_tools_of_the_project_can_be_checked() {
+    let mut f = fixture(ShellKind::PowerShell);
+    let mine = f.gate.home.join("projects/mine-1");
+    f.gate.tools = Some(mine.join("tools"));
+    let asks_person = |gate: &Gate, path: &str| {
+        let verdict = gate.check(&Access::Write(mine.join(path)));
+        match verdict {
+            Verdict::Ask { person, .. } => person,
+            other => panic!("{path}: {other:?}"),
+        }
+    };
+    for gate in [&f.gate, &f.gate.for_agent(false)] {
+        assert!(!asks_person(gate, "tools/capture.ps1"));
+        for path in [
+            "tools/engine/.git/config",
+            "tools/.pony/config.toml",
+            "tools-2/a.ps1",
+            "project.json",
+            "../other-2/tools/a.ps1",
+            "../../config.toml",
+        ] {
+            assert!(asks_person(gate, path), "{path}");
+        }
+    }
+    f.gate.set_mode(Mode::Plan);
+    let verdict = f.gate.check(&Access::Write(mine.join("tools/a.ps1")));
+    assert!(matches!(verdict, Verdict::Deny { .. }), "{verdict:?}");
+}
