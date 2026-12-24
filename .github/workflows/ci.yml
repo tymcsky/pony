@@ -5,12 +5,15 @@ on:
     branches: [main]
   # Pull requests are not checked for now. To check a branch, choose it under Actions > CI > Run workflow.
   workflow_dispatch:
+  # A release runs it too.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # In a release, the name of the workflow is that of the release.
+  group: ${{ github.workflow }}-ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:

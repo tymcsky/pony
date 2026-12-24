@@ -8,6 +8,23 @@ scripts.
 
 ## Install
 
+Take what you need from the [latest release](https://github.com/tymcsky/pony/releases/latest):
+
+| For | File |
+|---|---|
+| Windows, the desktop app and the terminal | `Pony-…-windows-x64-setup.exe` |
+| Windows, only the terminal | `pony-…-windows-x64.zip` |
+| Linux, the terminal | `pony-…-linux-x64.tar.gz`, for Ubuntu 22.04, Debian 12 or later |
+| Mac with an Apple chip, the terminal | `pony-…-macos-arm64.tar.gz` |
+| Android 8 or later | `Pony-…-android.apk`, see [Phone](#phone) |
+
+- **Windows** warns about the files, because they are not signed: choose "More info" and "Run anyway".
+- **On a Mac**, allow the unpacked program once with `xattr -d com.apple.quarantine pony`.
+- Unpack the archives, and put `pony` into a folder that is in your `PATH`. On Linux, also install
+  `bubblewrap`, which Pony needs for its sandbox.
+
+### From the source
+
 You need [Rust](https://rustup.rs). On Windows, rustup also offers to install the Visual C++ build tools that
 Rust needs.
 
@@ -17,7 +34,9 @@ cd pony
 cargo install --path crates/pony-cli --locked
 ```
 
-Then save an [Anthropic API key](https://platform.claude.com/settings/keys) in the credential store
+### Choose a model
+
+Pony works with [a model on your own computer](#local-models), or with Claude. For Claude, save an [Anthropic API key](https://platform.claude.com/settings/keys) in the credential store
 of your system:
 
 ```
@@ -309,10 +328,9 @@ The time can be `daily 09:00`, `weekdays 09:00`, `mon,thu 09:00`, `every 2h`, `t
 ## Desktop app
 
 The app shows the sessions of all your projects in one window, with the changes, a terminal, a
-preview of your dev server and the project's files beside the chat. On Windows, take the installer
-from the latest run of [Desktop app](https://github.com/tymcsky/pony/actions/workflows/app.yml) on
-`main`, under "Artifacts". It is not signed, so Windows warns about it: choose "More info" and "Run
-anyway". It brings its own `pony`, and uses the same settings and sessions as the one in the terminal.
+preview of your dev server and the project's files beside the chat. There is an installer for Windows in the
+[latest release](https://github.com/tymcsky/pony/releases/latest). It brings its own `pony`, and uses the
+same settings and sessions as the one in the terminal.
 
 In a folder without Git, the changes are the edits of the session. Each file is listed once, with all that
 changed in it.
@@ -357,7 +375,8 @@ session, read along, answer, allow or refuse what the agent asks, stop it, and l
 files. It tells you when an agent needs you or is done. All work stays on the computer, which has to be
 on and awake.
 
-1. Build the app as [apps/android](apps/android) says, and install the APK on the phone.
+1. Install the APK from the [latest release](https://github.com/tymcsky/pony/releases/latest) on the phone, or
+   build it as [apps/android](apps/android) says.
 2. On the computer, choose Phone in the settings of the desktop app, or run `pony phone on`.
 3. Scan the code there with the phone, or the one that `pony phone pair` shows. It works once, for five
    minutes.
