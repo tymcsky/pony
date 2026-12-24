@@ -1,0 +1,72 @@
+//! Models that get stuck in a loop, with a scripted model.
+
+use serde_json::json;
+
+use super::{
+    rethinking::tests::circles,
+    tests::{Client, Fixture, Step},
+    *,
+};
+
+fn client(f: &Fixture) -> Client {
+    // Git takes real time, which these tests do not have.
+    let mut config = f.config();
+    config.checkpoints = None;
+    Client::new(Thread::start(config).unwrap())
+}
+
+const STOPPED: &str = "so your thinking was stopped";
+
+fn last_text(messages: &[Message]) -> String {
+    messages.last().unwrap().text()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_that_goes_round_in_its_thoughts_is_told_to_decide() {
+    let f = Fixture::new(vec![
+        Step::Ponder(circles()),
+        Step::Call(vec![("read_file", json!({"path": "a.txt"}))]),
+        Step::Say("Done."),
+    ]);
+    let mut client = client(&f);
+    client.say("go");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let told = |event: &Event| matches!(event, Event::Notice { message, .. } if message.contains("round in circles"));
+    assert!(events.iter().any(told));
+    let requests = f.requests();
+    assert!(!last_text(&requests[0]).contains(STOPPED));
+    assert!(last_text(&requests[1]).contains(STOPPED));
+    // It is only for that one try.
+    let texts = requests[2].iter().map(Message::text);
+    assert!(!texts.collect::<String>().contains(STOPPED));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_that_does_not_stop_going_round_ends_the_turn() {
+    let f = Fixture::new((0..9).map(|_| Step::Ponder(circles())).collect());
+    let mut client = client(&f);
+    client.say("go");
+    let (status, _) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { .. }));
+    let requests = f.requests();
+    assert_eq!(requests.len(), 4);
+    // The note is there once, however often it was needed.
+    assert_eq!(last_text(&requests[3]).matches(STOPPED).count(), 1);
+}
+
+#[tokio::test]
+async fn a_new_step_in_between_does_not_hide_a_loop() {
+    let read = |path: &str| Step::Call(vec![("read_file", json!({"path": path}))]);
+    let steps = (0..40).map(|n| match n % 3 {
+        0 => Step::Call(vec![("glob", json!({"pattern": format!("*.{n}")}))]),
+        1 => read("a.txt"),
+        _ => read("b.txt"),
+    });
+    let f = Fixture::new(steps.collect());
+    let mut client = client(&f);
+    client.say("go");
+    let (status, _) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { .. }));
+    assert!(f.requests().len() < 15);
+}

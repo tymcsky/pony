@@ -1,6 +1,7 @@
 //! Keeps the model on course: notices when it repeats itself, or stops before it is done. Large
 //! models rarely need this, but small ones that run locally do.
 
+mod circles;
 mod request;
 mod shown;
 
@@ -14,15 +15,14 @@ use serde_json::Value;
 
 pub use shown::App;
 
+use super::question::asks_person;
+use circles::Circles;
+pub use circles::Done;
 use request::Request;
 use shown::Shown;
 
 /// How often in a row the model is asked to go on after it stopped too early.
 const MAX_NUDGES: u32 = 2;
-/// After how many replies in a row with nothing but repeated calls the model is told.
-const REPEATS_BEFORE_NOTE: u32 = 2;
-/// After how many of them the turn ends.
-const MAX_REPEATS: u32 = 8;
 /// After how many replies the model is reminded of a task list that it left alone.
 const TASKS_ARE_STALE: u32 = 10;
 /// After how many replies in a turn the model is reminded of the whole request. In a long turn, small
@@ -43,6 +43,9 @@ const MAX_FAILED_EDITS: u32 = 3;
 
 /// How many of the files that the model read are named after a summary.
 const MAX_FILES: usize = 80;
+
+/// How the shell tool begins to say that files changed.
+const COMMAND_CHANGED: &str = "[The command changed ";
 
 const SAME_RESULT: &str = "[The result is exactly the same as when you made this call before. It is \
                            still in the conversation above, so use that one and go on.]";
@@ -72,7 +75,7 @@ pub enum Course {
 pub struct Steer {
     /// A hash of the last result of each call that is still in the conversation.
     results: HashMap<u64, u64>,
-    repeated: u32,
+    pub circles: Circles,
     nudges: u32,
     /// How many replies with calls there were for this request.
     steps: u32,
@@ -153,7 +156,8 @@ impl Steer {
 
     pub fn start_turn(&mut self, has_agents: bool) {
         self.alone = has_agents.then(HashSet::new);
-        (self.repeated, self.nudges) = (0, 0);
+        self.circles = Circles::default();
+        self.nudges = 0;
         self.failed_edits = None;
         self.request.end_turn();
         if let Some(tasks) = &mut self.tasks {
@@ -326,15 +330,8 @@ impl Steer {
     }
 
     /// Looks at the result of a call that ran or failed. If the call gave the same before, the result
-    /// becomes a note, which saves room and tells the model that there is nothing new. Returns
-    /// whether it was the same.
-    pub fn check_result(
-        &mut self,
-        name: &str,
-        input: &Value,
-        text: &mut String,
-        failed: bool,
-    ) -> bool {
+    /// becomes a note, which saves room and tells the model that there is nothing new.
+    pub fn check_result(&mut self, name: &str, input: &Value, text: &mut String, failed: bool) {
         if name == "edit_file" {
             self.follow_edit(input, failed);
         }
@@ -343,7 +340,7 @@ impl Steer {
             self.listed = true;
         }
         // The shell tool says so itself.
-        self.changed |= name == "shell" && text.contains("[The command changed ");
+        self.changed |= name == "shell" && text.contains(COMMAND_CHANGED);
         if name == "read_file" {
             self.add_file(input);
             if let (Some(alone), Some(file)) = (&mut self.alone, self.files.last()) {
@@ -360,33 +357,23 @@ impl Steer {
             "read_file" | "glob" | "grep" | "shell" | "web_fetch" | "web_search"
         );
         if !only_looks && !failed {
-            return false;
+            return;
         }
         let call = hash(&(name, input.to_string()));
         let result = hash(text);
-        if self.results.insert(call, result) != Some(result) {
-            return false;
-        }
-        if text.len() > SHORT_BYTES {
+        let is_same = self.results.insert(call, result) == Some(result);
+        if is_same && text.len() > SHORT_BYTES {
             *text = SAME_RESULT.into();
         }
-        true
     }
 
-    /// Follows a reply with calls. `all_same` says that none of them brought anything new.
-    pub fn after_calls(&mut self, all_same: bool) -> Course {
+    /// Follows a reply with calls, after `circles` saw each of them.
+    pub fn after_calls(&mut self) -> Course {
         self.nudges = 0;
         self.steps += 1;
-        self.repeated = if all_same { self.repeated + 1 } else { 0 };
-        if self.repeated >= MAX_REPEATS {
-            return Course::Stuck;
-        }
-        if self.repeated >= REPEATS_BEFORE_NOTE {
-            return Course::Note(
-                "You are repeating calls whose results you already have. Decide now with what you \
-                 know: take a step that you have not taken yet, or give your answer."
-                    .into(),
-            );
+        match self.circles.end_reply() {
+            Course::Fine => {}
+            course => return course,
         }
         if let Some((path, _)) =
             (self.failed_edits.as_ref()).filter(|(_, count)| *count >= MAX_FAILED_EDITS)
@@ -468,14 +455,13 @@ impl Steer {
             "Your reply had no answer and no call. Make the next call now, or give your answer."
         } else if cut_off {
             "Your answer was cut off because it was too long. Go on exactly where it stopped."
+        } else if asks_person(text) {
+            // It waits for the person.
+            return None;
         } else if announces(text) {
             "You said what you would do next, but did not do it. Do it now by calling the tool. If \
              you are done, give your final answer instead."
         } else {
-            // The model may be waiting for the person.
-            if text.ends_with('?') {
-                return None;
-            }
             if self.owes_findings && self.can_report {
                 self.owes_findings = false;
                 self.nudges += 1;
@@ -581,42 +567,26 @@ mod tests {
     #[test]
     fn a_result_that_came_before_is_replaced() {
         let mut steer = Steer::default();
-        let input = json!({"path": "a.rs"});
         let long = "x".repeat(1000);
-        let mut check = |text: &str| {
-            let mut text = text.to_owned();
-            (
-                steer.check_result("read_file", &input, &mut text, false),
-                text.len(),
-            )
+        let is_replaced = |steer: &mut Steer, name: &str, text: &str, failed: bool| {
+            let mut result = text.to_owned();
+            steer.check_result(name, &json!({"path": "a.rs"}), &mut result, failed);
+            result == SAME_RESULT
         };
-        assert_eq!(check(&long), (false, 1000));
-        assert_eq!(check(&long), (true, SAME_RESULT.len()));
-        assert_eq!(check("changed"), (false, 7));
-        assert_eq!(check("changed"), (true, 7));
-        assert_eq!(check(&long), (false, 1000));
+        assert!(!is_replaced(&mut steer, "read_file", &long, false));
+        assert!(is_replaced(&mut steer, "read_file", &long, false));
+        assert!(!is_replaced(&mut steer, "read_file", "changed", false));
+        assert!(!is_replaced(&mut steer, "read_file", "changed", false));
+        assert!(!is_replaced(&mut steer, "read_file", &long, false));
         steer.forget_results();
-        let mut text = long.clone();
-        assert!(!steer.check_result("read_file", &input, &mut text, false));
-        // Asking a background command again is not a repetition.
-        for _ in 0..2 {
-            assert!(!steer.check_result("background_output", &input, &mut text, false));
+        assert!(!is_replaced(&mut steer, "read_file", &long, false));
+        // These tell what is new, or that something was done, unless they fail.
+        for name in ["background_output", "edit_file"] {
+            assert!(!is_replaced(&mut steer, name, &long, false));
+            assert!(!is_replaced(&mut steer, name, &long, false));
         }
-    }
-
-    #[test]
-    fn a_call_that_fails_in_the_same_way_is_a_repetition() {
-        let mut steer = Steer::default();
-        let mut check = |old: &str, failed: bool| {
-            let input = json!({"path": "a.rs", "old_text": old});
-            steer.check_result("edit_file", &input, &mut "not found".into(), failed)
-        };
-        assert!(!check("x", true));
-        assert!(check("x", true));
-        assert!(!check("y", true));
-        // An edit that works can be made again.
-        assert!(!check("z", false));
-        assert!(!check("z", false));
+        assert!(!is_replaced(&mut steer, "edit_file", &long, true));
+        assert!(is_replaced(&mut steer, "edit_file", &long, true));
     }
 
     #[test]
@@ -628,7 +598,7 @@ mod tests {
             // It reads in between.
             let read = json!({"path": "src/a.rs", "offset": number});
             steer.check_result("read_file", &read, &mut number.to_string(), false);
-            steer.after_calls(false)
+            steer.after_calls()
         };
         assert_eq!(edit(&mut steer, 1, true), Course::Fine);
         assert_eq!(edit(&mut steer, 2, true), Course::Fine);
@@ -647,9 +617,7 @@ mod tests {
             {"title": "Old", "status": "done"},
             {"title": "New", "status": "pending"},
         ]}));
-        let last = (0..TASKS_ARE_STALE)
-            .map(|_| steer.after_calls(false))
-            .last();
+        let last = (0..TASKS_ARE_STALE).map(|_| steer.after_calls()).last();
         let Some(Course::Note(note)) = last else {
             panic!("no reminder");
         };
@@ -659,36 +627,26 @@ mod tests {
     }
 
     #[test]
-    fn repetition_leads_to_a_note_and_then_to_an_end() {
-        let mut steer = Steer::default();
-        assert_eq!(steer.after_calls(true), Course::Fine);
-        assert!(matches!(steer.after_calls(true), Course::Note(_)));
-        assert_eq!(steer.after_calls(false), Course::Fine);
-        let last = (0..MAX_REPEATS).map(|_| steer.after_calls(true)).last();
-        assert_eq!(last, Some(Course::Stuck));
-    }
-
-    #[test]
     fn a_long_turn_is_reminded_of_the_request() {
         let mut steer = Steer::default();
         steer.asked("Finish the game");
         steer.asked("Be quick");
         steer.asked("Add sound");
         for _ in 1..STEPS_BETWEEN_REMINDERS {
-            assert_eq!(steer.after_calls(false), Course::Fine);
+            assert_eq!(steer.after_calls(), Course::Fine);
         }
-        let Course::Note(note) = steer.after_calls(false) else {
+        let Course::Note(note) = steer.after_calls() else {
             panic!("no reminder");
         };
         assert!(
             note.contains("Finish the game\nBe quick\nAdd sound\n"),
             "{note}"
         );
-        assert_eq!(steer.after_calls(false), Course::Fine);
+        assert_eq!(steer.after_calls(), Course::Fine);
         // Open tasks come with it.
         steer.update_tasks(&json!({"tasks": [{"title": "Sound", "status": "pending"}]}));
         steer.steps = STEPS_BETWEEN_REMINDERS - 1;
-        let Course::Note(note) = steer.after_calls(false) else {
+        let Course::Note(note) = steer.after_calls() else {
             panic!("no reminder");
         };
         assert!(
@@ -705,7 +663,7 @@ mod tests {
                 let input = json!({"path": format!("{file}.rs")});
                 steer.check_result("read_file", &input, &mut file.to_string(), false);
             }
-            steer.after_calls(false)
+            steer.after_calls()
         };
         steer.start_turn(true);
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS - 1), Course::Fine);
@@ -722,8 +680,8 @@ mod tests {
         let tasks = json!({"tasks": vec![task; TASKS_FOR_AGENTS]});
         steer.start_turn(true);
         steer.update_tasks(&tasks);
-        assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("agent")));
-        assert_eq!(steer.after_calls(false), Course::Fine);
+        assert!(matches!(steer.after_calls(), Course::Note(note) if note.contains("agent")));
+        assert_eq!(steer.after_calls(), Course::Fine);
         steer.start_turn(false);
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
     }
@@ -736,9 +694,9 @@ mod tests {
         // The list alone does not mean that the work began.
         assert_eq!(steer.nudge("Here is my plan.", false, App::None), None);
         for _ in 1..TASKS_ARE_STALE {
-            assert_eq!(steer.after_calls(false), Course::Fine);
+            assert_eq!(steer.after_calls(), Course::Fine);
         }
-        assert!(matches!(steer.after_calls(false), Course::Note(note) if note.contains("Fix it")));
+        assert!(matches!(steer.after_calls(), Course::Note(note) if note.contains("Fix it")));
         assert_eq!(
             steer.nudge("Which one do you want?", false, App::None),
             None
@@ -746,7 +704,7 @@ mod tests {
         assert!(steer.nudge("Halfway there.", false, App::None).is_some());
         assert_eq!(steer.nudge("Halfway there.", false, App::None), None);
         steer.update_tasks(&list("done"));
-        steer.after_calls(false);
+        steer.after_calls();
         assert_eq!(steer.nudge("All done.", false, App::None), None);
         assert_eq!(steer.state(), "");
     }
@@ -758,14 +716,14 @@ mod tests {
         steer.asked("Improve the game");
         assert_eq!(steer.old_tasks(), None);
         steer.update_tasks(&list("pending"));
-        steer.after_calls(false);
+        steer.after_calls();
         steer.start_turn(false);
         assert!(steer.asked("Run the game for me"));
         assert!(steer.old_tasks().unwrap().contains("Add sound"));
         for _ in 1..STEPS_BETWEEN_REMINDERS {
-            assert_eq!(steer.after_calls(false), Course::Fine);
+            assert_eq!(steer.after_calls(), Course::Fine);
         }
-        let Course::Note(note) = steer.after_calls(false) else {
+        let Course::Note(note) = steer.after_calls() else {
             panic!("no reminder");
         };
         assert!(!note.contains("Add sound") && note.contains("- Improve the game"));
@@ -773,7 +731,7 @@ mod tests {
         assert!(steer.state().contains("from an earlier request"));
         // The model takes it up again.
         steer.update_tasks(&list("in_progress"));
-        steer.after_calls(false);
+        steer.after_calls();
         let note = steer.nudge("It is open.", false, App::None);
         assert!(note.unwrap().contains("Add sound"));
         assert!(!steer.take_round_done());
@@ -816,6 +774,9 @@ mod tests {
         let nudge = |steer: &mut Steer| steer.nudge("All done.", false, App::Page).is_some();
         steer.follow("write_file", &json!({"path": "js/Game.js"}));
         assert_eq!(steer.nudge("Is that right?", false, App::Page), None);
+        // It must not hear to go on right after it asked the person, whatever it says after that.
+        let asks = "Do you want me to repair the scene file too? I left the rest as it was.";
+        assert_eq!(steer.nudge(asks, false, App::Page), None);
         assert!(nudge(&mut steer));
         assert!(!nudge(&mut steer));
         // The work of agents counts too, also if their answers start a new turn.
@@ -840,7 +801,7 @@ mod tests {
         let list = json!({"tasks": [{"title": "All", "status": "done"}]});
         let edit = |steer: &mut Steer| {
             steer.follow("edit_file", &json!({"path": "a.rs"}));
-            steer.after_calls(false)
+            steer.after_calls()
         };
         let is_note = |course| matches!(course, Course::Note(note) if note == NOT_LISTED);
         steer.asked("Fix the typo");
@@ -849,7 +810,7 @@ mod tests {
         // The list of the request before does not count.
         steer.start_turn(true);
         steer.asked(&"Another point. ".repeat(20));
-        assert_eq!(steer.after_calls(false), Course::Fine);
+        assert_eq!(steer.after_calls(), Course::Fine);
         assert!(is_note(edit(&mut steer)));
         assert_eq!(edit(&mut steer), Course::Fine);
         steer.asked("One more thing");

@@ -36,11 +36,6 @@ impl Repeats {
         self.is_repeating()
     }
 
-    /// Something else follows, such as an answer after thoughts.
-    pub fn start_again(&mut self) {
-        *self = Self::default();
-    }
-
     fn is_repeating(&self) -> bool {
         (1..=MAX_PART).any(|part| {
             let length = MIN_CHARS.max(part * MIN_TIMES);

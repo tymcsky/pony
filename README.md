@@ -477,8 +477,17 @@ When a command or an MCP tool prints more than the model gets at once, Pony puts
 an output after about 30 days.
 
 A model with little room gets long files and results in smaller parts, and at up to 100K tokens one
-reply can take a quarter of the room at most. If a model repeats calls, or stops before it is done,
-Pony tells it so, and ends the turn after eight repetitions in a row.
+reply can take a quarter of the room at most.
+
+Models can get stuck in a loop, above all small ones. Pony notices that in three ways:
+
+- **Calls:** if a model repeats calls that bring nothing new, Pony tells it so. The turn ends when six of
+  the last twelve replies did only that.
+- **Thoughts:** if a model goes over the same thoughts again and again, also in other words, Pony stops the
+  reply and tells the model to decide. After four tries the turn ends.
+- **Text:** Pony also stops a reply that only repeats the same text, and tries again.
+
+If a model stops before it is done, Pony sends it on, unless it asked you something.
 
 ## Settings for a model
 
