@@ -20,6 +20,7 @@ mod plan;
 mod process;
 mod read;
 mod review;
+mod screen;
 mod script;
 mod search;
 mod shell;

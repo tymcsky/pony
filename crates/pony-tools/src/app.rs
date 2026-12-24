@@ -34,6 +34,14 @@ const SERVER_TIME: Duration = Duration::from_secs(120);
 const WINDOW_SIZE: (u32, u32) = (1280, 720);
 const TERMINAL_SIZE: (u32, u32) = (100, 30);
 
+/// How to reach a window that ignores what comes from the background.
+const REAL: &str = "\n\
+    Steps in a window go to it in the background, so the person can go on working. Some programs ignore \
+    that, for example when you draw, use a shortcut such as Ctrl+A or play. Only then set real to true. \
+    The window comes to the front, and the step uses the real mouse and keyboard, which the person then \
+    cannot use. They get them back after the call, so take steps that belong together, such as opening a menu and \
+    choosing something, in one call.";
+
 /// What the model has opened. It ends with the session.
 #[derive(Default)]
 pub struct Apps(Mutex<State>);
@@ -188,7 +196,9 @@ impl Tool for OpenApp {
                  http://localhost:5173. If the page needs a server that does not run yet, set \
                  command too, such as \"npm run dev\". The server ends with the app.\n\
                  - A program in a terminal that asks something or fills the screen: set command and \
-                 kind \"terminal\". Use shell for one that only prints.{windows}"
+                 kind \"terminal\". Use shell for one that only prints.{windows}\n\
+                 If a command writes a log, let it do so in the temporary folder, not \
+                 in .pony."
             ),
             input_schema: json!({
                 "type": "object",
@@ -606,7 +616,7 @@ struct Use {
 
 impl Tool for UseApp {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
+        let mut spec = ToolSpec {
             name: NAMES[1].into(),
             description:
                 "Takes steps in an app that you opened with open_app, one after the other, \
@@ -621,8 +631,11 @@ impl Tool for UseApp {
                           - drag: from target to value\n\
                           - scroll: value is up, down or pixels\n\
                           - wait: seconds\n\
+                          - zoom: the picture then shows only the surroundings of target, larger \
+                          and with the points written on it. Use it to read something small, and \
+                          before you click something that has no number\n\
                           - run_js: value is JavaScript for the page, whose result you get. Use it \
-                          to read the state of a game or an app, such as player.x\n\
+                          to read the state of an app, such as cart.total\n\
                           - resize: value is a size, such as 390x844\n\
                           - reload, close\n\
                           A target is a number from the last look, such as 12, a text that can be \
@@ -639,7 +652,7 @@ impl Tool for UseApp {
                             "properties": {
                                 "action": {"type": "string", "enum": [
                                     "click", "double_click", "right_click", "type", "press", "move",
-                                    "drag", "scroll", "wait", "run_js", "resize", "reload", "close",
+                                    "drag", "scroll", "wait", "zoom", "run_js", "resize", "reload", "close",
                                 ]},
                                 "target": {"type": "string"},
                                 "value": {"type": "string"},
@@ -654,7 +667,15 @@ impl Tool for UseApp {
                 "required": ["steps"],
                 "additionalProperties": false,
             }),
+        };
+        if cfg!(windows) {
+            spec.description.push_str(REAL);
+            spec.input_schema["properties"]["steps"]["items"]["properties"]["real"] = json!({
+                "type": "boolean",
+                "description": "Only for a window that ignores the step without it",
+            });
         }
+        spec
     }
 
     fn prepare(&self, input: Value, _: &ToolContext) -> Result<Prepared, String> {
@@ -694,12 +715,16 @@ fn describe(step: &Step) -> String {
         Do::Drag => format!("drag {target} to {value}"),
         Do::Scroll => format!("scroll {value}"),
         Do::Wait => "wait".into(),
+        Do::Zoom => format!("zoom to {target}"),
         Do::RunJs => format!("run {value}"),
         Do::Resize => format!("resize to {value}"),
         Do::Reload => "reload".into(),
         Do::Close => "close".into(),
     };
-    text.trim_end().into()
+    match step.real {
+        true => format!("{} with your mouse and keyboard", text.trim_end()),
+        false => text.trim_end().into(),
+    }
 }
 
 #[async_trait]
@@ -854,6 +879,20 @@ mod tests {
         ] {
             assert!(access(wrong.clone()).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_step_with_the_mouse_of_the_person_says_so() {
+        let steps = json!({"steps": [
+            {"action": "press", "value": "Ctrl+A", "real": true},
+            {"action": "click", "target": "5,6"},
+        ]});
+        let project = Project::new(&[]);
+        let prepared = UseApp.prepare(steps, &project.context).unwrap();
+        assert_eq!(
+            prepared.title,
+            "Press Ctrl+A with your mouse and keyboard, click 5,6"
+        );
     }
 
     #[test]

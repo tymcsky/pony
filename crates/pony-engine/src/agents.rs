@@ -686,7 +686,10 @@ impl Agents {
             None => (&base.root, &base.sandbox),
         };
         let contained = sandbox.as_ref().is_some_and(|s| s.keeps_in_project());
-        let gate = base.gate.for_agent(read_only).with_contained(contained);
+        let gate = base.gate.for_agent(read_only);
+        let gate = gate
+            .with_contained(contained)
+            .with_sandbox(sandbox.is_some());
         let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
             server: base.server.clone(),

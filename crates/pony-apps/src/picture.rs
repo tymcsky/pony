@@ -85,15 +85,48 @@ impl Picture {
                 let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
                     continue;
                 };
-                if x < self.width && y < self.height {
-                    let at = (y * self.width + x) * 3;
-                    self.rgb[at..at + 3].copy_from_slice(&colour);
-                }
+                self.paint(x, y, colour);
             }
         }
     }
 
-    fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+    /// A part of the picture. What is outside of it is left out.
+    #[cfg(any(windows, test))]
+    pub(crate) fn part(
+        &self,
+        columns: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+    ) -> Self {
+        let columns = columns.start.min(self.width)..columns.end.min(self.width);
+        let rows = rows.start.min(self.height)..rows.end.min(self.height);
+        let (width, height) = (columns.len(), rows.len());
+        let points = rows.flat_map(|y| columns.clone().map(move |x| (x, y)));
+        Picture {
+            width,
+            height,
+            rgb: points.flat_map(|(x, y)| self.pixel(x, y)).collect(),
+        }
+    }
+
+    /// Lays another picture over this one, with its corner at a place.
+    #[cfg(any(windows, test))]
+    pub(crate) fn lay_over(&mut self, other: &Self, left: usize, top: usize) {
+        for y in 0..other.height {
+            for x in 0..other.width {
+                self.paint(left + x, top + y, other.pixel(x, y));
+            }
+        }
+    }
+
+    /// Sets a pixel, if it is inside.
+    pub(crate) fn paint(&mut self, x: usize, y: usize, colour: [u8; 3]) {
+        if x < self.width && y < self.height {
+            let at = (y * self.width + x) * 3;
+            self.rgb[at..at + 3].copy_from_slice(&colour);
+        }
+    }
+
+    pub(crate) fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
         let at = (y * self.width + x) * 3;
         [self.rgb[at], self.rgb[at + 1], self.rgb[at + 2]]
     }
@@ -263,6 +296,18 @@ mod tests {
         // Marks at the edge and outside are cut off.
         picture.mark((0.0, 29.0));
         picture.mark((-5.0, 900.0));
+    }
+
+    #[test]
+    fn parts_are_taken_out_and_laid_over() {
+        let picture = painted(|x, y| [x as u8, y as u8, 7]);
+        let part = picture.part(10..14, 25..99);
+        assert_eq!((part.width, part.height), (4, 5));
+        assert_eq!(part.pixel(1, 2), [11, 27, 7]);
+        let mut empty = painted(|_, _| [0, 0, 0]);
+        empty.lay_over(&part, 28, 0);
+        assert_eq!(empty.pixel(29, 2), [11, 27, 7]);
+        assert_eq!(empty.pixel(27, 2), [0, 0, 0]);
     }
 
     #[test]

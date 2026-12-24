@@ -14,6 +14,7 @@ mod terminal;
 mod web;
 #[cfg(windows)]
 mod window;
+mod zoom;
 
 use async_trait::async_trait;
 use pony_protocol::model::ImageData;
@@ -43,6 +44,8 @@ pub enum Do {
     Drag,
     Scroll,
     Wait,
+    /// Shows a point or a part with its surroundings larger at the next look.
+    Zoom,
     RunJs,
     Resize,
     Reload,
@@ -68,6 +71,9 @@ pub struct Step {
     pub value: Option<String>,
     #[serde(default)]
     pub seconds: Option<f64>,
+    /// Use the real mouse and keyboard of the person, for a window that ignores everything else.
+    #[serde(default)]
+    pub real: bool,
 }
 
 /// Models also give a number where a text belongs.
@@ -90,6 +96,19 @@ impl Step {
         target
             .filter(|target| !target.is_empty())
             .ok_or_else(|| "This action needs a target.".into())
+    }
+
+    /// How far to turn the wheel of a mouse. Up is positive.
+    #[cfg(any(windows, test))]
+    fn notches(&self) -> Result<i32, String> {
+        let distance = match self.value.as_deref().unwrap_or("down").trim() {
+            "down" => 600.0,
+            "up" => -600.0,
+            other => other
+                .parse::<f64>()
+                .map_err(|_| "Scroll by up, down or a number of pixels.")?,
+        };
+        Ok((-distance / 100.0).round().clamp(-100.0, 100.0) as i32)
     }
 
     fn value(&self) -> Result<&str, String> {
@@ -167,6 +186,12 @@ mod tests {
         assert_eq!(parse_ref("Start"), None);
         assert_eq!(parse_point("(10, 20.5)"), Some((10.0, 20.5)));
         assert_eq!(parse_point("Hello, world"), None);
+        let notches = |value: &str| {
+            let step = serde_json::json!({"action": "scroll", "value": value});
+            serde_json::from_value::<Step>(step).unwrap().notches()
+        };
+        assert_eq!((notches("down"), notches("-300")), (Ok(-6), Ok(3)));
+        assert!(notches("far").is_err());
         assert_eq!(parse_size("390x844"), Ok((390, 844)));
         assert!(parse_size("0x5").is_err() && parse_size("big").is_err());
     }
