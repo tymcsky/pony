@@ -1,6 +1,6 @@
 //! Describes a picture in words, for models that cannot see it.
 
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 
 /// A picture with three bytes for each pixel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +92,11 @@ impl Picture {
 
     /// A part of the picture. What is outside of it is left out.
     #[cfg(any(windows, test))]
-    pub(crate) fn part(&self, columns: Range<usize>, rows: Range<usize>) -> Self {
+    pub(crate) fn part(
+        &self,
+        columns: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+    ) -> Self {
         let columns = columns.start.min(self.width)..columns.end.min(self.width);
         let rows = rows.start.min(self.height)..rows.end.min(self.height);
         let (width, height) = (columns.len(), rows.len());
