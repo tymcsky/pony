@@ -24,7 +24,7 @@ use windows::{
 use super::{
     capture::{capture, empty_colour},
     messages::{Button, child_at, click_in_dialog, pack, place_in, post},
-    owned::{Owned, area_of, title_of},
+    owned::{Owned, area_of, class_of, title_of},
     reacts::reacts,
     real::Real,
 };
@@ -157,7 +157,7 @@ impl Hand {
         // Browsers, and programs built on them, only begin to say what they show when they are asked.
         if !std::mem::replace(&mut self.has_read, true) {
             let started = Instant::now();
-            while self.is_silent() && started.elapsed() < FIRST_READ {
+            while (self.is_silent() || self.lacks_page(window)) && started.elapsed() < FIRST_READ {
                 std::thread::sleep(Duration::from_millis(400));
                 lines.clear();
                 read = self.read(window, &mut lines);
@@ -199,6 +199,13 @@ impl Hand {
             picture,
             is_silent: self.is_silent(),
         })
+    }
+
+    /// Whether this is a browser, or a program built on one, that does not show its page yet. Its own
+    /// buttons and its address bar are there before that.
+    fn lacks_page(&self, window: HWND) -> bool {
+        class_of(window).starts_with("Chrome_WidgetWin")
+            && self.parts.iter().all(|part| part.kind != "document")
     }
 
     /// Whether the window tells nothing about what is inside its frame.
