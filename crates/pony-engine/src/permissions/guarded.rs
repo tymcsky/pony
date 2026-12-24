@@ -27,6 +27,14 @@ pub(super) fn names_guarded_files(script: &str, root: &Path, tools: Option<&Path
     }
 }
 
+/// Whether a path goes through a folder of Git or Pony.
+pub(super) fn is_in_own_folder(path: &Path) -> bool {
+    path.components().any(|part| {
+        let part = part.as_os_str().to_string_lossy().to_lowercase();
+        part == ".git" || part == ".pony"
+    })
+}
+
 /// The same spelling for all ways to write a path.
 fn plain(text: &str) -> String {
     text.to_lowercase().replace('\\', "/")

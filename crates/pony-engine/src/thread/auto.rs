@@ -163,8 +163,8 @@ impl Worker {
         let context = &self.config.context;
         if let Some(tools) = &context.tools {
             text.push_str(&format!(
-                "\nPONY_TOOLS is this folder. The agent may download tools into it and run them from \
-                 there, but the rest of Pony's own folder is not for it:\n{}\n",
+                "\nPONY_TOOLS is this folder. The agent may download tools into it, write scripts \
+                 there and run them, but the rest of Pony's own folder is not for it:\n{}\n",
                 tools.display()
             ));
         }
