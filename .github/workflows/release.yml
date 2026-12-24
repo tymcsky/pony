@@ -1,7 +1,8 @@
 name: Release
 
 # Checks and builds everything, and leaves a draft under Releases. Start it under Actions > Release > Run
-# workflow. The Android app is added by hand, because its key stays out of GitHub.
+# workflow, on main. The Android app is added by hand, because its key stays out of GitHub.
+# The text of the draft is in .github/release-notes.md.
 on:
   workflow_dispatch:
 
@@ -83,7 +84,8 @@ jobs:
           cp THIRD-PARTY.txt files
       - name: Make the draft
         run: |
+          sed "s/VERSION/$VERSION/g" .github/release-notes.md > notes.md
           gh release create "v$VERSION" files/* --draft --target "$GITHUB_SHA" \
-            --title "Pony $VERSION" --generate-notes
+            --title "Pony $VERSION" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
