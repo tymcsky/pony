@@ -12,6 +12,7 @@ export function ModelRoles({ local }: { local: LocalStatus | null }) {
   const [agentModel, putAgentModel] = useSetting("agents", "model");
   const [agentEffort, putAgentEffort] = useSetting("agents", "effort");
   const [checker, putChecker] = useSetting("auto", "model");
+  const [advisor, putAdvisor] = useSetting("advisor");
   return (
     <Section title="Which model does what" hint="For new sessions. A project can have its own model, and the menu below the message box changes it for one session.">
       <Row label="Main agent" hint="It talks to you.">
@@ -37,6 +38,11 @@ export function ModelRoles({ local }: { local: LocalStatus | null }) {
       <Row label="Checks in auto mode" hint="Decides which calls may run without asking you. A small, fast one is enough.">
         {(id) => <ModelSelect id={id} value={checker ?? ""} normal="Same as the session" onChange={putChecker} />}
       </Row>
+      {values.finish_check !== false && (
+        <Row label="Check of the result" hint="Looks for mistakes and for what is missing before Pony ends its work. A stronger model, for example one in the cloud, finds more. It then gets your messages and the changes in your files.">
+          {(id) => <ModelSelect id={id} value={advisor ?? ""} normal="Same as the session" onChange={putAdvisor} />}
+        </Row>
+      )}
     </Section>
   );
 }

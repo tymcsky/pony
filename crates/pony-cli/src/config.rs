@@ -93,6 +93,11 @@ const KEYS: &[(&str, Kind, &str)] = &[
         "whether Pony compares its work with the request before it is done",
     ),
     (
+        "advisor",
+        Text,
+        "the model that does this check, if it is not the main one, such as a stronger one",
+    ),
+    (
         "checkpoints",
         Switch,
         "whether files are saved before each turn, for /undo",

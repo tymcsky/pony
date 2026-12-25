@@ -86,6 +86,17 @@ small request in between, or pressing stop, does not end that. It ends when you 
 changes nothing, or after 50 rounds without a message from you. `finish_check = false` in the settings
 turns all of this off.
 
+A small model overlooks some of its own mistakes. `advisor` lets a stronger one make this comparison, while the
+model of the session still does all the work. It is only asked once or twice for a request, and a few times
+more in long work, so a model in the cloud costs little here:
+
+```toml
+advisor = "cloud"     # a table [models.cloud], or a name that the main server knows
+```
+
+The server of that model then gets your messages, the work on them and what changed in the files. If it
+does not answer, the model of the session makes the comparison, and Pony tells you so.
+
 When Pony is done, it suggests what you could write next. Tab or the right arrow puts that into the prompt box, and in
 the app a click does too. If Pony came across other work, such as a bug in another place, it lists that
 below its answer. **Do it here** in the app, or `/follow-up 1` in the terminal, lets Pony go on with it in the
