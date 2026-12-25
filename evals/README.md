@@ -14,8 +14,8 @@ node evals/run.mjs --agent opencode --model <provider/model> --runs 3
 
 It uses the `pony` in your `PATH` and the model from your settings. `--program` names another one, such as
 `target/release/pony`, and `--model` and `--effort` change what it uses. On Windows, `--program` has to name the
-`.exe` file of OpenCode. `--tasks a,b` does only some tasks, and `--tasks 'hard-*'` the ones that begin with `hard-`, `--minutes` sets how long a try can take (15), and
-`--keep` leaves the folders for a look at them.
+`.exe` file of OpenCode. `--tasks a,b` does only some tasks, and `--tasks 'hard-*'` the ones that begin with
+`hard-`. `--minutes` sets how long a try can take (15), and `--keep` leaves the folders for a look at them.
 
 - **Chance is large.** The same agent can do a task once and fail the next time. The comparison says whether a
   difference is more than that. Three tries show large differences only, so use ten before you decide about a
