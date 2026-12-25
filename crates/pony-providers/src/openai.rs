@@ -1,5 +1,7 @@
 //! The OpenAI Chat Completions API, which most other services and local servers speak too.
 
+mod effort;
+
 use std::{
     collections::HashMap,
     sync::{
@@ -18,6 +20,7 @@ use reqwest::{RequestBuilder, Response, StatusCode, header};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::effort::Levels;
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
     mend, model_info, server_context, server_file, server_slots,
@@ -38,6 +41,7 @@ pub struct OpenAi {
     listed: Mutex<HashMap<String, Listed>>,
     /// Whether the server is a llama-server, which has fields of its own.
     is_llama: AtomicBool,
+    levels: Levels,
 }
 
 impl OpenAi {
@@ -58,6 +62,7 @@ impl OpenAi {
             client,
             listed: Mutex::default(),
             is_llama: AtomicBool::new(false),
+            levels: Levels::default(),
         })
     }
 
@@ -73,6 +78,48 @@ impl OpenAi {
         match &self.key {
             Some(key) => request.bearer_auth(key),
             None => request,
+        }
+    }
+
+    /// Sends a request with the effort that the server takes.
+    async fn answer(
+        &self,
+        request: &ModelRequest<'_>,
+        mut body: Value,
+    ) -> Result<Response, ProviderError> {
+        if self.base_url == BASE_URL {
+            return self.post(&body).await;
+        }
+        let (model, effort) = (request.model, request.effort);
+        let first = self.levels.first(model, effort);
+        let mut level = first;
+        loop {
+            level.set(&mut body, &self.base_url, effort);
+            let error = match self.post(&body).await {
+                Ok(response) => {
+                    if level != first {
+                        self.levels.remember(model, effort, level);
+                    }
+                    return Ok(response);
+                }
+                Err(error) => error,
+            };
+            level = level.after(effort, &error).ok_or(error)?;
+        }
+    }
+
+    async fn post(&self, body: &Value) -> Result<Response, ProviderError> {
+        let call = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "text/event-stream")
+            .body(body.to_string());
+        let sent = self.authorize(call).send().await;
+        let response = sent.map_err(|error| connection_error(&error))?;
+        match response.status().is_success() {
+            true => Ok(response),
+            false => Err(status_error(response).await),
         }
     }
 
@@ -127,17 +174,7 @@ impl Provider for OpenAi {
                 body[name.as_str()] = value;
             }
         }
-        let call = self
-            .client
-            .post(format!("{}/chat/completions", self.base_url))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "text/event-stream")
-            .body(body.to_string());
-        let sent = self.authorize(call).send().await;
-        let mut response = sent.map_err(|error| connection_error(&error))?;
-        if !response.status().is_success() {
-            return Err(status_error(response).await);
-        }
+        let mut response = self.answer(&request, body).await?;
         let mut reply = Reply::default();
         let mut buffer = Vec::new();
         loop {
@@ -283,7 +320,7 @@ fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Va
         body[name] = max.into();
     }
     request.tuning.add_to(&mut body);
-    // Other servers can reject optional fields.
+    // Other servers can refuse it, so `answer` sees to them.
     if first_party && is_reasoning_model(request.model) {
         body["reasoning_effort"] = match request.effort {
             Effort::Max => "xhigh",
