@@ -344,8 +344,8 @@ The time can be `daily 09:00`, `weekdays 09:00`, `mon,thu 09:00`, `every 2h`, `t
   to a week later. A task does not start again while its last run still works or needs your answer.
 - Nobody may be there to answer questions, so choose a mode that fits. In `ask`, the session waits for you
   at the first command that needs approval.
-- The background process runs the tasks, so the computer has to be on and awake, and you have to be signed
-  in. With tasks, the app lets Pony start when you sign in. If you only use the terminal, start `pony`
+- The background process runs the tasks, so the computer has to be on and
+  [awake](#keep-the-computer-awake), and you have to be signed in. With tasks, the app lets Pony start when you sign in. If you only use the terminal, start `pony`
   once after a restart.
 - Pony keeps the last 20 runs of a task in the list, and archives the sessions of older ones.
 
@@ -398,7 +398,7 @@ the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
 The Android app shows the sessions of your computer. You can start one in a folder that already has a
 session, read along, answer, allow or refuse what the agent asks, stop it, and look at the changes and
 files. It tells you when an agent needs you or is done. All work stays on the computer, which has to be
-on and awake.
+on and [awake](#keep-the-computer-awake).
 
 1. Install the APK from the [latest release](https://github.com/tymcsky/pony/releases/latest) on the phone, or
    build it as [apps/android](apps/android) says.
@@ -422,6 +422,16 @@ of that session, so treat a paired phone like a key.
 To save the battery, the app is only connected while you look at it or while an agent works, for up to
 an hour. Otherwise it looks about every 15 minutes, so news about work that began at the computer can be
 that late.
+
+### Keep the computer awake
+
+A computer that sleeps cannot be reached from the phone, and runs no scheduled tasks. Turn on **Keep this
+computer awake** under Phone in the settings of the desktop app, and it does not fall asleep by itself while
+the app is open, also minimized. The screen can still turn off. It is off until you turn it on, and the app
+remembers it. When you close the app, the computer sleeps as usual.
+
+The computer still sleeps if you choose that yourself or close a laptop. On battery, Windows can also end it
+after a while. On Linux it needs systemd, which may then also refuse when you choose to sleep.
 
 ## Settings
 
