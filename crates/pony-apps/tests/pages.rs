@@ -156,6 +156,23 @@ async fn a_form_can_be_used_and_errors_are_seen() {
     assert!(error.unwrap_err().contains("called \"Pay\""));
 }
 
+/// Its frames come late, as on a slow computer.
+const SLOW: &str = r##"<!doctype html><script>
+    const next = requestAnimationFrame;
+    window.requestAnimationFrame = draw => setTimeout(() => next(draw), 1000);
+    requestAnimationFrame(() => document.documentElement.style.background = "#d01010");</script>"##;
+
+#[tokio::test]
+async fn a_page_has_drawn_before_the_first_look() {
+    if find_browser().is_none() {
+        return;
+    }
+    let folder = Folder::new(&[("slow.html", SLOW)]);
+    let mut page = folder.open("slow.html").await;
+    let picture = look(&mut page).await.picture.unwrap().describe();
+    assert!(picture.contains("red"), "{picture}");
+}
+
 const GAME: &str = r##"<!doctype html><style>body{margin:0}</style>
     <canvas id="c" width="800" height="600"></canvas><script>
     let early = ""; c.requestPointerLock().catch(e => early = e.name);

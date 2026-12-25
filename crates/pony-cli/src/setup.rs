@@ -378,6 +378,7 @@ impl Session {
         let hidden = hidden_variables(&self.settings);
         let agents = &self.settings.agents;
         ThreadConfig {
+            version: crate::VERSION.into(),
             server: self.server.clone(),
             other_servers: self.other_servers.clone(),
             store: self.folders.store(),

@@ -33,6 +33,8 @@ const WORLD: &str = "pony";
 const LOAD_TIME: Duration = Duration::from_secs(20);
 /// How long a page may go on changing before it is looked at anyway.
 const SETTLE_TIME: Duration = Duration::from_millis(2500);
+/// How long a new page may take to draw.
+const FRAMES_TIME: Duration = Duration::from_secs(3);
 const LOOK_TIME: Duration = Duration::from_secs(8);
 const SCRIPT_TIME: Duration = Duration::from_secs(20);
 /// A picture of a 3D page can take a while, because the processor draws it.
@@ -197,7 +199,21 @@ impl Page {
             self.state.lock().unwrap().add(message);
         }
         self.settle().await;
+        self.wait_for_frames().await;
         Ok(())
+    }
+
+    /// Waits until a new page has drawn something. On a slow computer, a game can take a while for
+    /// that. If it does not draw in time, the picture shows what there is.
+    async fn wait_for_frames(&self) {
+        // What is drawn in the first frame is only there for sure in the second one.
+        let frames = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))\
+                      .then(() => 0)";
+        let request = json!({"expression": frames, "awaitPromise": true});
+        let _ = self
+            .caller
+            .call_for("Runtime.evaluate", request, FRAMES_TIME)
+            .await;
     }
 
     /// Waits until the page stops changing, or for a moment if it never does, as in a game.

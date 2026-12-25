@@ -217,6 +217,7 @@ impl Fixture {
         let shell = Shell::detect();
         let home = self.dir.path().join("home");
         ThreadConfig {
+            version: "1.2.3 (abc)".into(),
             server: Server {
                 provider: self.script.clone(),
                 lane: Arc::default(),
@@ -1548,6 +1549,36 @@ async fn a_picture_that_the_server_refuses_does_not_end_the_conversation() {
     let requests = f.requests();
     let counts: Vec<_> = requests.iter().map(|r| with_pictures(r)).collect();
     assert_eq!(counts, [0, 1, 0, 0]);
+}
+
+#[tokio::test]
+async fn a_file_that_was_read_last_stays_when_old_results_go() {
+    let names: Vec<String> = (0..8).map(|n| format!("{n}.txt")).collect();
+    let read = |name: &String| ("read_file", json!({"path": name}));
+    let mut steps: Vec<_> = names[..5]
+        .iter()
+        .map(|n| Step::Call(vec![read(n)]))
+        .collect();
+    steps.extend((0..3).map(|n| Step::Call(vec![("glob", json!({"pattern": format!("{n}*")}))])));
+    steps.push(Step::Call(names[5..].iter().map(read).collect()));
+    steps.push(Step::Say("Done."));
+    let f = Fixture::new(steps);
+    for name in &names {
+        let text = format!("this is {name}\n").repeat(300);
+        std::fs::write(f.root.join(name), text).unwrap();
+    }
+    let config = ThreadConfig {
+        model: "true-size-14000".into(),
+        ..f.config()
+    };
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Work on them.");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let last = f.requests().pop().unwrap();
+    for old in [2, 4, 6] {
+        assert!(texts(&last[old])[0].contains("was dropped"), "{old}");
+    }
+    assert!(texts(&last[10])[0].contains("this is 4.txt"));
 }
 
 #[tokio::test]

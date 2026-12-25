@@ -14,9 +14,7 @@ use pony_protocol::{
     model::{Block, Message, Role},
     new_id,
 };
-use pony_providers::{
-    ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info, shorten_reasoning,
-};
+use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info};
 use pony_tools::{APP_TOOLS, Access, Prepared, Running, Tool, ToolOutput, clip};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
@@ -28,6 +26,7 @@ use super::{
     auto::Checked,
     finish::{Finish, Looks},
     offer::Offers,
+    old::Old,
     own_turns::OwnTurns,
     pictures,
     steer::{App, Course, Done, REPORT, Steer},
@@ -68,14 +67,6 @@ const MAX_RECENT_BYTES: usize = 24_000;
 /// Models with less room than this get less at once, in results and for their own replies.
 const SMALL_CONTEXT: u64 = 100_000;
 const MIN_RESULT_BYTES: usize = 4_000;
-/// How many of the last steps keep their results when old ones are dropped.
-const KEPT_STEPS: usize = 4;
-/// An old result that is shorter than this stays.
-const SHORT_OLD_BYTES: usize = 400;
-/// How much of the end of an old thought stays.
-const KEPT_THOUGHT_BYTES: usize = 500;
-const DROPPED: &str = "[This old result was dropped to make room. Make the call again only if you \
-                       need it again.]";
 
 pub struct Worker {
     pub session_id: String,
@@ -345,11 +336,24 @@ impl Worker {
     }
 
     /// Makes room without a summary, which would cost time and details. First the results of old
-    /// calls go, and what the model said and thought about them stays. If that is not enough, only
-    /// the ends of its old thoughts stay too. Returns whether there is room now. The session file
-    /// keeps everything.
+    /// calls go, without those of the files that the model read last, and what it said and thought
+    /// about them stays. If that is not enough, these files go too, and then its old thoughts, apart
+    /// from their ends. Returns whether there is room now. The session file keeps everything.
     fn drop_old_parts(&mut self, results: &[Block]) -> bool {
-        self.drop_old(results, false) || (self.may_shorten() && self.drop_old(results, true))
+        let limit = self.shared.limit.lock().unwrap().unwrap_or_default();
+        // With four bytes for each token, this is an eighth of the room.
+        let kept_files = usize::try_from(limit / 2).unwrap_or(usize::MAX);
+        let with_files = Old {
+            kept_files,
+            thoughts: false,
+        };
+        let with_thoughts = Old {
+            kept_files: 0,
+            thoughts: true,
+        };
+        self.drop_old(results, with_files)
+            || self.drop_old(results, Old::default())
+            || (self.may_shorten() && self.drop_old(results, with_thoughts))
     }
 
     /// Whether the server takes back thoughts that are not as the model wrote them.
@@ -359,12 +363,12 @@ impl Worker {
         server.is_ok_and(|(server, _)| server.provider.limits_thinking())
     }
 
-    fn drop_old(&mut self, results: &[Block], thoughts: bool) -> bool {
+    fn drop_old(&mut self, results: &[Block], old: Old) -> bool {
         let Some(limit) = *self.shared.limit.lock().unwrap() else {
             return false;
         };
         // The text has at least one token for four bytes, more or less.
-        let tokens = old_parts(&mut self.messages, thoughts, false) as u64 / 4;
+        let tokens = old.size(&self.messages) as u64 / 4;
         // Dropping a little would only bring this back a step later, and the server has to read
         // the conversation again each time.
         let before = self.used;
@@ -373,7 +377,7 @@ impl Worker {
             self.used = before;
             return false;
         }
-        old_parts(&mut self.messages, thoughts, true);
+        old.drop_from(&mut self.messages);
         self.publish();
         self.steer.forget_results();
         let message = "Dropped old parts of the conversation to make room".to_owned();
@@ -1675,44 +1679,4 @@ impl Streamed {
             shared.hub.emit(Event::ItemCompleted { item });
         }
     }
-}
-
-/// How many bytes the results before the last few steps have, apart from short texts, and with
-/// `thoughts` also most of what the model thought there. With `drop`, they go.
-fn old_parts(messages: &mut [Message], thoughts: bool, drop: bool) -> usize {
-    let has_results = |message: &Message| {
-        let mut blocks = message.content.iter();
-        blocks.any(|block| matches!(block, Block::ToolResult { .. }))
-    };
-    let steps = messages.iter().filter(|message| has_results(message));
-    let old = steps.count().saturating_sub(KEPT_STEPS);
-    let end = messages.iter().enumerate().filter(|(_, m)| has_results(m));
-    let end = end.take(old).last().map_or(0, |(index, _)| index + 1);
-    let mut bytes = 0;
-    for message in &mut messages[..end] {
-        if thoughts {
-            bytes += shorten_reasoning(message, KEPT_THOUGHT_BYTES, drop);
-        }
-        for block in &mut message.content {
-            let Block::ToolResult { text, image, .. } = block else {
-                continue;
-            };
-            let is_long = text.len() > SHORT_OLD_BYTES;
-            if is_long {
-                bytes += text.len() - DROPPED.len();
-            }
-            if image.is_some() {
-                // The caller counts four bytes for each token.
-                bytes += pictures::TOKENS as usize * 4;
-            }
-            if drop {
-                match image.take() {
-                    _ if is_long => *text = DROPPED.into(),
-                    Some(_) => text.push_str(pictures::DROPPED),
-                    None => {}
-                }
-            }
-        }
-    }
-    bytes
 }

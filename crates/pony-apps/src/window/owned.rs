@@ -10,6 +10,10 @@ use windows::{
         Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT, WPARAM},
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                TH32CS_SNAPPROCESS,
+            },
             SystemInformation::GetSystemTimeAsFileTime,
             Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
@@ -25,7 +29,7 @@ const HANDOVER: Duration = Duration::from_secs(6);
 #[derive(Clone, Default)]
 pub struct Owned {
     pub processes: Vec<u32>,
-    /// The window of another program that this one handed its work to.
+    /// The window of a program outside the group that this one started or handed its work to.
     pub handed: Option<isize>,
 }
 
@@ -81,6 +85,18 @@ impl Before {
         None
     }
 
+    /// A new window of a program that one of these processes started, but that Windows did not put into
+    /// their group. That is so for some programs of the Store. The shell can wait for such a program
+    /// until its window is closed.
+    pub fn new_from(&self, processes: &[u32]) -> Option<isize> {
+        let mut new = visible();
+        new.retain(|window| self.is_new(*window));
+        new.into_iter().find(|window| {
+            let parent = parent_of(process_of(HWND(*window as *mut _)));
+            parent.is_some_and(|parent| processes.contains(&parent))
+        })
+    }
+
     fn is_new(&self, window: isize) -> bool {
         if self.windows.contains(&window) {
             return false;
@@ -122,6 +138,26 @@ fn is_cloaked(window: HWND) -> bool {
     let known =
         unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut reason).cast(), size) };
     known.is_ok() && reason != 0
+}
+
+/// Which process started another one.
+fn parent_of(process: u32) -> Option<u32> {
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `entry` has the size that it names and can be written to, and the handle is closed here.
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut more = Process32FirstW(all, &mut entry);
+        while more.is_ok() && entry.th32ProcessID != process {
+            more = Process32NextW(all, &mut entry);
+        }
+        // It was valid, so this cannot fail.
+        let _ = CloseHandle(all);
+        more.ok()?;
+    }
+    Some(entry.th32ParentProcessID)
 }
 
 /// When a process started.
@@ -201,4 +237,26 @@ pub fn area_of(window: HWND) -> RECT {
     // SAFETY: `area` can be written to.
     let _ = unsafe { GetWindowRect(window, &mut area) };
     area
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    #[test]
+    fn the_parent_of_a_process_is_known() {
+        // It waits for input.
+        let mut child = Command::new("cmd.exe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let parent = parent_of(child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(parent, Some(std::process::id()));
+        assert_eq!(parent_of(u32::MAX), None);
+    }
 }

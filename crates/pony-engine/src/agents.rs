@@ -82,6 +82,7 @@ impl Kind {
 
 /// What agents take over from their parent.
 struct Base {
+    version: String,
     server: Server,
     other_servers: OtherServers,
     store: Store,
@@ -220,6 +221,7 @@ impl Agents {
             !NOT_FOR_AGENTS.contains(&name.as_str()) && !TOOL_NAMES.contains(&name.as_str())
         };
         let base = Base {
+            version: config.version.clone(),
             server: config.server.clone(),
             other_servers: config.other_servers.clone(),
             store: config.store.clone(),
@@ -692,6 +694,7 @@ impl Agents {
             .with_sandbox(sandbox.is_some());
         let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
+            version: base.version.clone(),
             server: base.server.clone(),
             other_servers: base.other_servers.clone(),
             store: base.store.clone(),
