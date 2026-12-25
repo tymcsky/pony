@@ -288,7 +288,8 @@ impl SearchFiles {
         }
         if output.len() > max {
             output.push_str(
-                "[There are more matches. Narrow the search with path or glob, or set files_only.]\n",
+                "[There are more matches. Narrow the search with path or glob, or set files_only. To \
+                 count or compare them, write a short script and run it.]\n",
             );
         }
         ToolOutput::ok(output)

@@ -198,6 +198,10 @@ fn utf16(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+/// From how many more parts on a model should not read a file to its end. A small one would, until its
+/// conversation is full of lines that say the same.
+const MANY_PARTS: usize = 5;
+
 fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
     let total = text.lines().count();
     if total == 0 {
@@ -220,11 +224,20 @@ fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str)
         }
     }
     if last < total {
+        let rest: usize = text.lines().skip(last).map(|line| line.len() + 1).sum();
+        let next = match rest / max.max(1) {
+            parts @ MANY_PARTS.. => format!(
+                "The rest would take about {parts} more calls, so do not read it all. Find lines with \
+                 grep. To count, compare or sort them, write a short script and run it."
+            ),
+            _ => format!(
+                "For more, continue with offset {}, or search the file with grep.",
+                last + 1
+            ),
+        };
         writeln!(
             output,
-            "[These are lines {offset} to {last} of {total}. For more, continue with offset {}, or \
-             search the file with grep.]",
-            last + 1
+            "[These are lines {offset} to {last} of {total}. {next}]"
         )
         .unwrap();
     }
@@ -326,6 +339,16 @@ mod tests {
             project.call(&ReadFile, input).await.text,
             "2500\tline 2500\n"
         );
+    }
+
+    #[test]
+    fn a_file_with_very_many_lines_is_for_a_script() {
+        let text = "req-1 connection taken\n".repeat(1000);
+        let start = number_lines(&text, 1, MAX_LINES, 2_000, "a.log");
+        assert!(start.contains("write a short script"), "{start}");
+        // The end is worth reading.
+        let end = number_lines(&text, 900, 10, 2_000, "a.log");
+        assert!(end.contains("continue with offset 910"), "{end}");
     }
 
     #[tokio::test]
