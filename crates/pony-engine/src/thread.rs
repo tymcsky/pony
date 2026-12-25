@@ -54,7 +54,7 @@ use aside::SideChat;
 use asker::Asker;
 use finish::Looks;
 use hub::Hub;
-use offer::Offers;
+use offer::{Offers, describe_again};
 use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
@@ -488,6 +488,9 @@ impl Thread {
         }
         let closing = CancellationToken::new();
         let asker = Arc::new(Asker::new(&config));
+        if resumed {
+            describe_again(&mut meta.tools, &config.tools);
+        }
         // The tools of a session stay the same, except for this one: a session that joined a project
         // later saves its artifacts there too.
         let mut offered = config.tools.iter().map(|tool| tool.spec());

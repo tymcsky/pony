@@ -14,6 +14,7 @@ mod github;
 mod hang;
 mod input;
 mod kept;
+mod missing;
 mod outcome;
 pub mod paths;
 mod plan;

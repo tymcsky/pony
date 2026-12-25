@@ -223,6 +223,31 @@ async fn commands_that_use_the_tools_of_the_project_are_checked() {
 }
 
 #[tokio::test]
+async fn logs_in_the_projects_own_folder_are_checked() {
+    let f = Fixture::new(Vec::new());
+    let own = f.root.join(".pony");
+    std::fs::create_dir_all(&own).unwrap();
+    let own = own.display();
+    f.script.steps.lock().unwrap().extend([
+        shell(&format!("echo x > \"{own}/check.txt\"")),
+        Step::Say("ALLOW"),
+        shell(&format!("echo x > \"{own}/config.toml\"")),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("check it");
+    let approval = client.approval().await;
+    assert!(
+        approval.detail.contains("config.toml"),
+        "{}",
+        approval.detail
+    );
+    assert!(f.root.join(".pony/check.txt").exists());
+    client.decide(&approval.id, Decision::Deny { reason: None });
+    client.turn().await;
+}
+
+#[tokio::test]
 async fn an_unclear_answer_is_asked_for_again() {
     let f = Fixture::new(vec![
         shell("sort a.txt -o a.txt"),

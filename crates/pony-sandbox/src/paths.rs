@@ -34,6 +34,10 @@ pub fn closed(text: &str, profile: &str, open: &[String]) -> Option<String> {
             });
             let path = &rest[..end.unwrap_or(rest.len())];
             let path = path.trim_end_matches(['.', ':', '/']);
+            // PowerShell shortens long paths, so that they no longer say where a file is.
+            if path.contains("...") {
+                continue;
+            }
             if !is_inside(path, &profile) || open.iter().any(|folder| is_in(path, folder)) {
                 continue;
             }
@@ -87,6 +91,7 @@ mod tests {
             r"error: could not compile C:\Users\Ada\.cargo\registry\x.rs:3".into(),
             r"error: C:\Users\Adam\x is not found".into(),
             r"error: C:\Users\Ada is not found".into(),
+            r"ObjectNotFound: (C:\Users\Ada\...ble_console.exe:String) []".into(),
         ] {
             assert_eq!(find(&text), None, "{text}");
         }

@@ -1,6 +1,7 @@
 //! What each request starts with: the system prompt and the tools. They are saved with the session
 //! and stay the same, so that the server need not read the conversation again. Only the part about
-//! agents is left out while the model works without them.
+//! agents is left out while the model works without them, and another version of Pony describes its
+//! tools anew.
 
 use std::sync::{
     Arc,
@@ -8,6 +9,7 @@ use std::sync::{
 };
 
 use pony_protocol::model::ToolSpec;
+use pony_tools::Tool;
 
 use super::turn::Worker;
 use crate::{Agents, agents::TOOL_NAMES, prompt};
@@ -55,6 +57,16 @@ impl Offers {
     }
 }
 
+/// Another version of Pony may have saved the session. Its tools stay, but the model has to know how
+/// they work now. If nothing changed, the server need not read the conversation again.
+pub fn describe_again(specs: &mut [ToolSpec], tools: &[Arc<dyn Tool>]) {
+    for now in tools.iter().map(|tool| tool.spec()) {
+        if let Some(spec) = specs.iter_mut().find(|spec| spec.name == now.name) {
+            *spec = now;
+        }
+    }
+}
+
 impl Worker {
     /// The agents, unless the model works without them.
     pub fn agents(&self) -> Option<&Arc<Agents>> {
@@ -84,5 +96,29 @@ impl Worker {
                 false => prompt::NO_AGENTS.into(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pony_tools::{Shell, builtin};
+
+    use super::*;
+
+    #[test]
+    fn a_resumed_session_describes_its_tools_as_they_are_now() {
+        let tools = builtin(&Shell::detect(), None);
+        let now: Vec<_> = tools.iter().map(|tool| tool.spec()).collect();
+        let mut saved = vec![now[1].clone(), now[0].clone()];
+        saved[0].description = "As it was in an older version".into();
+        saved.push(ToolSpec {
+            name: "gone".into(),
+            ..now[0].clone()
+        });
+        describe_again(&mut saved, &tools);
+        // The order stays, no tool is added, and one that no longer exists is left alone.
+        let names: Vec<_> = saved.iter().map(|spec| &*spec.name).collect();
+        assert_eq!(names, [&*now[1].name, &*now[0].name, "gone"]);
+        assert_eq!(saved[0].description, now[1].description);
     }
 }

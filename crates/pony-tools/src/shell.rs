@@ -17,7 +17,7 @@ use crate::{
     downloads::Downloads,
     foreground::{self, Waited},
     hang::{self, Watch},
-    outcome, parse,
+    missing, outcome, parse,
     process::End,
     screen,
 };
@@ -261,8 +261,14 @@ fn and_then(script: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// What to tell the model about why a command failed, if its output shows that.
+pub(crate) fn failure_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
+    // The sandbox looks like the cause of a wrong name too.
+    missing::hint(context, output).or_else(|| sandbox_hint(context, outside, output))
+}
+
 /// What to tell the model if the output of a command looks as if the sandbox was in the way.
-pub(crate) fn sandbox_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
+fn sandbox_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
     let sandbox = context.sandbox.as_ref().filter(|_| !outside)?;
     if sandbox.breaks_system_tls() && is_tls_failure(output) {
         return Some(
@@ -633,7 +639,7 @@ impl Action for Run {
         }
         let changes = context.report_changes(&known).unwrap_or_default();
         let hint = |text: &str| {
-            let hint = sandbox_hint(context, self.outside, text);
+            let hint = failure_hint(context, self.outside, text);
             hint.map_or(String::new(), |hint| format!("\n{hint}"))
         };
         let note = match waited {

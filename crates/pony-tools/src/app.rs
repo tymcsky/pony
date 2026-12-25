@@ -18,7 +18,7 @@ use tokio::{net::TcpStream, sync::Mutex, time::sleep};
 use crate::{
     Access, Action, Background, Prepared, Running, Tool, ToolContext, ToolOutput, clip, parse,
     paths,
-    shell::{self, sandbox_hint, without_colors},
+    shell::{self, failure_hint, without_colors},
     web::site,
 };
 
@@ -493,7 +493,7 @@ impl Open {
             let (printed, end) = context.background.peek(id)?;
             let shown = clip(printed.trim(), MAX_LOG_BYTES);
             if let Some(end) = end {
-                let hint = sandbox_hint(context, self.outside, &printed);
+                let hint = failure_hint(context, self.outside, &printed);
                 let hint = hint.map_or(String::new(), |hint| format!("\n{hint}"));
                 return Err(format!(
                     "The server ended ({end}). It printed:\n{shown}{hint}"

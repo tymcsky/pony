@@ -142,7 +142,7 @@ the mode that you chose last for one, unless its project has its own.
 The sandbox keeps commands in the project on Windows after `pony sandbox --setup`, as long as the
 settings open no `hosts`, `network` or `write` folders. Then `accept-edits` runs builds, tests and
 scripts without asking. It still asks before a command that leaves the sandbox, uses Git for more
-than looking, or names `.git`, `.pony` or a file that usually holds secrets. `/undo` takes back what
+than looking, or names `.git`, `.pony` (apart from logs in it) or a file that usually holds secrets. `/undo` takes back what
 commands change in the project, except for files that Git ignores. To be asked about every command,
 add the rule `ask = ["shell"]`.
 
@@ -158,7 +158,8 @@ building, testing, or installing the project's packages. You are asked if a call
 pushes, publishes, changes something outside the project, could send data away, or is not what you
 asked for, and also if the check gives no clear answer twice. Your `ask` and `deny` rules, files that
 usually hold secrets, and `.git` and `.pony` are never left to it, except for commands that use the
-project's folder for downloaded [tools](#projects), and changes to files in it. It is a model and can be wrong, so
+project's folder for downloaded [tools](#projects), changes to files in it, and commands on what programs
+printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. It is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
 request. On a local server it takes the place of a conversation for a moment, so give the server
 [room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
