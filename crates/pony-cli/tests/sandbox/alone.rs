@@ -127,22 +127,11 @@ fn programs_without_limits_cannot_be_opened() {
     let own = one.works(&format!(
         "$p = Get-Process -Id {own_command}; {open}; exit 0"
     ));
-    // Says whose process it was, if one could be opened.
-    let running = Command::new("powershell")
-        .args(["-NoProfile", "-Command"])
-        .arg(
-            "Get-CimInstance Win32_Process -Filter \"Name = 'pony.exe' or Name = 'powershell.exe'\" | \
-             ForEach-Object { \"$($_.ProcessId) of $($_.ParentProcessId) by \" + \
-             (Invoke-CimMethod $_ GetOwner).User + \": $($_.CommandLine)\" }",
-        )
-        .output()
-        .unwrap();
     for child in [&mut same, &mut other] {
         child.kill().unwrap();
         child.wait().unwrap();
     }
-    let running = String::from_utf8_lossy(&running.stdout);
-    assert_eq!(seen, "", "{running}");
+    assert_eq!(seen, "");
     assert_eq!(others, "");
     // Otherwise the attempts above would fail for another reason.
     assert!(own.contains("process") && own.contains("thread"), "{own}");

@@ -187,10 +187,9 @@ fn token(project: &str, alone: bool, shared: &[&PathBuf]) -> io::Result<Token> {
         sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)?
     };
 
-    let mut rules = format!("D:(A;;GA;;;SY)(A;;GA;;;{user})");
-    for sid in &allowed {
-        rules.push_str(&format!("(A;;GA;;;{sid})"));
-    }
+    // The logon session is not named here. Windows gives the sandbox users the one of the person too,
+    // so a command could then take over the programs of other projects.
+    let rules = format!("D:(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{project})");
     if alone {
         // Lets the programs of a command use each other's pipes, see [`pool`].
         allowed.push(user);
