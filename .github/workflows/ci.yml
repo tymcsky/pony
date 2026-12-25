@@ -66,10 +66,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           netsh wfp show filters file=filters.xml | Out-Null
           if (Select-String -Quiet 'Pony sandbox' filters.xml) { throw 'a firewall rule is left' }
-          if (Get-LocalUser | Where-Object Name -like 'pony-*') { throw 'the user is left' }
+          if (Get-LocalUser | Where-Object Name -like 'pony-*') { throw 'a user is left' }
+          if (Get-LocalGroup | Where-Object Name -like 'pony-*') { throw 'the group is left' }
           $hidden = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
-          if ((Get-Item $hidden -ErrorAction Ignore).Property -like 'pony-*') { throw 'the registry value is left' }
-          if (Test-Path "$env:LOCALAPPDATA\Pony") { throw 'the saved password is left' }
+          if ((Get-Item $hidden -ErrorAction Ignore).Property -like 'pony-*') { throw 'a registry value is left' }
+          if (Test-Path "$env:LOCALAPPDATA\Pony") { throw 'the saved passwords are left' }
       - run: cargo build --release --locked
         if: github.ref == 'refs/heads/main'
       - uses: actions/upload-artifact@v7

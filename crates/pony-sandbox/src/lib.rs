@@ -171,6 +171,12 @@ impl Sandbox {
         }
     }
 
+    /// Why programs in the sandbox cannot read each other's output, if they cannot. On Windows, that
+    /// takes a user of its own for each project.
+    pub fn pipe_problem(&self) -> Option<&str> {
+        self.system.pipes().err()
+    }
+
     /// The hosts that commands can reach although the network is off.
     pub fn hosts(&self) -> &[String] {
         match cfg!(windows) && self.blocks_network() {

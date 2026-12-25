@@ -10,6 +10,10 @@ use std::{
 
 use tempfile::TempDir;
 
+#[cfg(windows)]
+#[path = "sandbox/alone.rs"]
+mod alone;
+
 struct Project {
     dir: TempDir,
 }
@@ -477,7 +481,15 @@ fn windows_services_do_not_start_programs_outside() {
     let Some(project) = Project::new() else {
         return;
     };
+    // A service that starts a program for a command could leave out its limits. Signed-in users may
+    // write here, so only the limits keep the program from it.
+    let grant = Command::new("icacls")
+        .arg(project.path("other"))
+        .args(["/grant", "*S-1-5-11:(OI)(CI)M"])
+        .output();
+    assert!(grant.unwrap().status.success());
     let new = project.path("other/new.txt").display().to_string();
+    project.run(&format!("Set-Content '{new}' x"));
     let name = format!("pony-test-{}", std::process::id());
     project.run(&format!(
         "schtasks /create /f /tn {name} /sc once /st 00:00 /tr \"cmd /c echo x > '{new}'\"; \

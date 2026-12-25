@@ -655,7 +655,7 @@ deleting something in `.pony` from inside the sandbox, because that cannot work.
 
 | System | Method | Network |
 |---|---|---|
-| Windows | a restricted token, and a Windows user of its own after the setup | off after `pony sandbox --setup` |
+| Windows | a restricted token, and a Windows user for each project after the setup | off after `pony sandbox --setup` |
 | Linux, WSL2 | [bubblewrap](https://github.com/containers/bubblewrap), which you may have to install | off |
 | macOS | Seatbelt | off |
 
@@ -684,6 +684,8 @@ command in it. If there is no sandbox, Pony says so when it starts.
 - On Windows, curl, PowerShell and Cargo cannot open secure connections in the sandbox, because Windows
   does not offer its own encryption there. Pony tells the model to run such a download outside, which
   asks you first. Git, Node.js, npm and Python work.
+- On Windows, some programs cannot read the output of programs that they start until you run the setup
+  below. Node.js is one of them, so `npm test` and many build tools stop with `spawn EPERM`.
 - On Windows, Pony adds entries to the permissions of the project and of tool folders such as
   `.cargo`. They belong to identities that only Pony's sandbox uses. The first command in a project
   waits for this.
@@ -706,9 +708,13 @@ pony sandbox --setup
 This shows what it changes and asks before it starts. Windows then asks for the approval of an
 administrator, which has to be the user who runs Pony. It is needed once.
 
-- It adds a Windows user, `pony-` and eight characters, hidden from the sign-in screen. Commands run
-  as this user, and firewall rules named "Pony sandbox" keep it off the network. Nobody else is
-  affected.
+- It adds 17 Windows users and a group, all named `pony-` and eight characters, and hides them from the
+  sign-in screen. Commands run as these users, and firewall rules named "Pony sandbox" keep them off the
+  network. Nobody else is affected.
+- Each project gets one of the users for itself, so that its programs can work with each other while
+  other projects stay closed. When a project is deleted, its user is free again. More than 16
+  projects share the last user. There, Node.js cannot read the output of other programs.
+- If you ran the setup with an older Pony, run it again to get these users. `pony sandbox` tells you.
 - Pony tests the block each time it starts. If it does not work, `pony doctor` and `/sandbox` say
   why.
 - Commands can still connect to programs on your computer at port 49152 and above, which Windows

@@ -1,5 +1,5 @@
-//! The one-time setup that needs an administrator: a Windows user for commands, and firewall rules
-//! for that user.
+//! The one-time setup that needs an administrator: Windows users for commands, and firewall
+//! rules for these users.
 
 use std::{
     env,
@@ -10,11 +10,15 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MEMBER_IN_ALIAS, HANDLE},
+    Foundation::{
+        ERROR_ALIAS_EXISTS, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_MEMBER_IN_ALIAS,
+        ERROR_NO_SUCH_ALIAS, HANDLE,
+    },
     NetworkManagement::NetManagement::{
-        LOCALGROUP_MEMBERS_INFO_0, NERR_UserExists, NERR_UserNotFound, NetLocalGroupAddMembers,
-        NetUserAdd, NetUserDel, NetUserSetInfo, UF_DONT_EXPIRE_PASSWD, UF_PASSWD_CANT_CHANGE,
-        UF_SCRIPT, USER_INFO_1, USER_INFO_1003, USER_PRIV_USER,
+        LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_0, NERR_GroupExists, NERR_GroupNotFound,
+        NERR_UserExists, NERR_UserNotFound, NetLocalGroupAdd, NetLocalGroupAddMembers,
+        NetLocalGroupDel, NetUserAdd, NetUserDel, NetUserSetInfo, UF_DONT_EXPIRE_PASSWD,
+        UF_PASSWD_CANT_CHANGE, UF_SCRIPT, USER_INFO_1, USER_INFO_1003, USER_PRIV_USER,
     },
     Security::{
         LookupAccountNameW, LookupAccountSidW, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
@@ -30,8 +34,9 @@ use windows_sys::Win32::{
 };
 
 use super::{
-    Handle, Sid, account::Account, check, check_code, command_line, filters, identity, information,
-    sid_text, wide,
+    Handle, Sid,
+    account::{Account, Accounts},
+    check, check_code, command_line, filters, identity, information, sid_text, wide,
 };
 use crate::HELPER;
 
@@ -39,6 +44,8 @@ use crate::HELPER;
 const HIDDEN: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList";
 const USERS: &str = "S-1-5-32-545";
+/// How many projects can have a user of their own.
+const OWN_USERS: usize = 16;
 
 fn own_token() -> io::Result<Handle> {
     let mut token: HANDLE = null_mut();
@@ -59,7 +66,7 @@ fn is_elevated() -> io::Result<bool> {
     Ok(unsafe { (*elevation.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated != 0 })
 }
 
-/// The name of the sandbox user. Each person who uses the computer gets another one.
+/// The name of the shared sandbox user. The other names start with it. Each person who uses the computer gets another one.
 fn user_name(own_sid: &str) -> String {
     let last = identity(std::path::Path::new(own_sid));
     let number: u32 = last
@@ -71,34 +78,47 @@ fn user_name(own_sid: &str) -> String {
     format!("pony-{number:08x}")
 }
 
+/// The names of the users that belong to one project each.
+fn own_names(name: &str) -> impl Iterator<Item = String> {
+    (1..=OWN_USERS).map(move |number| format!("{name}-{number:02}"))
+}
+
+fn group_name(name: &str) -> String {
+    format!("{name}-all")
+}
+
 /// What the setup changes, for the person to read before they approve it.
 pub fn describe(remove: bool) -> io::Result<String> {
     let name = user_name(&own_sid()?);
     Ok(match remove {
         false => format!(
-            "This lets Pony keep commands off the network. As administrator, it changes three \
-             things in Windows:\n\n  \
-             1. It adds a local Windows user, {name}, with a random password. The user is no\n     \
-             administrator. Commands run as this user.\n  \
-             2. It hides {name} from the sign-in screen, with a value in the registry under\n     \
+            "This lets Pony keep commands off the network, and each project apart from the \
+             others. As\nadministrator, it changes three things in Windows:\n\n  \
+             1. It adds local Windows users with random passwords: {name}, and {name}-01 to\n     \
+             {name}-{OWN_USERS}, which belong to one project each. They are no administrators.\n     \
+             Commands run as these users. The group {group} holds all of them.\n  \
+             2. It hides them from the sign-in screen, with values in the registry under\n     \
              HKLM\\{HIDDEN}\n  \
-             3. It adds {count} firewall rules named \"Pony sandbox\". They apply only to {name}: it\n     \
-             cannot reach the network or be reached from it. Your own programs are not affected.\n\n\
+             3. It adds {count} firewall rules named \"Pony sandbox\". They apply only to these\n     \
+             users: they cannot reach the network or be reached from it. Your own programs are\n     \
+             not affected.\n\n\
              One gap stays: Windows still looks up names for commands, so a command could hide a \
              little\ndata in the name of a site.\n\n\
-             Without administrator rights, it also saves the password, encrypted for your Windows \
-             user, in\n%LOCALAPPDATA%\\Pony\\sandbox. When you use Pony in a project, {name} gets \
-             access to that project\nand to installed development tools such as .cargo.\n\n\
+             Without administrator rights, it also saves the passwords, encrypted for your Windows \
+             user, in\n%LOCALAPPDATA%\\Pony\\sandbox. When you use Pony in a project, one of the \
+             users gets access to that\nproject, and the group to installed development tools such \
+             as .cargo.\n\n\
              To undo all of this, run `pony sandbox --remove`.",
             count = filters::COUNT,
+            group = group_name(&name),
         ),
         true => format!(
             "This undoes `pony sandbox --setup`. As administrator, it removes:\n\n  \
-             1. the firewall rules named \"Pony sandbox\" that apply to {name}\n  \
-             2. the registry value that hides {name} from the sign-in screen\n  \
-             3. the Windows user {name}\n\n\
-             It also deletes the saved password, and removes {name} from the permissions of your \
-             folders.\nCommands can use the network again after this."
+             1. the firewall rules named \"Pony sandbox\" that apply to the users below\n  \
+             2. the registry values that hide them from the sign-in screen\n  \
+             3. the Windows users {name} and {name}-01 to {name}-{OWN_USERS}, and their group\n\n\
+             It also deletes the saved passwords, and removes these users from the permissions of \
+             your folders.\nCommands can use the network again after this."
         ),
     })
 }
@@ -181,37 +201,105 @@ pub fn run(remove: bool, person: Option<OsString>) -> io::Result<i32> {
 
 fn apply(remove: bool, person: &str) -> io::Result<()> {
     let name = user_name(person);
-    let step = |what: &'static str| {
-        move |error: io::Error| io::Error::other(format!("cannot {what}: {error}"))
-    };
     if remove {
-        // The rules go last, so that the user never exists without them.
-        let sid = lookup(&name).ok();
-        show(&name).map_err(step("change the sign-in screen"))?;
-        delete_user(&name).map_err(step("delete the Windows user"))?;
-        if let Some(sid) = sid {
-            filters::remove(&sid).map_err(step("remove the firewall rules"))?;
-        }
-        return Account::forget().map_err(step("delete the saved password"));
+        return take_back(&name);
     }
-    let password = password()?;
-    add_user(&name, &password).map_err(step("add the Windows user"))?;
-    let result = (|| {
-        let sid = lookup(&name).map_err(step("find the Windows user"))?;
-        filters::add(&sid).map_err(step("add the firewall rules"))?;
-        hide(&name).map_err(step("change the sign-in screen"))?;
-        let account = Account {
-            sid,
-            name: name.clone(),
-            password,
-        };
-        account.save().map_err(step("save the password"))
-    })();
+    let result = set_up(&name);
     if result.is_err() {
         // Leave nothing behind that does not work.
-        let _ = apply(true, person);
+        let _ = take_back(&name);
     }
     result
+}
+
+fn step(what: &'static str) -> impl Fn(io::Error) -> io::Error {
+    move |error| io::Error::other(format!("cannot {what}: {error}"))
+}
+
+fn set_up(name: &str) -> io::Result<()> {
+    let shared = account(name)?;
+    let own = own_names(name).map(|name| account(&name));
+    let own = own.collect::<io::Result<Vec<_>>>()?;
+    let all = || [&shared].into_iter().chain(&own);
+    let group = add_group(&group_name(name), all()).map_err(step("add the group"))?;
+    let sids: Vec<_> = all().map(|account| account.sid.as_str()).collect();
+    filters::add(&sids).map_err(step("add the firewall rules"))?;
+    for account in all() {
+        hide(&account.name).map_err(step("change the sign-in screen"))?;
+    }
+    let accounts = Accounts {
+        shared,
+        group: Some(group),
+        own,
+    };
+    accounts.save().map_err(step("save the passwords"))
+}
+
+fn account(name: &str) -> io::Result<Account> {
+    let password = password()?;
+    add_user(name, &password).map_err(step("add a Windows user"))?;
+    Ok(Account {
+        sid: lookup(name).map_err(step("find a Windows user"))?,
+        name: name.into(),
+        password,
+    })
+}
+
+fn take_back(name: &str) -> io::Result<()> {
+    // The rules go last, so that no user ever exists without them.
+    let sid = lookup(name).ok();
+    for name in own_names(name).chain([name.into()]) {
+        show(&name).map_err(step("change the sign-in screen"))?;
+        delete_user(&name).map_err(step("delete a Windows user"))?;
+    }
+    delete_group(&group_name(name)).map_err(step("delete the group"))?;
+    if let Some(sid) = sid {
+        filters::remove(&sid).map_err(step("remove the firewall rules"))?;
+    }
+    Accounts::forget().map_err(step("delete the saved passwords"))
+}
+
+/// Adds the group of all sandbox users, and says what its identifier is.
+fn add_group<'a>(name: &str, members: impl Iterator<Item = &'a Account>) -> io::Result<String> {
+    let text = wide(name);
+    let about = wide("The users that run commands for Pony. Remove: pony sandbox --remove");
+    let info = LOCALGROUP_INFO_1 {
+        lgrpi1_name: text.as_ptr().cast_mut(),
+        lgrpi1_comment: about.as_ptr().cast_mut(),
+    };
+    // SAFETY: the structure has the layout that the level stands for, and lives until the call
+    // returns.
+    let code = unsafe { NetLocalGroupAdd(null(), 1, (&raw const info).cast(), null_mut()) };
+    if ![NERR_GroupExists, ERROR_ALIAS_EXISTS].contains(&code) {
+        check_code(code)?;
+    }
+    for member in members {
+        add_member(&text, &Sid::parse(&member.sid)?)?;
+    }
+    lookup(name)
+}
+
+/// Adds a user to a group, whose name ends with a zero.
+fn add_member(group: &[u16], user: &Sid) -> io::Result<()> {
+    let member = LOCALGROUP_MEMBERS_INFO_0 {
+        lgrmi0_sid: user.get(),
+    };
+    let member = (&raw const member).cast();
+    // SAFETY: the structure has the layout that the level stands for, and lives until the call
+    // returns.
+    match unsafe { NetLocalGroupAddMembers(null(), group.as_ptr(), 0, member, 1) } {
+        ERROR_MEMBER_IN_ALIAS => Ok(()),
+        code => check_code(code),
+    }
+}
+
+fn delete_group(name: &str) -> io::Result<()> {
+    // SAFETY: the name ends with a zero.
+    let code = unsafe { NetLocalGroupDel(null(), wide(name).as_ptr()) };
+    match [NERR_GroupNotFound, ERROR_NO_SUCH_ALIAS].contains(&code) {
+        true => Ok(()),
+        false => check_code(code),
+    }
 }
 
 /// 32 random characters, with all the kinds that a password policy can ask for.
@@ -268,15 +356,7 @@ fn add_user(name: &str, password: &str) -> io::Result<()> {
             &mut domain_len,
             &mut kind,
         ))?;
-        let user = Sid::parse(&lookup_wide(&name)?)?;
-        let member = LOCALGROUP_MEMBERS_INFO_0 {
-            lgrmi0_sid: user.get(),
-        };
-        let member = (&raw const member).cast();
-        match NetLocalGroupAddMembers(null(), text.as_ptr(), 0, member, 1) {
-            ERROR_MEMBER_IN_ALIAS => Ok(()),
-            code => check_code(code),
-        }
+        add_member(&text, &Sid::parse(&lookup_wide(&name)?)?)
     }
 }
 

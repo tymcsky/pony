@@ -19,6 +19,10 @@ impl System {
         match *self {}
     }
 
+    pub fn pipes(&self) -> Result<(), &str> {
+        match *self {}
+    }
+
     pub fn prepare(&self, _: &Options, _: &Path, _: &[PathBuf]) -> io::Result<()> {
         match *self {}
     }

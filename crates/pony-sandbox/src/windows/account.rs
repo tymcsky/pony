@@ -35,7 +35,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{Handle, Local, check, command_line, standard_handles, wide};
+use super::{ALONE, Handle, Local, User, check, command_line, guard, pool, standard_handles, wide};
 use crate::HELPER;
 
 /// Holds the command for the second Pony. Windows allows only a short command line there.
@@ -43,12 +43,23 @@ pub const COMMAND: &str = "PONY_SANDBOX_COMMAND";
 /// How long the check of the network block may take.
 const CHECK_TIME: Duration = Duration::from_secs(20);
 
-/// What `pony sandbox --setup` leaves behind.
+/// A Windows user that commands run as.
 #[derive(Clone, Debug)]
 pub struct Account {
     pub sid: String,
     pub name: String,
     pub password: String,
+}
+
+/// What `pony sandbox --setup` leaves behind.
+#[derive(Clone, Debug)]
+pub struct Accounts {
+    /// For projects that have no user of their own.
+    pub shared: Account,
+    /// The group that all the users are in. Older setups made neither the group nor `own`.
+    pub group: Option<String>,
+    /// Each is for one project, see [`super::pool`].
+    pub own: Vec<Account>,
 }
 
 /// The folder for the password. Commands cannot read it, and the file is encrypted as well.
@@ -62,7 +73,7 @@ fn file() -> io::Result<PathBuf> {
     Ok(folder()?.join("user"))
 }
 
-impl Account {
+impl Accounts {
     /// `None` if the setup was not done.
     pub fn load() -> io::Result<Option<Self>> {
         let data = match fs::read(file()?) {
@@ -71,33 +82,70 @@ impl Account {
             Err(error) => return Err(error),
         };
         let text = String::from_utf8(protect(&data, false)?).map_err(io::Error::other)?;
+        let accounts = Self::read(&text);
+        let damaged = || io::Error::other("the saved sandbox user is damaged");
+        accounts.ok_or_else(damaged).map(Some)
+    }
+
+    fn read(text: &str) -> Option<Self> {
         let mut lines = text.lines().map(str::to_owned);
-        match (lines.next(), lines.next(), lines.next()) {
-            (Some(sid), Some(name), Some(password)) => Ok(Some(Account {
-                sid,
-                name,
-                password,
-            })),
-            _ => Err(io::Error::other("the saved sandbox user is damaged")),
+        let shared = Account::read(&mut lines)?;
+        let group = lines.next();
+        let own = std::iter::from_fn(|| Account::read(&mut lines)).collect();
+        Some(Accounts { shared, group, own })
+    }
+
+    fn text(&self) -> String {
+        let mut text = self.shared.text();
+        if let Some(group) = &self.group {
+            text.push_str(&format!("{group}\n"));
+            text.extend(self.own.iter().map(Account::text));
         }
+        text
+    }
+
+    /// Every user and group that Pony may have given access to a folder.
+    pub fn identities(&self) -> Vec<&str> {
+        let own = self.own.iter().map(|account| account.sid.as_str());
+        [self.shared.sid.as_str()]
+            .into_iter()
+            .chain(self.group.as_deref())
+            .chain(own)
+            .collect()
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let text = format!("{}\n{}\n{}\n", self.sid, self.name, self.password);
         fs::create_dir_all(folder()?)?;
-        fs::write(file()?, protect(text.as_bytes(), true)?)
+        fs::write(file()?, protect(self.text().as_bytes(), true)?)
     }
 
     pub fn forget() -> io::Result<()> {
-        match fs::remove_file(file()?) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        let folder = folder()?;
+        let lists = pool::FILES.map(|name| folder.join(name));
+        for file in [file()?].into_iter().chain(lists) {
+            match fs::remove_file(file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
         }
         // Only if nothing else is in them.
-        let folder = folder()?;
         let _ = fs::remove_dir(&folder);
         let _ = folder.parent().map(fs::remove_dir);
         Ok(())
+    }
+}
+
+impl Account {
+    fn read(lines: &mut impl Iterator<Item = String>) -> Option<Self> {
+        Some(Account {
+            sid: lines.next()?,
+            name: lines.next()?,
+            password: lines.next()?,
+        })
+    }
+
+    fn text(&self) -> String {
+        format!("{}\n{}\n{}\n", self.sid, self.name, self.password)
     }
 }
 
@@ -134,14 +182,15 @@ fn protect(data: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
 
 /// Tries to connect from inside the sandbox to a port of this computer. `Ok` means that Windows
 /// refused it, as it should.
-pub fn check_block(program: &Path, identity: &str) -> Result<(), String> {
+pub fn check_block(program: &Path, user: &User, identity: &str) -> Result<(), String> {
     // Any port below the ones that commands may use will do.
     let listener =
         (20_000..21_000).find_map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok());
     let listener = listener.ok_or("no port is free for a test")?;
     let port = listener.local_addr().map_err(|error| error.to_string())?;
     let mut command = Command::new(program);
-    command.args([HELPER, "--as-user", identity]).arg(program);
+    command.args([HELPER, "--as-user", &user.account.name, identity]);
+    command.arg(program);
     command.args([HELPER, "--connect", &port.port().to_string()]);
     if let Some(windows) = env::var_os("SystemRoot") {
         command.current_dir(windows);
@@ -189,13 +238,23 @@ pub fn connect(port: Option<OsString>) -> io::Result<i32> {
     }
 }
 
-/// Starts Pony again as the sandbox user, to run a command there, and waits for it.
-pub fn launch(identity: &OsStr, args: impl Iterator<Item = OsString>) -> io::Result<i32> {
-    let account = Account::load()?;
-    let account = account.ok_or_else(|| io::Error::other("the sandbox user is not set up"))?;
+/// Starts Pony again as a sandbox user, given by its name, to run a command there, and waits for it.
+pub fn launch(
+    user: &OsStr,
+    identity: &OsStr,
+    args: impl Iterator<Item = OsString>,
+) -> io::Result<i32> {
+    let missing = || io::Error::other("the sandbox user is not set up");
+    let accounts = Accounts::load()?.ok_or_else(missing)?;
+    let alone = accounts.shared.name.as_str() != user;
+    let mut all = [accounts.shared].into_iter().chain(accounts.own);
+    let account = all.find(|account| account.name.as_str() == user);
+    let account = account.ok_or_else(missing)?;
     let command = String::from_utf16(&command_line(args)).map_err(io::Error::other)?;
     let program = env::current_exe()?;
-    let words = [program.as_os_str(), OsStr::new(HELPER), identity];
+    let mut words = vec![program.as_os_str(), OsStr::new(HELPER)];
+    words.extend(alone.then_some(OsStr::new(ALONE)));
+    words.push(identity);
     let mut line = command_line(words.into_iter().map(OsString::from));
     line.push(0);
 
@@ -241,6 +300,10 @@ pub fn launch(identity: &OsStr, args: impl Iterator<Item = OsString>) -> io::Res
             TerminateProcess(child.0, 1);
             return Err(error);
         }
+        if alone && let Err(error) = guard::close(&child) {
+            TerminateProcess(child.0, 1);
+            return Err(error);
+        }
         ResumeThread(main.0);
         WaitForSingleObject(child.0, INFINITE);
         let mut code = 0;
@@ -267,5 +330,38 @@ fn job() -> io::Result<Handle> {
             size_of_val(&limits) as u32,
         ))?;
         Ok(job)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(name: &str) -> Account {
+        Account {
+            sid: format!("sid of {name}"),
+            name: name.into(),
+            password: "x".into(),
+        }
+    }
+
+    #[test]
+    fn saved_users_can_be_read_again() {
+        let accounts = Accounts {
+            shared: account("all"),
+            group: Some("group".into()),
+            own: vec![account("a"), account("b")],
+        };
+        let read = Accounts::read(&accounts.text()).unwrap();
+        assert_eq!(read.identities(), accounts.identities());
+        assert_eq!(read.own[1].name, "b");
+        assert!(Accounts::read("a\nb\n").is_none());
+    }
+
+    #[test]
+    fn the_file_of_an_older_setup_still_works() {
+        let read = Accounts::read(&account("all").text()).unwrap();
+        assert_eq!(read.shared.name, "all");
+        assert!(read.group.is_none() && read.own.is_empty());
     }
 }

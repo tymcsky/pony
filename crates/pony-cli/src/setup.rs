@@ -693,8 +693,8 @@ pub fn sandbox_setup(folders: &Folders, remove: bool, yes: bool) -> anyhow::Resu
     match remove {
         true => println!("Done. Commands can use the network again."),
         false => println!(
-            "Done. Commands have no network in every Pony that you start from now on. Check it \
-             with `pony sandbox`."
+            "Done. Commands have no network in every Pony that you start from now on, and each \
+             project has a Windows user of its own. Check it with `pony sandbox`."
         ),
     }
     Ok(())
@@ -731,6 +731,8 @@ pub fn sandbox(folders: &Folders, command: &str) -> anyhow::Result<ExitCode> {
         }
         if let Some(problem) = sandbox.network_problem() {
             println!("To change that: {problem}.");
+        } else if let Some(problem) = sandbox.pipe_problem() {
+            println!("Some programs, such as Node.js, cannot read each other's output: {problem}.");
         }
         if !settings.sandbox.enabled {
             println!("Your settings turn it off.");

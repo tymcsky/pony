@@ -86,9 +86,13 @@ pub async fn run(folders: &Folders) -> anyhow::Result<ExitCode> {
     let skills = Skills::load(&folders.home, user.as_deref(), &folders.root);
     if settings.sandbox.enabled {
         match setup::open_sandbox(folders, &settings, &skills, None) {
-            Ok(sandbox) if sandbox.blocks_network() => {
-                report.good("sandbox", "limits files and the network");
-            }
+            Ok(sandbox) if sandbox.blocks_network() => match sandbox.pipe_problem() {
+                None => report.good("sandbox", "limits files and the network"),
+                Some(problem) => {
+                    let limits = "limits files and the network, but also programs such as Node.js";
+                    report.weak("sandbox", format!("{limits}: {problem}"));
+                }
+            },
             Ok(sandbox) => {
                 let reason = sandbox.network_problem().unwrap_or("the settings allow it");
                 let text = format!("limits files, but not the network: {reason}");
