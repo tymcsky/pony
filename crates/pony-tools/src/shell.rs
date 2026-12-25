@@ -631,10 +631,11 @@ impl Action for Run {
                 .background
                 .start(command, self.title, guard, downloads);
             return match started {
-                Ok(id) => ToolOutput::ok(format!(
-                    "Started as background command {id}. {}",
-                    context.background.how_to_wait()
-                )),
+                Ok(id) => {
+                    let how = sign_in::after_start(&self.command, context)
+                        .unwrap_or_else(|| context.background.how_to_wait().into());
+                    ToolOutput::ok(format!("Started as background command {id}. {how}"))
+                }
                 Err(message) => ToolOutput::error(message),
             };
         }

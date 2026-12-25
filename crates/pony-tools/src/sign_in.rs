@@ -10,6 +10,8 @@ const NO_ACCOUNT: [&str; 4] = [
     "gh auth login",
     "bad credentials",
 ];
+/// The command that signs the person in, which is also in the title of its background command.
+const SIGN_IN: &str = "gh auth login";
 /// What Git says if a server does not let it in.
 const NOT_LET_IN: [&str; 5] = [
     "could not read username",
@@ -20,6 +22,26 @@ const NOT_LET_IN: [&str; 5] = [
 ];
 /// What Git says if it does not know whose name belongs on a commit.
 const NO_NAME: [&str; 2] = ["please tell me who you are", "author identity unknown"];
+
+/// What the person does, and how the model waits for it. Models stop a sign-in that takes long, and then
+/// the person confirms a code that nobody waits for any more.
+fn how_to_wait(context: &ToolContext) -> String {
+    format!(
+        "Give the person the code and the link https://github.com/login/device, and say that after \
+         entering the code they also have to press Authorize. The code is valid for 15 minutes. Until \
+         the command ends, do not stop it or start another one, because that makes their code \
+         worthless. {}",
+        context.background.how_to_wait()
+    )
+}
+
+/// What to tell the model about a command that it has just started in the background.
+pub(crate) fn after_start(script: &str, context: &ToolContext) -> Option<String> {
+    starts_sign_in(script).then(|| {
+        let wait = how_to_wait(context);
+        format!("Read the code with background_output and wait_seconds 5. {wait}")
+    })
+}
 
 /// Why a command cannot work in the sandbox. `None` if nothing speaks against it.
 pub(crate) fn problem(script: &str, context: &ToolContext) -> Option<String> {
@@ -62,35 +84,58 @@ pub(crate) fn hint(context: &ToolContext, outside: bool, output: &str) -> Option
                 .into(),
         );
     }
-    says(&NO_ACCOUNT).then(|| {
-        format!(
+    if !says(&NO_ACCOUNT) {
+        return None;
+    }
+    let jobs = context.background.list();
+    let running = jobs
+        .iter()
+        .find(|job| job.end.is_none() && job.title.contains(SIGN_IN));
+    Some(match running {
+        Some(job) => format!(
+            "[The sign-in still waits for the person, as background command {}. {}]",
+            job.id,
+            how_to_wait(context)
+        ),
+        None => format!(
             "[gh has no account that works here. Start `gh auth login --hostname github.com \
-             --git-protocol https --web` with background{apart}, read the code with \
-             background_output, and give the person the code and the link. They confirm it in their \
-             browser. Leave the command running until it ends by itself, because it saves the account \
-             at its end. Do not look for saved passwords or tokens instead.]"
-        )
+             --git-protocol https --web` with background{apart}. The person confirms it in their \
+             browser. Do not look for saved passwords or tokens instead.]"
+        ),
     })
 }
 
 /// Whether a command runs `gh` for something that needs an account.
 pub(crate) fn uses_account(script: &str) -> bool {
-    commands(script).iter().any(|words| {
+    // Not `-h`, which is short for `--hostname` in `gh auth`.
+    let only_tells = |arg: &String| ["--version", "version", "--help", "help"].contains(&&**arg);
+    let calls = calls_of_gh(script);
+    calls
+        .iter()
+        .any(|args| !args.is_empty() && !args.iter().any(only_tells))
+}
+
+fn starts_sign_in(script: &str) -> bool {
+    let calls = calls_of_gh(script);
+    calls
+        .iter()
+        .any(|args| args.starts_with(&["auth".into(), "login".into()]))
+}
+
+/// What a script passes to `gh`, for each time that it runs it.
+fn calls_of_gh(script: &str) -> Vec<Vec<String>> {
+    let args = |words: Vec<String>| {
         let words = match &words[..] {
             // PowerShell: `$user = gh api user`
             [name, equals, rest @ ..] if name.starts_with('$') && equals == "=" => rest,
             words => words,
         };
-        let [program, args @ ..] = words else {
-            return false;
-        };
+        let (program, args) = words.split_first()?;
         let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
-        let name = name.to_lowercase();
-        // Not `-h`, which is short for `--hostname` in `gh auth`.
-        let only_tells =
-            |arg: &String| ["--version", "version", "--help", "help"].contains(&&**arg);
-        matches!(&*name, "gh" | "gh.exe") && !args.is_empty() && !args.iter().any(only_tells)
-    })
+        let is_gh = matches!(&*name.to_lowercase(), "gh" | "gh.exe");
+        is_gh.then(|| args.to_vec())
+    };
+    commands(script).into_iter().filter_map(args).collect()
 }
 
 /// The words of each command in a script. This only has to find programs, so it knows no more of the
@@ -187,6 +232,33 @@ mod tests {
         assert!(text.contains("before you ask them"), "{text}");
     }
 
+    #[tokio::test]
+    async fn a_sign_in_that_runs_is_left_alone() {
+        let project = Project::new(&[]);
+        let signed_out = "You are not logged into any GitHub hosts. To log in, run: gh auth login";
+        let before = hint(&project.context, true, signed_out).unwrap();
+        assert!(before.contains("Start `gh auth login"), "{before}");
+
+        // It only waits, as gh does, so that the test needs no network.
+        let shell = RunCommand::new(&project.context.shell, None);
+        let wait = json!({"command": "sleep 60 # gh auth login", "background": true});
+        assert!(!project.call(&shell, wait).await.is_error);
+        let text = hint(&project.context, true, signed_out).unwrap();
+        assert!(text.contains("background command 1"), "{text}");
+        assert!(!text.contains("Start `gh"), "{text}");
+        project.context.background.stop(1).unwrap();
+        project.context.background.wait(1).await;
+        assert_eq!(hint(&project.context, true, signed_out), Some(before));
+
+        let started = after_start(
+            "gh auth login --hostname github.com --web",
+            &project.context,
+        )
+        .unwrap();
+        assert!(started.contains("press Authorize"), "{started}");
+        assert_eq!(after_start("gh auth status", &project.context), None);
+    }
+
     #[test]
     fn a_missing_account_or_name_is_explained() {
         let project = Project::new(&[]);
@@ -194,7 +266,7 @@ mod tests {
         let signed_out =
             "You are not logged into any GitHub\r\nhosts. To log in, run: gh auth login";
         let text = hint(signed_out).unwrap();
-        assert!(text.contains("--web` with background,"), "{text}");
+        assert!(text.contains("--web` with background."), "{text}");
         let text = hint("Author identity unknown\n\n*** Please tell me who you are.").unwrap();
         assert!(text.contains("users.noreply.github.com"), "{text}");
         assert_eq!(hint("Logged in to github.com account ada"), None);
