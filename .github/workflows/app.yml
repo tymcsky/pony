@@ -3,7 +3,7 @@ name: Desktop app
 on:
   push:
     branches: [main]
-    paths: ["apps/**", "crates/**", "Cargo.*", ".github/workflows/app.yml"]
+    paths: ["apps/**", "crates/**", "evals/**", "Cargo.*", ".github/workflows/app.yml"]
   # Pull requests are not checked for now. To check a branch, choose it under Actions > Desktop app.
   workflow_dispatch:
   # A release runs it too.
@@ -33,7 +33,7 @@ jobs:
           cache-dependency-path: apps/ui/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: node --test scripts/notices.test.mjs
+      - run: node --test scripts/notices.test.mjs evals/evals.test.mjs
         working-directory: .
       - run: npm run build
 

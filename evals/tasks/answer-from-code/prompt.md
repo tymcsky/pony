@@ -1,0 +1,1 @@
+How long does the client wait in all, in milliseconds, before it gives up on a server that never answers, with the settings that this project uses in production? Count the requests and the pauses between them. Write only the number to answer.txt, and change nothing else.

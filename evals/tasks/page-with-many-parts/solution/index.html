@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>To do</title>
+<form id="form"><input id="new"><button id="add">Add</button></form>
+<ul id="list"></ul>
+<p><span id="left"></span> left <button id="clear">Clear done</button></p>
+<script>
+const find = (id) => document.getElementById(id);
+let tasks = JSON.parse(localStorage.getItem("tasks") || "[]");
+function show() {
+  localStorage.setItem("tasks", JSON.stringify(tasks));
+  find("left").textContent = tasks.filter((task) => !task.done).length;
+  find("list").replaceChildren(...tasks.map((task) => {
+    const item = document.createElement("li");
+    const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: task.done });
+    box.onchange = () => { task.done = box.checked; show(); };
+    const remove = Object.assign(document.createElement("button"), { textContent: "Delete" });
+    remove.onclick = () => { tasks = tasks.filter((other) => other !== task); show(); };
+    item.append(box, task.text, remove);
+    return item;
+  }));
+}
+find("form").onsubmit = (event) => {
+  event.preventDefault();
+  const text = find("new").value.trim();
+  if (text) tasks.push({ text, done: false });
+  find("new").value = "";
+  show();
+};
+find("clear").onclick = () => { tasks = tasks.filter((task) => !task.done); show(); };
+show();
+</script>
+</html>
