@@ -9,7 +9,7 @@
 use std::{io, ptr::null_mut};
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE},
     Security::{
         DACL_SECURITY_INFORMATION, SetKernelObjectSecurity, SetTokenInformation,
         TOKEN_ADJUST_DEFAULT, TOKEN_DEFAULT_DACL, TokenDefaultDacl,
@@ -86,10 +86,13 @@ fn close_thread(id: u32, closed: &Local) -> io::Result<()> {
     let thread = unsafe { OpenThread(THREAD_WRITE_DAC, 0, id) };
     if thread.is_null() {
         let error = io::Error::last_os_error();
-        // It ended since the list was made.
-        return match error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-            true => Ok(()),
-            false => Err(error),
+        return match error.raw_os_error().map(|code| code as u32) {
+            // It ended since the list was made.
+            Some(ERROR_INVALID_PARAMETER) => Ok(()),
+            // Windows added it after the default changed, so it is closed already. The owner of any
+            // other thread can always open it for this.
+            Some(ERROR_ACCESS_DENIED) => Ok(()),
+            _ => Err(error),
         };
     }
     set(&Handle(thread), closed)
