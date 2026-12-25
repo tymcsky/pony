@@ -6,6 +6,7 @@
 pub mod anthropic;
 mod catalog;
 mod describe;
+mod mend;
 pub mod openai;
 
 use async_trait::async_trait;

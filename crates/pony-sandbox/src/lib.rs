@@ -163,6 +163,12 @@ impl Sandbox {
         cfg!(windows) && !self.blocks_network()
     }
 
+    /// Whether programs cannot write to a pipe that has the usual permissions of the system. On Windows,
+    /// those name the user, and not an identity that a restricted program has.
+    pub fn breaks_pipes(&self) -> bool {
+        cfg!(windows)
+    }
+
     /// Why commands can use the network, although the settings do not allow it.
     pub fn network_problem(&self) -> Option<&str> {
         match self.options.network {

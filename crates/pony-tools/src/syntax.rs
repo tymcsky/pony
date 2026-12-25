@@ -1,0 +1,159 @@
+//! Finds syntax errors in a file right after a change. The model then hears about them in the result of
+//! its edit, and not only when it runs the program, if it does that at all.
+
+use std::path::Path;
+
+use tree_sitter::{Language, Node, Parser};
+
+/// Larger files are often generated, and take a while.
+const MAX_BYTES: usize = 500_000;
+const MAX_SHOWN: usize = 3;
+const MAX_LINE: usize = 160;
+/// Real code is not nested deeper, and a text made of brackets must not use up the stack.
+const MAX_DEPTH: usize = 500;
+
+/// Describes the syntax errors that a change brought into a file. A file that had some before is left
+/// alone, because it probably uses something that the grammar does not know.
+pub fn new_errors(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<String> {
+    let language = language(path)?;
+    let errors = errors(&language, after)?;
+    if errors.is_empty() || before.is_some_and(|before| !is_fine(&language, before)) {
+        return None;
+    }
+    Some(format!(
+        "[This file now seems to have a syntax error. Fix it next, unless your next edit completes the \
+         change or you are sure that it is right:]\n{}\n",
+        errors.join("\n")
+    ))
+}
+
+fn is_fine(language: &Language, text: &[u8]) -> bool {
+    errors(language, text).is_some_and(|errors| errors.is_empty())
+}
+
+fn language(path: &Path) -> Option<Language> {
+    let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ending.as_str() {
+        "py" | "pyi" => tree_sitter_python::LANGUAGE.into(),
+        "js" | "mjs" | "cjs" | "jsx" => tree_sitter_javascript::LANGUAGE.into(),
+        "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "rs" => tree_sitter_rust::LANGUAGE.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "java" => tree_sitter_java::LANGUAGE.into(),
+        "cs" => tree_sitter_c_sharp::LANGUAGE.into(),
+        "gd" => tree_sitter_gdscript::LANGUAGE.into(),
+        "json" => tree_sitter_json::LANGUAGE.into(),
+        _ => return None,
+    })
+}
+
+/// The first errors. `None` if the text cannot be checked.
+fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
+    if text.len() > MAX_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(text).ok()?;
+    let mut parser = Parser::new();
+    parser.set_language(language).ok()?;
+    let tree = parser.parse(text, None)?;
+    let mut found = Vec::new();
+    collect(tree.root_node(), text, 0, &mut found);
+    Some(found)
+}
+
+fn collect(node: Node, text: &str, depth: usize, found: &mut Vec<String>) {
+    if !node.has_error() || found.len() == MAX_SHOWN || depth == MAX_DEPTH {
+        return;
+    }
+    if node.is_missing() {
+        // The parser notices it at the next word, which can be some lines further down.
+        let end = text[..node.start_byte()].trim_end().len();
+        found.push(described(
+            text,
+            end,
+            &format!("\"{}\" is missing", node.kind()),
+        ));
+        return;
+    }
+    let before = found.len();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect(child, text, depth + 1, found);
+    }
+    // An error inside says more than the part around it.
+    if node.is_error() && found.len() == before {
+        found.push(described(text, node.start_byte(), "unexpected text"));
+    }
+}
+
+fn described(text: &str, at: usize, what: &str) -> String {
+    let number = text[..at].matches('\n').count() + 1;
+    let line = text.lines().nth(number - 1).unwrap_or_default();
+    let line: String = line.trim().chars().take(MAX_LINE).collect();
+    format!("line {number}: {what}: {line}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(name: &str, before: Option<&str>, after: &str) -> Option<String> {
+        new_errors(Path::new(name), before.map(str::as_bytes), after.as_bytes())
+    }
+
+    #[test]
+    fn errors_are_found_in_each_language() {
+        for (name, good, bad) in [
+            (
+                "a.py",
+                "def f(x):\n    return x\n",
+                "def f(x:\n    return x\n",
+            ),
+            ("a.js", "const f = (x) => x;\n", "const f = (x => { x;\n"),
+            ("a.ts", "let a: number = 1;\n", "let a: number = ;\n"),
+            ("a.tsx", "const a = <b>hi</b>;\n", "const a = <b>hi;\n"),
+            (
+                "a.rs",
+                "fn main() { let a = 1; }\n",
+                "fn main() { let a = ; }\n",
+            ),
+            (
+                "a.go",
+                "package a\n\nfunc f() {}\n",
+                "package a\n\nfunc f( {}\n",
+            ),
+            ("A.java", "class A { int a; }\n", "class A { int a }\n"),
+            ("A.cs", "class A { int a; }\n", "class A { int a = ; }\n"),
+            ("a.gd", "func f():\n\tpass\n", "func f(:\n\tpass\n"),
+            ("a.json", "{\"a\": [1]}\n", "{\"a\": [1}\n"),
+        ] {
+            assert_eq!(check(name, None, good), None, "{name}");
+            let error = check(name, Some(good), bad);
+            assert!(error.is_some_and(|e| e.contains("line ")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_line_is_named() {
+        let text = "let a = 1;\nfunction f() {\n  return (a;\n}\n";
+        let error = check("a.js", None, text).unwrap();
+        assert!(
+            error.contains("line 3: \")\" is missing: return (a;"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn deep_nesting_does_no_harm() {
+        check("a.js", None, &"(".repeat(100_000));
+        check("a.json", None, &"[".repeat(100_000));
+    }
+
+    #[test]
+    fn what_cannot_be_judged_is_left_alone() {
+        assert_eq!(check("a.txt", None, "((("), None);
+        // It had an error before, so the grammar may be the one that is wrong.
+        assert_eq!(check("a.js", Some("let = ;;)"), "let = ;)"), None);
+    }
+}

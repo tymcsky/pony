@@ -64,7 +64,7 @@ impl Worker {
                 return Checked::Refused("There is no check for this call".into());
             }
         };
-        let call = super::turn::detail(prepared, input);
+        let call = super::turn::calls::detail(prepared, input);
         if call.len() > MAX_CALL_BYTES {
             return Checked::Refused(
                 "The call is too long to be checked, so split it into smaller ones".into(),

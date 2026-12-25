@@ -837,6 +837,9 @@ api_key_env = "OPENROUTER_API_KEY"   # the variable with the key, if the server 
 model = "qwen/qwen3-coder"
 ```
 
+The effort goes to these servers too. If one does not take a level, Pony tries a lower one, and then lets
+the model decide.
+
 Without `base_url`, Pony uses OpenAI itself, with the key from `pony auth login --openai` or
 `OPENAI_API_KEY`. `pony auth login --server <address>` saves a key for another server in the
 system's credential store, so that it needs no variable. These settings only work in `~/.pony/config.toml`, because the server sees
@@ -969,4 +972,5 @@ cargo clippy --all-targets
 | `pony-phone` | the connection between a phone and the background process |
 | `pony-cli` | the `pony` program |
 
-The tests do not use the network or an API key.
+The tests do not use the network or an API key. [evals](evals/README.md) has tasks that do need a model.
+They measure how well Pony works with it, also compared with OpenCode.

@@ -1,6 +1,8 @@
 //! Edits whose old text is not quite what the file has. Small models often get the indentation
-//! wrong or copy the line numbers. If it is clear what they mean, the edit is made anyway, and
+//! wrong, copy the line numbers, or type a plain quote where the file has a curly one. If it is clear what they mean, the edit is made anyway, and
 //! otherwise they see the place that comes closest.
+
+mod signs;
 
 use super::numbered;
 
@@ -9,6 +11,9 @@ const MIN_LETTERS: usize = 8;
 
 /// Replaces `old`, which does not occur in `text` exactly. The error is a message for the model.
 pub fn replace(text: &str, old: &str, new: &str) -> Result<String, String> {
+    if let Some(changed) = signs::replace(text, old, new) {
+        return Ok(changed);
+    }
     if let Some(plain) = without_numbers(old) {
         let new = without_numbers(new).unwrap_or_else(|| new.into());
         return match text.matches(&plain).count() {
@@ -39,10 +44,9 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         let same = pairs.filter(|(line, old)| line.trim() == old.trim());
         same.count()
     };
-    let letters = old.chars().filter(|c| c.is_alphanumeric()).count();
     let mut starts = (0..lines.len()).filter(|start| same(*start) == wanted.len());
     if let (Some(start), None) = (starts.next(), starts.next())
-        && letters >= MIN_LETTERS
+        && letters_in(old) >= MIN_LETTERS
         && let found = &lines[start..start + wanted.len()]
         && let Some(new) = indented(found, &wanted, new)
     {
@@ -69,6 +73,12 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         }
     }
     let advice = "old_text was not found";
+    if letters_in(new) >= MIN_LETTERS && text.contains(new.trim()) {
+        return Err(format!(
+            "{advice}, but new_text is already in the file. If you made this change before, go on \
+             with the next step."
+        ));
+    }
     if best.0 == 0 {
         return Err(format!(
             "{advice}. Find the place with grep, or read the file again, and copy the text exactly."
@@ -81,6 +91,10 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
          numbers:\n{}",
         numbered(&shown, best.1, end)
     ))
+}
+
+fn letters_in(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 /// Gives the new text the indentation of the file, if the old text was off by the same amount in
@@ -157,6 +171,12 @@ mod tests {
         let old = "3\t        start();\n4\t    }";
         let new = replace(FILE, old, "3\t        stop();\n4\t    }").unwrap();
         assert!(new.contains("    if ready {\n        stop();\n    }\n}\n"));
+    }
+
+    #[test]
+    fn an_edit_that_was_made_before_is_named() {
+        let error = replace("let count = 2;\n", "let count = 1;", "let count = 2;").unwrap_err();
+        assert!(error.contains("already in the file"), "{error}");
     }
 
     #[test]
