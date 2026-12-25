@@ -558,7 +558,8 @@ async fn an_edit_that_keeps_failing_does_not_go_on_for_ever() {
     client.say("Change it.");
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { .. }));
-    assert_eq!(f.requests().len(), 8);
+    // It gets one more chance, with a summary in between.
+    assert_eq!(f.requests().len(), 8 + 1 + 7);
 }
 
 #[tokio::test]
@@ -1194,7 +1195,8 @@ async fn a_model_that_goes_in_circles_is_told_and_then_stopped() {
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { .. }));
     let requests = f.requests();
-    assert_eq!(requests.len(), 7);
+    // It gets one more chance, with a summary in between.
+    assert_eq!(requests.len(), 7 + 1 + 7);
     let last = |index: usize| texts(requests[index].last().unwrap()).concat();
     assert!(last(1).contains("a line of text"));
     assert!(last(2).contains("exactly the same") && !last(2).contains("a line of text"));

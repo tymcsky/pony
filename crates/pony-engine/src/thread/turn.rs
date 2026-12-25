@@ -41,6 +41,7 @@ use crate::{
     projects::news::News,
     prompt,
 };
+pub use room::Why;
 
 /// How often in a row a tool call may be cut off by the output limit.
 const MAX_CUT_OFF: u32 = 3;
@@ -125,6 +126,7 @@ impl Worker {
         let mut declined = 0;
         let mut declined_calls = 0;
         let mut rescued = false;
+        let mut started_fresh = false;
         let mut hook_rounds = 0;
         let mut results = Vec::new();
         self.steer.start_turn(self.agents().is_some());
@@ -156,7 +158,8 @@ impl Worker {
                 if !results.is_empty() {
                     self.push(Message::user(std::mem::take(&mut results)))?;
                 }
-                match self.compact(cancel, is_too_long).await {
+                let why = if is_too_long { Why::TooLong } else { Why::Long };
+                match self.compact(cancel, why).await {
                     Ok(TurnStatus::Interrupted) => return Ok(TurnStatus::Interrupted),
                     Ok(_) => {}
                     // There may still be enough room without it.
@@ -191,7 +194,7 @@ impl Worker {
                 Ok(None) => return Ok(TurnStatus::Interrupted),
                 Err(error) if error.too_long && !rescued => {
                     rescued = true;
-                    match self.compact(cancel, true).await? {
+                    match self.compact(cancel, Why::TooLong).await? {
                         TurnStatus::Interrupted => return Ok(TurnStatus::Interrupted),
                         _ => continue,
                     }
@@ -269,6 +272,13 @@ impl Worker {
                     match course {
                         Course::Fine => {}
                         Course::Note(note) => self.notes.push(note),
+                        Course::Stuck if !started_fresh => {
+                            started_fresh = true;
+                            self.push(Message::user(std::mem::take(&mut results)))?;
+                            if self.start_fresh(cancel).await? == TurnStatus::Interrupted {
+                                return Ok(TurnStatus::Interrupted);
+                            }
+                        }
                         Course::Stuck => {
                             self.push(Message::user(results))?;
                             return Err(
@@ -368,6 +378,14 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Lets a model that goes in circles begin again with a summary.
+    async fn start_fresh(&mut self, cancel: &CancellationToken) -> Result<TurnStatus, String> {
+        let message = "The model went in circles, so it starts again with a summary of its work.";
+        self.shared.hub.notice(NoticeLevel::Info, message);
+        self.steer.start_fresh();
+        self.compact(cancel, Why::Circles).await
     }
 
     /// Whether there may be a request for a check, and one more to go on after it.

@@ -169,6 +169,12 @@ impl Steer {
         }
     }
 
+    /// The model begins again after it went in circles.
+    pub fn start_fresh(&mut self) {
+        self.circles = Circles::default();
+        self.failed_edits = None;
+    }
+
     /// Agents are no longer there in the middle of a turn.
     pub fn works_alone(&mut self) {
         self.alone = None;

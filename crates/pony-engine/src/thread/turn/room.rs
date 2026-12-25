@@ -29,6 +29,18 @@ const MAX_TRANSCRIPT_BYTES: usize = 300_000;
 /// How long the last steps are that stay beside a summary, at most.
 const MAX_RECENT_BYTES: usize = 24_000;
 
+/// Why a summary replaces the conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It is getting long, or the person asked for it.
+    Long,
+    /// Not even the request for a summary has room.
+    TooLong,
+    /// The model goes in circles. What it reads there about its last steps leads it to the next round,
+    /// so it goes on without them.
+    Circles,
+}
+
 impl Worker {
     /// Finds out how long a conversation with the current model can be.
     pub async fn find_limit(&mut self) {
@@ -134,18 +146,18 @@ impl Worker {
     }
 
     /// Replaces the conversation with a summary. The model writes it from the conversation itself,
-    /// or, with `is_too_long` or if that fails, from a shortened transcript. If it writes nothing
+    /// or, if there is no room, if it goes in circles, or if that fails, from a shortened transcript. If it writes nothing
     /// then either, the main points of the transcript have to do, so this always makes room as long
     /// as the model can be reached.
     pub async fn compact(
         &mut self,
         cancel: &CancellationToken,
-        is_too_long: bool,
+        why: Why,
     ) -> Result<TurnStatus, String> {
         let message = "Summarizing the conversation".to_owned();
         self.shared.hub.emit(Event::Activity { message });
         let mut requests = Vec::new();
-        if !is_too_long {
+        if why == Why::Long {
             let ask = Block::Text {
                 text: self.ask_for_summary(),
             };
@@ -223,7 +235,10 @@ impl Worker {
             text.push_str(&format!("\nThe person's last message was:\n{last}\n"));
         }
         text.push_str(&self.steer.before());
-        text.push_str(&self.recent());
+        match why {
+            Why::Circles => text.push_str(prompt::START_FRESH),
+            Why::Long | Why::TooLong => text.push_str(&self.recent()),
+        }
         text.push_str(&self.steer.state());
         if let Some(agents) = &self.config.agents {
             text.push_str(&agents.state());

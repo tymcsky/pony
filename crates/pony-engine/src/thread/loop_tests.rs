@@ -63,10 +63,40 @@ async fn a_new_step_in_between_does_not_hide_a_loop() {
         1 => read("a.txt"),
         _ => read("b.txt"),
     });
-    let f = Fixture::new(steps.collect());
+    let mut steps: Vec<_> = steps.collect();
+    // After the first time, the model gets a summary and one more chance.
+    let first = 12;
+    steps[first] = Step::Say("SUMMARY: a.txt and b.txt say nothing.");
+    let f = Fixture::new(steps);
+    let mut client = client(&f);
+    client.say("go");
+    let (status, events) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { .. }));
+    let requests = f.requests();
+    assert!(requests.len() < 25);
+    let is_fresh = |event: &&Event| matches!(event, Event::Compacted { .. });
+    assert_eq!(events.iter().filter(is_fresh).count(), 1);
+    assert_eq!(requests[first + 1].len(), 1);
+    let fresh = last_text(&requests[first + 1]);
+    assert!(
+        fresh.contains("SUMMARY: a.txt") && fresh.contains("took for granted"),
+        "{fresh}"
+    );
+    assert!(
+        fresh.contains("go") && !fresh.contains("<recent>"),
+        "{fresh}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_can_get_out_of_a_loop_with_a_summary() {
+    let read = || Step::Call(vec![("read_file", json!({"path": "a.txt"}))]);
+    let mut steps: Vec<_> = (0..7).map(|_| read()).collect();
+    steps.extend([Step::Say("SUMMARY"), read(), Step::Say("Done.")]);
+    let f = Fixture::new(steps);
     let mut client = client(&f);
     client.say("go");
     let (status, _) = client.turn().await;
-    assert!(matches!(status, TurnStatus::Failed { .. }));
-    assert!(f.requests().len() < 15);
+    assert_eq!(status, TurnStatus::Completed);
+    assert_eq!(f.requests().len(), 10);
 }

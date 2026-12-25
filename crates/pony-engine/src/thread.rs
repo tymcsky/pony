@@ -59,7 +59,7 @@ use offer::{Offers, describe_again};
 use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
-use turn::Worker;
+use turn::{Why, Worker};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -945,7 +945,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
         }
         let before = worker.start_turn();
         let result = match compact {
-            true => worker.compact(&cancel, false).await,
+            true => worker.compact(&cancel, Why::Long).await,
             false => worker.run(&cancel).await,
         };
         // Nobody waits for them any more.

@@ -489,8 +489,9 @@ reply can take a quarter of the room at most.
 
 Models can get stuck in a loop, above all small ones. Pony notices that in three ways:
 
-- **Calls:** if a model repeats calls that bring nothing new, Pony tells it so. The turn ends when six of
-  the last twelve replies did only that.
+- **Calls:** if a model repeats calls that bring nothing new, Pony tells it so. When six of the
+  last twelve replies did only that, it starts again with a summary and is told to try another way. The
+  second time, the turn ends.
 - **Thoughts:** if a model goes over the same thoughts again and again, also in other words, Pony stops the
   reply and tells the model to decide. After four tries the turn ends.
 - **Text:** Pony also stops a reply that only repeats the same text, and tries again.
