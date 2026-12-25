@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::{
     calls::result,
-    request::{Failure, Purpose},
+    request::{Cause, Failure, Purpose},
 };
 use super::{
     Approvals, History, Input, Shared, ThreadConfig, Totals,
@@ -184,23 +184,37 @@ impl Worker {
                     message: "The conversation is too long for the model. Start a new session \
                               with /clear."
                         .into(),
-                    too_long: true,
-                    is_picture: false,
+                    cause: Cause::TooLong,
                 }),
                 reply => reply,
             };
             let reply = match reply {
                 Ok(Some(reply)) => reply,
                 Ok(None) => return Ok(TurnStatus::Interrupted),
-                Err(error) if error.too_long && !rescued => {
+                Err(error) if error.cause == Cause::TooLong && !rescued => {
                     rescued = true;
                     match self.compact(cancel, Why::TooLong).await? {
                         TurnStatus::Interrupted => return Ok(TurnStatus::Interrupted),
                         _ => continue,
                     }
                 }
+                // Without any work there is nothing to begin again with.
+                Err(error)
+                    if error.cause == Cause::Circles
+                        && !started_fresh
+                        && self.messages.len() > 2 =>
+                {
+                    started_fresh = true;
+                    match self.start_fresh(cancel).await? {
+                        TurnStatus::Interrupted => return Ok(TurnStatus::Interrupted),
+                        _ => continue,
+                    }
+                }
                 // It would refuse the picture each time, and with it the whole conversation.
-                Err(error) if error.is_picture && pictures::leave_out(&mut self.messages) > 0 => {
+                Err(error)
+                    if error.cause == Cause::Picture
+                        && pictures::leave_out(&mut self.messages) > 0 =>
+                {
                     self.publish();
                     let message = format!(
                         "The model goes on without the pictures in this conversation, because the \

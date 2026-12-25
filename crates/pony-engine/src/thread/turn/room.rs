@@ -8,7 +8,10 @@ use pony_providers::Stop;
 use pony_tools::clip;
 use tokio_util::sync::CancellationToken;
 
-use super::{SMALL_CONTEXT, Worker, request::Purpose};
+use super::{
+    SMALL_CONTEXT, Worker,
+    request::{Cause, Purpose},
+};
 use crate::{
     instructions, prompt,
     server::Server,
@@ -146,9 +149,9 @@ impl Worker {
     }
 
     /// Replaces the conversation with a summary. The model writes it from the conversation itself,
-    /// or, if there is no room, if it goes in circles, or if that fails, from a shortened transcript. If it writes nothing
-    /// then either, the main points of the transcript have to do, so this always makes room as long
-    /// as the model can be reached.
+    /// or, if there is no room, if it goes in circles, or if that fails, from a shortened transcript.
+    /// If it writes nothing then either, the main points of the transcript have to do, so this always
+    /// makes room as long as the model can be reached.
     pub async fn compact(
         &mut self,
         cancel: &CancellationToken,
@@ -199,7 +202,8 @@ impl Worker {
                         break;
                     }
                 }
-                Err(error) if error.too_long => {}
+                // A shorter text helps against both, and so does one without the last steps.
+                Err(error) if matches!(error.cause, Cause::TooLong | Cause::Circles) => {}
                 Err(error) => {
                     let message = error.message;
                     return Err(format!(

@@ -493,7 +493,7 @@ Models can get stuck in a loop, above all small ones. Pony notices that in three
   last twelve replies did only that, it starts again with a summary and is told to try another way. The
   second time, the turn ends.
 - **Thoughts:** if a model goes over the same thoughts again and again, also in other words, Pony stops the
-  reply and tells the model to decide. After four tries the turn ends.
+  reply and tells the model to decide. After three tries it also starts again with a summary, once.
 - **Text:** Pony also stops a reply that only repeats the same text, and tries again.
 
 If a model stops before it is done, Pony sends it on, unless it asked you something.

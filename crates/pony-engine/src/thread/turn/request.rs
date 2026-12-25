@@ -20,13 +20,25 @@ use crate::{
 
 /// How often a reply that broke off is requested again.
 const MAX_RETRIES: u32 = 3;
+/// The same for one in which the model did not get out of a rut. Such a reply takes long, and what led
+/// to it is still in the conversation.
+const MAX_RUTS: u32 = 2;
 
 /// Why there is no reply.
 pub(super) struct Failure {
     pub message: String,
-    pub too_long: bool,
-    /// Whether the server could not take a picture.
-    pub is_picture: bool,
+    pub cause: Cause,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cause {
+    /// The conversation is too long for the model.
+    TooLong,
+    /// The server could not take a picture.
+    Picture,
+    /// The model did not get out of a rut.
+    Circles,
+    Other,
 }
 
 /// What a request is for.
@@ -59,13 +71,12 @@ impl Worker {
             Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
             _ => (offer.system.as_str(), &offer.tools[..]),
         };
-        let mut retries = 0;
+        let (mut retries, mut ruts) = (0, 0);
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
             let (server, name) = self.config.server(&model).map_err(|message| Failure {
                 message,
-                too_long: false,
-                is_picture: false,
+                cause: Cause::Other,
             })?;
             let request = ModelRequest {
                 model: name,
@@ -128,7 +139,8 @@ impl Worker {
                 }
                 Some(Err(error)) => error,
             };
-            if !error.retryable || retries == MAX_RETRIES {
+            ruts += u32::from(rut.is_some());
+            if !error.retryable || retries == MAX_RETRIES || ruts > MAX_RUTS {
                 return Err(Failure {
                     message: match error.kind {
                         ErrorKind::Credentials => {
@@ -136,8 +148,12 @@ impl Worker {
                         }
                         _ => error.to_string(),
                     },
-                    too_long: error.too_long,
-                    is_picture: pictures::is_refusal(&error),
+                    cause: match () {
+                        () if error.too_long => Cause::TooLong,
+                        () if rut.is_some() => Cause::Circles,
+                        () if pictures::is_refusal(&error) => Cause::Picture,
+                        () => Cause::Other,
+                    },
                 });
             }
             if rut == Some(Rut::Thoughts) {
