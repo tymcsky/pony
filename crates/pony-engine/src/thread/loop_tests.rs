@@ -131,3 +131,24 @@ async fn a_model_that_keeps_going_round_in_its_thoughts_starts_again_once() {
     let is_fresh = |event: &&Event| matches!(event, Event::Compacted { .. });
     assert_eq!(events.iter().filter(is_fresh).count(), 1);
 }
+
+#[tokio::test]
+async fn a_model_that_only_writes_code_is_reminded_to_run_it() {
+    let write = |n: u32| {
+        let input = json!({"path": format!("part{n}.rs"), "content": "fn main() {}\n"});
+        Step::Call(vec![("write_file", input)])
+    };
+    let mut steps: Vec<_> = (0..6).map(write).collect();
+    steps.push(Step::Say("Done."));
+    let f = Fixture::new(steps);
+    let mut client = client(&f);
+    client.thread.send(Command::SetMode {
+        mode: Mode::AcceptEdits,
+    });
+    client.say("go");
+    client.turn().await;
+    let requests = f.requests();
+    let reminder = "have not run anything since";
+    assert!(!last_text(&requests[5]).contains(reminder));
+    assert!(last_text(&requests[6]).contains(reminder));
+}

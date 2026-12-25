@@ -101,6 +101,7 @@ impl Worker {
             };
             self.steer.circles.follow(&done);
             self.steer.lookup.follow(&done);
+            self.steer.checks.follow(&done);
             if image.is_none() {
                 self.steer
                     .check_result(&call.name, &call.input, text, failed);

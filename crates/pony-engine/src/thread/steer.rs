@@ -1,6 +1,7 @@
 //! Keeps the model on course: notices when it repeats itself, or stops before it is done. Large
 //! models rarely need this, but small ones that run locally do.
 
+mod checks;
 mod circles;
 mod lookup;
 mod request;
@@ -17,6 +18,7 @@ use serde_json::Value;
 pub use shown::App;
 
 use super::question::asks_person;
+use checks::Checks;
 use circles::Circles;
 pub use circles::Done;
 use lookup::Lookup;
@@ -79,6 +81,7 @@ pub struct Steer {
     results: HashMap<u64, u64>,
     pub circles: Circles,
     pub lookup: Lookup,
+    pub checks: Checks,
     nudges: u32,
     /// How many replies with calls there were for this request.
     steps: u32,
@@ -195,6 +198,7 @@ impl Steer {
             }
             self.shown.start();
             self.lookup.start();
+            self.checks = Checks::default();
         }
         self.listed = false;
         // More about the same request does not end the review.
@@ -398,7 +402,7 @@ impl Steer {
             self.failed_edits = None;
             return Course::Note(note);
         }
-        if let Some(note) = self.lookup.note() {
+        if let Some(note) = self.lookup.note().or_else(|| self.checks.note()) {
             return Course::Note(note);
         }
         if self.can_list && self.changed && !self.listed && self.request.has_several_points() {

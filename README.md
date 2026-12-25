@@ -496,7 +496,9 @@ Models can get stuck in a loop, above all small ones. Pony notices that in three
   reply and tells the model to decide. After three tries it also starts again with a summary, once.
 - **Text:** Pony also stops a reply that only repeats the same text, and tries again.
 
-If a model stops before it is done, Pony sends it on, unless it asked you something.
+If a model stops before it is done, Pony sends it on, unless it asked you something. After six changes to
+code without running anything, Pony reminds it to try them. If the same command fails three times although the
+model changed something before each run, Pony tells it to look for another cause before the next change.
 
 ## Settings for a model
 
