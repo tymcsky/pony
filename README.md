@@ -670,6 +670,9 @@ command in it. If there is no sandbox, Pony says so when it starts.
   that, such as in `C:\ProgramData`.
 - A command that needs more, such as `npm install` or `git push`, can ask to run outside the
   sandbox. Only an `unsandboxed` rule allows that in advance, such as `unsandboxed(git push *)`.
+- Programs in the sandbox cannot use your accounts on Windows, or while the network is off. So Pony runs
+  `gh` only outside it. If nobody is signed in, Pony starts the sign-in and gives you a code, which you
+  confirm in your browser.
 - Commands outside the sandbox get the same two folders, so that a tool that one of them downloads can
   be used inside. Pony deletes the temporary folder when the session is closed, and keeps the
   [tools](#projects). Commands in the sandbox can change what is in both, as they can in the project.

@@ -184,6 +184,12 @@ impl Sandbox {
         cfg!(windows)
     }
 
+    /// Whether programs cannot use the accounts that the person is signed in to, because their settings
+    /// are closed or the services are out of reach.
+    pub fn hides_accounts(&self) -> bool {
+        self.limits_reading() || self.blocks_network()
+    }
+
     /// Whether commands can do no more than change the project and its tools: they reach no other computer, and
     /// see little of the user's own files.
     pub fn keeps_in_project(&self) -> bool {

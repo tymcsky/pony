@@ -26,6 +26,7 @@ mod screen;
 mod script;
 mod search;
 mod shell;
+mod sign_in;
 mod tasks;
 mod web;
 mod web_search;
