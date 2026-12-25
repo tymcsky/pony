@@ -6,6 +6,7 @@
 //! games do, does not notice the steps. For those, a step can be taken with the real ones.
 
 mod capture;
+mod display;
 mod hand;
 mod messages;
 mod owned;
@@ -66,6 +67,9 @@ impl Window {
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true);
+        // Programs of the Store do not even show a window while the screens are off. If this fails, the
+        // look at the window says so.
+        let _ = tokio::task::spawn_blocking(display::wake).await;
         let before = Before::now();
         let mut child = command.spawn().map_err(cannot)?;
         let group = Arc::new(Group::new(&child).map_err(cannot)?);

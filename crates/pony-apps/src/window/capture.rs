@@ -3,7 +3,8 @@
 //! Windows has two ways. A window can be asked to print itself, which always works, but a program
 //! that the graphics card shows directly may then only give an old picture, such as its start screen. What
 //! Windows itself puts on the screen is up to date, but cannot always be had, for example while the
-//! screen is locked. So this takes both, and prefers the second.
+//! screen is locked. So this takes both, and prefers the second. Neither is up to date while the
+//! screens are switched off, so they are switched on first.
 
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -18,7 +19,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetClientRect,
 };
 
-use super::owned::area_of;
+use super::{display, owned::area_of};
 use crate::Picture;
 
 mod composed;
@@ -38,6 +39,11 @@ impl Captured {
     pub fn about_empty(&self, window: HWND) -> Option<String> {
         let colour = empty_colour(self.picture.as_ref()?, window)?;
         let ways = match &self.problem {
+            _ if display::is_off() => {
+                "The screens of the computer are off and could not be switched \
+                                       on, and some programs draw nothing then."
+                    .into()
+            }
             Some(problem) => format!(
                 "Windows did not give Pony what is on the screen ({problem}), so this is what the \
                  program printed of itself, which can be old."
@@ -61,6 +67,7 @@ pub fn capture(window: HWND) -> Captured {
             problem: None,
         };
     }
+    display::wake();
     let printed = print(window, width, height);
     let composed = match composed::capture(window) {
         Ok(composed) => composed,

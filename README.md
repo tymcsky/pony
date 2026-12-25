@@ -606,6 +606,10 @@ screen, the errors, and what changed after each click and key.
 | Programs in a terminal | in a terminal of their own |
 | Windows programs with a window | on your screen, in the background as far as the program allows |
 
+Some Windows programs draw nothing while the monitors are off, so Pony would only see an old or empty
+picture. If they are off, Pony switches them on when it opens or looks at a window. They stay on until
+Windows switches them off again.
+
 - A page can use this computer and the usual sites for libraries, such as jsDelivr, unpkg and Google
   Fonts. Everything else is blocked. Pony asks before it opens another site.
 - A Windows program runs outside the sandbox, so Pony asks first. The same is true for a program in a
