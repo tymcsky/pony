@@ -134,6 +134,12 @@ pub fn short_summary(words: u64) -> String {
     )
 }
 
+/// Follows a summary that was made because the model went in circles.
+pub const START_FRESH: &str = "\n<note>\nThe summary was made because you repeated the same steps without \
+getting any further. So what you believed there about the cause, or about the way to do it, is probably \
+wrong. Look at the files as they are now, name one thing that you took for granted and have not checked, \
+and check that first. Then take a way that you have not tried.\n</note>\n";
+
 /// Ends the thoughts of a model that thinks for too long before a summary.
 pub const WRITE_SUMMARY: &str = "\n\nThat is enough thinking. Now I write the summary.\n";
 
