@@ -15,6 +15,7 @@ mod hang;
 mod input;
 mod kept;
 mod missing;
+pub mod names;
 mod outcome;
 mod passages;
 pub mod paths;

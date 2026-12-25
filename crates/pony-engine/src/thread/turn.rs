@@ -214,11 +214,7 @@ impl Worker {
             let calls: Vec<Call> = reply
                 .message
                 .tool_uses()
-                .map(|call| Call {
-                    id: call.id.into(),
-                    name: call.name.into(),
-                    input: call.input.clone(),
-                })
+                .map(|call| self.understand(call))
                 .collect();
             match reply.stop {
                 Stop::ToolUse if !calls.is_empty() => {

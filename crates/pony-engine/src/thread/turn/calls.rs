@@ -2,9 +2,11 @@
 
 use futures_util::future::join_all;
 use pony_protocol::{
-    Approval, Decision, Event, Item, ItemKind, Mode, ToolStatus, model::Block, new_id,
+    Approval, Decision, Event, Item, ItemKind, Mode, ToolStatus,
+    model::{Block, ToolUse},
+    new_id,
 };
-use pony_tools::{Access, Prepared, Running, ToolOutput, clip};
+use pony_tools::{Access, Prepared, Running, ToolOutput, clip, names};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -24,6 +26,22 @@ use crate::{
 const MIN_RESULT_BYTES: usize = 4_000;
 
 impl Worker {
+    /// Reads a call, also if the model used the names that another agent has for the same thing.
+    pub(super) fn understand(&self, call: ToolUse<'_>) -> Call {
+        let exists = |name: &str| self.tools.contains_key(name);
+        let name = match exists(call.name) {
+            true => call.name,
+            false => names::tool(call.name, exists).unwrap_or(call.name),
+        };
+        let mut input = call.input.clone();
+        names::fields(name, &mut input);
+        Call {
+            id: call.id.into(),
+            name: name.into(),
+            input,
+        }
+    }
+
     /// Runs the calls of one reply. Neighbouring calls that only read run at the same time.
     pub(super) async fn run_calls(
         &self,

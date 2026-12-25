@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    model_info, server_context, server_file, server_slots,
+    mend, model_info, server_context, server_file, server_slots,
 };
 
 const NAME: &str = "openai";
@@ -149,7 +149,7 @@ impl Provider for OpenAi {
             while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=end).collect();
                 if reply.line(&line, parts)? {
-                    return reply.finish(request.model, &self.name);
+                    return reply.finish(&request, &self.name);
                 }
             }
             if buffer.len() > MAX_LINE_BYTES {
@@ -157,7 +157,7 @@ impl Provider for OpenAi {
             }
         }
         reply.line(&buffer, parts)?;
-        reply.finish(request.model, &self.name)
+        reply.finish(&request, &self.name)
     }
 
     async fn check(&self, model: &str) -> Result<(), ProviderError> {
@@ -359,7 +359,7 @@ fn image_json(image: &ImageData) -> Value {
     json!({ "type": "image_url", "image_url": { "url": url } })
 }
 
-fn call_json(id: &str, name: &str, input: &Value) -> Value {
+pub fn call_json(id: &str, name: &str, input: &Value) -> Value {
     json!({
         "id": id,
         "type": "function",
@@ -485,7 +485,7 @@ impl Reply {
         }
     }
 
-    fn finish(self, asked: &str, name: &str) -> Result<ModelReply, ProviderError> {
+    fn finish(self, request: &ModelRequest<'_>, name: &str) -> Result<ModelReply, ProviderError> {
         let Some(stop) = self.stop else {
             return Err(broken("The connection ended before the reply did.", true));
         };
@@ -500,14 +500,7 @@ impl Reply {
         }
         let mut calls = Vec::new();
         for (index, call) in self.calls.into_iter().enumerate() {
-            let input = match call.arguments.trim() {
-                "" => json!({}),
-                text => serde_json::from_str::<Value>(text)
-                    .ok()
-                    .filter(Value::is_object)
-                    // The tool explains this to the model.
-                    .unwrap_or_else(|| json!({ "INVALID_JSON": text })),
-            };
+            let input = mend::arguments(&call.arguments);
             let id = match call.id.is_empty() {
                 true => format!("call_{index}_{}", pony_protocol::new_id()),
                 false => call.id,
@@ -530,7 +523,7 @@ impl Reply {
             other => Stop::Other(other.into()),
         };
         let raw = assistant_json(&self.text, calls, &self.reasoning);
-        Ok(ModelReply {
+        let mut reply = ModelReply {
             message: Message {
                 role: Role::Assistant,
                 content,
@@ -541,8 +534,10 @@ impl Reply {
             },
             stop,
             usage: self.usage,
-            model: self.model.unwrap_or_else(|| asked.into()),
-        })
+            model: self.model.unwrap_or_else(|| request.model.into()),
+        };
+        mend::written_calls(&mut reply, request.tools);
+        Ok(reply)
     }
 }
 

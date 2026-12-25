@@ -26,7 +26,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    model_info, server_context, server_file, server_slots,
+    mend, model_info, server_context, server_file, server_slots,
 };
 
 const NAME: &str = "anthropic";
@@ -122,7 +122,9 @@ impl Provider for Anthropic {
             too_long: false,
             retryable: true,
         })?;
-        Ok(reply(&message, &self.name))
+        let mut reply = reply(&message, &self.name);
+        mend::written_calls(&mut reply, request.tools);
+        Ok(reply)
     }
 
     async fn check(&self, model: &str) -> Result<(), ProviderError> {
@@ -349,12 +351,17 @@ fn reply(message: &BetaMessage, name: &str) -> ModelReply {
             ContentBlock::ToolUse(call) => Some(Block::ToolUse {
                 id: call.id.clone(),
                 name: call.name.clone(),
-                input: serde_json::to_value(&call.input).unwrap_or_default(),
+                input: mend::again(serde_json::to_value(&call.input).unwrap_or_default()),
             }),
             _ => None,
         })
         .collect();
-    let raw = serde_json::to_value(&kept).unwrap_or_default();
+    let mut raw = serde_json::to_value(&kept).unwrap_or_default();
+    for block in raw.as_array_mut().into_iter().flatten() {
+        if block["type"] == "tool_use" {
+            block["input"] = mend::again(block["input"].take());
+        }
+    }
     let usage = &message.usage;
     ModelReply {
         message: Message {
