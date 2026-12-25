@@ -19,6 +19,7 @@ pub mod names;
 mod outcome;
 mod passages;
 pub mod paths;
+mod pipes;
 mod plan;
 mod process;
 mod read;
