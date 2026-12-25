@@ -27,13 +27,16 @@ if (values.program && /[\\/]/.test(values.program)) values.program = resolve(val
 async function tryOnce(agent, task) {
   const project = prepare(task);
   const done = await work(agent.command(values, task.prompt), project, Number(values.minutes) * 60);
-  const problem = done.late ? "It took too long." : check(task, project);
+  const { share, problem } = check(task, project);
+  // What is there may be right, but nobody waits that long.
+  const passed = !problem && !done.late;
   if (values.keep) console.log(`  ${project}`);
   else rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   return {
     task: task.name,
-    passed: !problem,
-    problem,
+    passed,
+    share,
+    problem: done.late ? "It took too long." : problem,
     seconds: done.seconds,
     // What it says at the end matters if it could not work at all.
     errors: done.code === 0 ? undefined : done.errors,
@@ -43,8 +46,9 @@ async function tryOnce(agent, task) {
 
 function chosenTasks() {
   const wanted = values.tasks?.split(",");
-  const tasks = allTasks().filter(({ name }) => !wanted || wanted.includes(name));
-  const unknown = wanted?.find((name) => !tasks.some((task) => task.name === name));
+  const matches = (name, one) => (one.endsWith("*") ? name.startsWith(one.slice(0, -1)) : name === one);
+  const tasks = allTasks().filter(({ name }) => !wanted || wanted.some((one) => matches(name, one)));
+  const unknown = wanted?.find((one) => !tasks.some(({ name }) => matches(name, one)));
   if (unknown) throw new Error(`There is no task ${unknown}.`);
   return tasks.filter((task) => {
     const lacks = missing(task);
@@ -69,7 +73,7 @@ async function run() {
       const one = await tryOnce(agent, task);
       result.tries.push(one);
       writeFileSync(file, JSON.stringify(result, null, 1));
-      const how = one.passed ? "passed" : `failed: ${one.problem.replaceAll("\n", " ")}`;
+      const how = one.passed ? "passed" : `${Math.round(one.share * 100)}% right: ${one.problem.replaceAll("\n", " ")}`;
       console.log(`${round} ${task.name} (${Math.round(one.seconds)} s) ${how}`);
     }
   }

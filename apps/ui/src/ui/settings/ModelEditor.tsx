@@ -1,7 +1,7 @@
 import { ArrowLeft, FolderOpen } from "lucide-react";
 import { useState } from "react";
 import type { SettingChange } from "../../api";
-import { isLlamaServer, type ModelForm, modelForm, type ModelNumber, modelTable, type Place, type Table } from "../../settings";
+import { isLlamaServer, type ModelForm, modelForm, type ModelNumber, modelTable, type Place, rolesOf, type Table } from "../../settings";
 import { change, saveKey, useSettings, useValues } from "../../settingsStore";
 import { attempt, call, describeError } from "../../store";
 import { IconButton, shortNumber } from "../parts";
@@ -39,8 +39,7 @@ export function ModelEditor({ name: before, table, isNew, notes, onClose }: { na
       if (!isNew && name !== before) {
         changes.unshift({ path: ["models", before], value: null });
         // Whatever used the old name goes on with the new one.
-        if (values.model === before) changes.push({ path: ["model"], value: name });
-        if (values.agents?.model === before) changes.push({ path: ["agents", "model"], value: name });
+        changes.push(...rolesOf(values, before).map((path) => ({ path, value: name })));
       }
       if (!(await change(changes))) return;
       if (key.trim() && keyName && !(await saveKey(keyName, key))) return;
@@ -51,8 +50,7 @@ export function ModelEditor({ name: before, table, isNew, notes, onClose }: { na
   };
   const remove = async () => {
     const changes: SettingChange[] = [{ path: ["models", before], value: null }];
-    if (values.model === before) changes.push({ path: ["model"], value: null });
-    if (values.agents?.model === before) changes.push({ path: ["agents", "model"], value: null });
+    changes.push(...rolesOf(values, before).map((path) => ({ path, value: null })));
     if (await change(changes)) onClose(true);
   };
   const check = async () => {

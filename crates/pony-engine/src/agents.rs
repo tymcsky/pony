@@ -721,6 +721,7 @@ impl Agents {
             auto: base.auto.clone(),
             suggestions: false,
             finish_check: false,
+            advisor: None,
             cost_limits: base.cost_limits,
             agents: None,
             copy: None,

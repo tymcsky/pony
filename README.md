@@ -75,8 +75,9 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
 Before Pony ends work that changed files, it compares the result with your whole request, in a request
-to the model that does not know the conversation. If something is missing, or if nothing shows that it
-works, you see a list of these points and Pony goes on with them. After the second time it stops and
+to the model that does not know the conversation. This request also shows all that changed in the files, so
+that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
+it works, you see a list of these points and Pony goes on with them. After the second time it stops and
 says what is still open. It compares also each time that a task list is finished. Small changes are not
 checked.
 
@@ -84,6 +85,17 @@ If you ask Pony to keep going until you say stop, it begins the next round by it
 small request in between, or pressing stop, does not end that. It ends when you say so, when a round
 changes nothing, or after 50 rounds without a message from you. `finish_check = false` in the settings
 turns all of this off.
+
+A small model overlooks some of its own mistakes. `advisor` lets a stronger one make this comparison, while the
+model of the session still does all the work. It is only asked once or twice for a request, and a few times
+more in long work, so a model in the cloud costs little here:
+
+```toml
+advisor = "cloud"     # a table [models.cloud], or a name that the main server knows
+```
+
+The server of that model then gets your messages, the work on them and what changed in the files. If it
+does not answer, the model of the session makes the comparison, and Pony tells you so.
 
 When Pony is done, it suggests what you could write next. Tab or the right arrow puts that into the prompt box, and in
 the app a click does too. If Pony came across other work, such as a bug in another place, it lists that

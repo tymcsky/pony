@@ -1,10 +1,15 @@
 //! The finish check: before a turn ends that changed files, the model looks at the request and at what
 //! was done with fresh eyes. In the conversation itself it tends to believe what it said before.
+//!
+//! It gets what changed in the files as a patch. The calls alone show pieces that were often changed again
+//! later, and in long work they are cut so short that nobody could find a mistake in them.
+
+mod patch;
 
 use std::time::Duration;
 
 use pony_protocol::{
-    Event, ItemKind, NoticeLevel, TurnStatus,
+    Effort, Event, ItemKind, NoticeLevel, TurnStatus,
     model::{Block, Message},
     replace_github,
 };
@@ -13,10 +18,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Shared, asker::Question, question::asks_person, transcript::whole, turn::Worker};
 use crate::prompt;
+use patch::Patch;
 
 const MAX_THINKING: u64 = 2_048;
 /// The turn ends without the check if there is no answer after this time.
 const TIME_LIMIT: Duration = Duration::from_secs(240);
+/// The advisor has less, so that the model of the session can still answer.
+const ADVISOR_TIME_LIMIT: Duration = Duration::from_secs(120);
 /// How often it looks in one request. After the last time, the answer has to say what is open.
 const MAX_LOOKS: u32 = 2;
 /// How often it looks in one request because the model finished a task list.
@@ -39,6 +47,8 @@ const POINT_BYTES: usize = 400;
 pub struct Looks {
     /// The message with which the work begins.
     from: usize,
+    /// The turn in which it began. The files are compared with how they were before that.
+    turn_id: String,
     count: u32,
     /// Whether something was open the last time.
     is_open: bool,
@@ -60,10 +70,15 @@ pub struct Looks {
 
 impl Looks {
     /// Begins a new request, whose work starts at this message.
-    pub fn begin_request(&mut self, from: usize) {
+    pub fn begin_request(&mut self, from: usize, turn_id: &str) {
+        // What was cut short was not looked at, and the request may be to go on with it.
+        let (from, turn_id) = match self.cut_short {
+            true => (self.from, std::mem::take(&mut self.turn_id)),
+            false => (from, turn_id.to_owned()),
+        };
         *self = Looks {
-            // What was cut short was not looked at, and the request may be to go on with it.
-            from: if self.cut_short { self.from } else { from },
+            from,
+            turn_id,
             goes_on: self.goes_on,
             cut_short: self.cut_short,
             left: (self.open.take()).unwrap_or_else(|| std::mem::take(&mut self.left)),
@@ -213,6 +228,23 @@ impl Worker {
         Finish::Open(prompt::keep_going(words, open))
     }
 
+    /// What changed in the files since the request. Empty if that is not known, because nobody kept a
+    /// copy from before. The calls have to do then.
+    async fn patch(&self) -> String {
+        let Some(checkpoints) = &self.config.checkpoints else {
+            return String::new();
+        };
+        let turn = self.history.find(&self.looks.turn_id);
+        let before = turn.and_then(|turn| self.history.turns[turn].files.as_ref());
+        let Some(before) = before else {
+            return String::new();
+        };
+        let Ok(after) = checkpoints.save().await else {
+            return String::new();
+        };
+        checkpoints.diff(before, &after).await.unwrap_or_default()
+    }
+
     async fn ask_what_is_open(
         &self,
         is_last: bool,
@@ -226,30 +258,74 @@ impl Worker {
         });
         let from = self.looks.from.min(self.messages.len());
         let room = room.clamp(MIN_WORK_BYTES, WORK_BYTES);
-        let work = whole(&self.messages[from..], room);
+        let patch = self.patch().await;
+        let patch = Patch::new(&patch);
+        let changes = match patch.is_empty() {
+            true => String::new(),
+            false => format!(
+                "What changed in the files since the request:\n<changes>\n{}\n</changes>\n\n",
+                patch.fit(room / 2)
+            ),
+        };
+        let room = room - changes.len().min(room / 2);
+        let work = whole(&self.messages[from..], room, |path| patch.has(path));
         let text = format!(
             "What the person wrote in this session, the oldest first:\n<person>\n{}\n</person>\n\n\
              This is the request to check:\n<request>\n{}\n</request>\n\n\
-             {}The work on it:\n<work>\n{work}\n</work>\n\n{}",
+             {}{changes}The work on it:\n<work>\n{work}\n</work>\n\n{}",
             said(&self.shared, room / 3),
             self.steer.request_text(),
             prompt::left_open(&self.looks.left),
             prompt::check_result(is_last, in_between)
         );
-        let (model, effort) = self.shared.model();
-        let messages = [Message::user(vec![Block::Text { text }])];
+        self.ask_reader(&[Message::user(vec![Block::Text { text }])], cancel)
+            .await
+    }
+
+    /// Asks the advisor, or the model of the session if there is none or it cannot answer. A server
+    /// far away may be out of reach, and its key may have run out of money.
+    async fn ask_reader(
+        &self,
+        messages: &[Message],
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let (own, effort) = self.shared.model();
+        if let Some(advisor) = self.config.advisor.as_ref().filter(|name| **name != own) {
+            let answer = tokio::time::timeout(
+                ADVISOR_TIME_LIMIT,
+                self.ask_model(advisor, effort, messages, cancel),
+            );
+            let why = match answer.await {
+                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Err(why)) => why,
+                Err(_) => "it took too long".into(),
+            };
+            let message = format!("{advisor} could not check the work, so {own} does it: {why}");
+            self.shared.hub.notice(NoticeLevel::Warning, message);
+        }
+        self.ask_model(&own, effort, messages, cancel).await
+    }
+
+    async fn ask_model(
+        &self,
+        model: &str,
+        effort: Effort,
+        messages: &[Message],
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
         let question = Question {
             // It takes the place in front of the server that the thread has.
             name: &self.session_id,
-            model: &model,
+            model,
             effort,
             system: prompt::FINISH,
             tools: &[],
-            messages: &messages,
+            messages,
             max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_FINISH,
             gives_way: false,
-            comes_back: true,
+            // The work goes on with the model of the session.
+            comes_back: model == self.shared.model().0,
             fixed_word: false,
         };
         let asked = self

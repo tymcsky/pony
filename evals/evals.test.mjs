@@ -11,9 +11,9 @@ describe("tasks", { concurrency: 4 }, () => {
     test(`${task.name} fails at first and passes with its solution`, { skip: missing(task) }, () => {
       const project = prepare(task);
       try {
-        assert.ok(check(task, project), "it passes before anybody did something");
+        assert.ok(check(task, project).problem, "it passes before anybody did something");
         solve(task, project);
-        assert.equal(check(task, project), undefined);
+        assert.deepEqual(check(task, project), { share: 1 });
       } finally {
         rmSync(project, { recursive: true, force: true });
       }
@@ -27,7 +27,13 @@ const tries = (task, ...results) =>
 test("each task counts the same", () => {
   assert.equal(rate([...tries("a", true, true, true, true), ...tries("b", false)]).share, 0.5);
   assert.equal(rate(tries("a", true, true)).error, 0);
-  assert.match(report({ tries: tries("a", true, false) }), /\| a \| 1 of 2 \| 2 \| 10 \| 1 \| 0 \|/);
+  assert.match(report({ tries: tries("a", true, false) }), /\| a \| 1 of 2 \| 50% \| 2 \| 10 \| 1 \| 0 \|/);
+});
+
+test("a try can be right in part", () => {
+  const half = { ...tries("a", false)[0], share: 0.5 };
+  assert.equal(rate([half, ...tries("a", true)]).share, 0.75);
+  assert.match(report({ tries: [half] }), /\| a \| 0 of 1 \| 50% \|/);
 });
 
 test("a comparison says what can be chance", () => {
