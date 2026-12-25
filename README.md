@@ -589,6 +589,14 @@ and never stops it. What the server prints is in `~/.pony/search/search.log`.
 If your server fails, searches go to Tavily for two minutes. Pony asks before the first one, like for any
 other site.
 
+Pony searches before it builds on a guess: when you name something real that the result should be like,
+when it is not sure how a function or a file format works, or when you say that something is still not
+right. If an error comes back after two changes and nothing was looked up, Pony reminds the model to do it.
+
+Of a long page, the model can ask for only the parts that fit what it needs, so that the rest does not
+fill the conversation. When a long conversation is summarized, the summary keeps the facts that were found,
+with their links.
+
 If a service refuses a search, Pony looks things up on the official site or on GitHub instead.
 
 When a download from a GitHub release is not found, Pony asks `api.github.com` for the files that the

@@ -21,8 +21,8 @@ const DROPPED: &str = "[This old result was dropped to make room. Make the call 
 pub struct Old {
     /// Whether most of what the model thought goes too.
     pub thoughts: bool,
-    /// How many bytes of the files that it read last stay. It often still works on them, and would
-    /// only read them again.
+    /// How many bytes of the files and web pages that it read last stay. It often still works with
+    /// them, and would only read them again.
     pub kept_files: usize,
 }
 
@@ -83,13 +83,13 @@ fn end_of_old(messages: &[Message]) -> usize {
     steps.nth(KEPT_STEPS).map_or(0, |(index, _)| index + 1)
 }
 
-/// Where the text of the files is that the model read last before `end`, as many as fit into `room`
+/// Where the text of the files and web pages is that the model read last before `end`, as many as fit into `room`
 /// bytes. If it read the same part of a file again, also after `end`, only the later one counts.
 fn newest_files(messages: &[Message], end: usize, mut room: usize) -> Vec<(usize, usize)> {
     let mut reads = HashMap::new();
     for block in messages.iter().flat_map(|message| &message.content) {
         if let Block::ToolUse { id, name, input } = block
-            && name == "read_file"
+            && matches!(name.as_str(), "read_file" | "web_fetch")
         {
             reads.insert(id.as_str(), input);
         }
@@ -180,7 +180,7 @@ mod tests {
             ("read_file", "long", 9_000),
             ("read_file", "twice", 1_000),
             ("shell", "", 2_000),
-            ("read_file", "new", 3_000),
+            ("web_fetch", "new", 3_000),
             ("shell", "", 1_000),
             ("shell", "", 1_000),
             ("shell", "", 1_000),

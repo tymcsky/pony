@@ -604,6 +604,7 @@ impl Worker {
         let mut results = Vec::new();
         self.steer.start_turn(self.agents().is_some());
         self.steer.can_report = self.tools.contains_key(REPORT);
+        self.steer.lookup.can_search = self.tools.contains_key("web_search");
         self.steer.can_list =
             self.tools.contains_key("update_tasks") && self.config.parent.is_none();
         self.looks.begin_turn();
@@ -1031,6 +1032,10 @@ impl Worker {
         for (input, files) in inputs.iter().zip(&attached) {
             // A summary keeps this, so the model still finds the files afterwards.
             let asked = attachments::mention(&input.text, files);
+            if !input.text.trim().is_empty() {
+                let note = self.steer.lookup.with_message();
+                self.notes.extend(note.map(String::from));
+            }
             if self.steer.asked(&asked) {
                 self.looks.begin_request(self.messages.len());
                 self.notes.extend(self.steer.old_tasks());
@@ -1287,13 +1292,15 @@ impl Worker {
                 self.steer.follow(&call.name, &call.input);
             }
             // This needs the whole result, so it comes before the result is replaced.
-            self.steer.circles.follow(&Done {
+            let done = Done {
                 name: &call.name,
                 input: &call.input,
                 text,
                 image: image.as_ref(),
                 failed,
-            });
+            };
+            self.steer.circles.follow(&done);
+            self.steer.lookup.follow(&done);
             if image.is_none() {
                 self.steer
                     .check_result(&call.name, &call.input, text, failed);

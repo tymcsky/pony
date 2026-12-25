@@ -247,6 +247,11 @@ web_fetch: on the official site or documentation, or for a project on GitHub at 
 https://github.com/OWNER/NAME/releases/latest, which lists the files to download. Do not guess links, \
 file names or versions.";
 
+/// Said below the results, because models tend to go on with the short texts alone.
+const OPEN_A_PAGE: &str = "\nThese texts are only short extracts. If one of the pages fits, load it with \
+                           web_fetch before you rely on it. If none is about what you meant, search \
+                           again with its name in the query.\n";
+
 fn results(list: &Value, text_field: &str) -> String {
     let mut text = String::new();
     let entries = list.as_array().into_iter().flatten().take(MAX_RESULTS);
@@ -269,7 +274,7 @@ fn results(list: &Value, text_field: &str) -> String {
     }
     match text.is_empty() {
         true => "Nothing was found. Try other words.".into(),
-        false => text,
+        false => text + OPEN_A_PAGE,
     }
 }
 
@@ -301,15 +306,16 @@ impl Tool for WebSearch {
             name: "web_search".into(),
             description: format!(
                 "Searches the web and returns up to {MAX_RESULTS} pages, each with a short text. \
-                 Use it for what the project cannot tell you, such as a library's current \
-                 interface or an error message. Load a page with web_fetch if the short text is \
-                 not enough. The query goes to another company, so leave out secrets and private \
+                 Use it for what the project cannot tell you, such as how something real works, a \
+                 library's current interface or an error message. Name what it is about in the \
+                 query. The short text rarely has the details, so load the best page with \
+                 web_fetch. The query goes to another company, so leave out secrets and private \
                  code."
             ),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "A few exact words work best"},
+                    "query": {"type": "string", "description": "The name of what it is about, and the one thing you want to know about it"},
                     "site": {"type": "string", "description": "Only search this site, such as docs.rs"},
                 },
                 "required": ["query"],
@@ -412,7 +418,7 @@ mod tests {
     #[tokio::test]
     async fn each_service_is_asked_in_its_own_way() {
         let found = r#"[{"title": "Select", "url": "https://docs.rs/x", "content": "Waits  on\n many", "description": "Waits on many"}]"#;
-        let expected = "1. Select\n   https://docs.rs/x\n   Waits on many\n";
+        let expected = format!("1. Select\n   https://docs.rs/x\n   Waits on many\n{OPEN_A_PAGE}");
         let plain = format!(r#"{{"results": {found}}}"#);
 
         let (output, request) = search(SearchService::Tavily, None, "200 OK", &plain).await;

@@ -2,6 +2,7 @@
 //! models rarely need this, but small ones that run locally do.
 
 mod circles;
+mod lookup;
 mod request;
 mod shown;
 
@@ -18,6 +19,7 @@ pub use shown::App;
 use super::question::asks_person;
 use circles::Circles;
 pub use circles::Done;
+use lookup::Lookup;
 use request::Request;
 use shown::Shown;
 
@@ -76,6 +78,7 @@ pub struct Steer {
     /// A hash of the last result of each call that is still in the conversation.
     results: HashMap<u64, u64>,
     pub circles: Circles,
+    pub lookup: Lookup,
     nudges: u32,
     /// How many replies with calls there were for this request.
     steps: u32,
@@ -140,6 +143,7 @@ impl Steer {
     pub fn resume(messages: &[Message]) -> Self {
         let mut steer = Self::default();
         for call in messages.iter().flat_map(Message::tool_uses) {
+            steer.lookup.resume(call.name, call.input);
             match call.name {
                 "read_file" => steer.add_file(call.input),
                 // What the project makes is still known.
@@ -184,6 +188,7 @@ impl Steer {
                 tasks.is_old = true;
             }
             self.shown.start();
+            self.lookup.start();
         }
         self.listed = false;
         // More about the same request does not end the review.
@@ -265,6 +270,7 @@ impl Steer {
                  left, and read one of them again only if you need its exact text.\n"
             ));
         }
+        text.push_str(&self.lookup.state());
         if let Some(tasks) = self.tasks.as_ref().filter(|tasks| tasks.is_open) {
             let whose = match tasks.is_old {
                 true => " from an earlier request, which is not what to do now",
@@ -367,7 +373,7 @@ impl Steer {
         }
     }
 
-    /// Follows a reply with calls, after `circles` saw each of them.
+    /// Follows a reply with calls, after `circles` and `lookup` saw each of them.
     pub fn after_calls(&mut self) -> Course {
         self.nudges = 0;
         self.steps += 1;
@@ -384,6 +390,9 @@ impl Steer {
                  old_text. If the file is short, write all of it with write_file instead."
             );
             self.failed_edits = None;
+            return Course::Note(note);
+        }
+        if let Some(note) = self.lookup.note() {
             return Course::Note(note);
         }
         if self.can_list && self.changed && !self.listed && self.request.has_several_points() {

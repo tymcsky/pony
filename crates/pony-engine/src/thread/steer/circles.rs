@@ -86,7 +86,7 @@ impl Circles {
     }
 }
 
-fn changes_files(call: &Done) -> bool {
+pub(super) fn changes_files(call: &Done) -> bool {
     match call.name {
         "edit_file" | "write_file" | "agent" => !call.failed,
         "shell" => call.text.contains(super::COMMAND_CHANGED),

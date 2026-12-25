@@ -9,11 +9,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, github::Link, parse,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, github::Link, parse, passages,
 };
 
 const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 20_000;
+/// How much comes back of a page in which the model looks for something.
+const MAX_FOUND_BYTES: usize = 6_000;
+/// The main part of a page has at least this much text. Otherwise scripts fill it, or it is a trick.
+const MIN_MAIN_BYTES: usize = 200;
 const MAX_REDIRECTS: usize = 5;
 const TIME_LIMIT: Duration = Duration::from_secs(30);
 
@@ -24,11 +28,14 @@ struct Input {
     url: String,
     #[serde(default)]
     offset: usize,
+    #[serde(default)]
+    find: Option<String>,
 }
 
 struct Fetch {
     url: Url,
     offset: usize,
+    find: Option<String>,
 }
 
 /// The name of the site, with the port if it is an unusual one.
@@ -48,12 +55,19 @@ impl Tool for WebFetch {
                 "Loads a web page or a text file from the web and returns it as Markdown. \
                           Use it for documentation and for links from the person. For a \
                           release on GitHub, it also lists the files to download. It cannot sign \
-                          in or run scripts. A long page comes in parts: use offset for the rest."
+                          in or run scripts. Say in find what you need from the page, and you get only \
+                          the parts of a long page that fit. Without it, a long page comes in \
+                          parts: use offset for the rest."
                     .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "url": {"type": "string"},
+                    "find": {
+                        "type": "string",
+                        "description": "Words that the part you need should have, such as the \
+                                        name of a function",
+                    },
                     "offset": {
                         "type": "integer", "minimum": 0,
                         "description": "Where to start, as given at the end of the part before",
@@ -81,6 +95,7 @@ impl Tool for WebFetch {
             action: Box::new(Fetch {
                 url,
                 offset: input.offset,
+                find: input.find.filter(|words| !words.trim().is_empty()),
             }),
         })
     }
@@ -98,7 +113,10 @@ impl Action for Fetch {
         match result {
             Ok(text) => {
                 let max = context.result_limit(MAX_PAGE_BYTES);
-                ToolOutput::ok(part(&text, self.offset, max))
+                ToolOutput::ok(match &self.find {
+                    Some(words) => fitting(&text, words, self.offset, max),
+                    None => part(&text, self.offset, max),
+                })
             }
             Err(message) => ToolOutput::error(message),
         }
@@ -204,8 +222,52 @@ async fn read(mut response: Response) -> Result<String, String> {
         "head", "script", "style", "noscript", "svg", "iframe", "nav", "footer",
     ];
     let converter = htmd::HtmlToMarkdown::builder().skip_tags(skipped).build();
-    let markdown = converter.convert(body.as_str());
-    markdown.map_err(|error| format!("The page cannot be read: {error}"))
+    let convert = |html: &str| {
+        let markdown = converter.convert(html);
+        markdown.map_err(|error| format!("The page cannot be read: {error}"))
+    };
+    if let Some(main) = main_part(&body) {
+        let text = convert(main)?;
+        if text.trim().len() >= MIN_MAIN_BYTES {
+            return Ok(text);
+        }
+    }
+    convert(&body)
+}
+
+/// The part of a page that it marks as its content, without the menus around it.
+fn main_part(html: &str) -> Option<&str> {
+    // This keeps the length, so places in one are places in the other.
+    let lower = html.to_ascii_lowercase();
+    let mut starts = lower.match_indices("<main").map(|(start, _)| start);
+    let start = starts.find(|start| {
+        let next = lower.as_bytes().get(start + "<main".len());
+        next.is_some_and(|next| *next == b'>' || next.is_ascii_whitespace())
+    })?;
+    let end = lower.rfind("</main>")?;
+    html.get(start..end)
+}
+
+/// The parts of a page after `offset` that fit `words`. A short page comes as a whole.
+fn fitting(text: &str, words: &str, offset: usize, max: usize) -> String {
+    let max = max.min(MAX_FOUND_BYTES);
+    let start = text.ceil_char_boundary(offset.min(text.len()));
+    let rest = &text[start..];
+    if rest.len() <= max {
+        return part(text, offset, max);
+    }
+    match passages::find(rest, words, max) {
+        Some(found) => format!(
+            "{found}\n\n[These are the parts that fit \"{words}\", out of {} bytes. If what you need \
+             is not here, load the page again with other words in find, or without find to read all \
+             of it.]",
+            text.len()
+        ),
+        None => format!(
+            "[Nothing on the page fits \"{words}\". This is its beginning.]\n\n{}",
+            part(text, offset, max)
+        ),
+    }
 }
 
 fn part(text: &str, offset: usize, max: usize) -> String {
@@ -276,6 +338,47 @@ mod tests {
                 .unwrap_err()
                 .contains("404")
         );
+    }
+
+    #[tokio::test]
+    async fn menus_around_the_content_are_left_out() {
+        let page = |main: &str| {
+            let html = format!(
+                "<header>Sign in</header><mainframe>x</mainframe><MAIN id=\"c\"><h1>Hi</h1>{main}\
+                 </MAIN><div>Related</div>"
+            );
+            serve(vec![answer("200 OK\r\ncontent-type: text/html", &html)])
+        };
+        let text = load(page(&"text ".repeat(60))).await.unwrap();
+        assert!(
+            text.starts_with("# Hi") && !text.contains("Related"),
+            "{text}"
+        );
+        // A main part that a script fills later says nothing.
+        let text = load(page("")).await.unwrap();
+        assert!(
+            text.contains("Sign in") && text.contains("Related"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_what_fits_comes_from_a_long_page() {
+        let other = "Something else.\n\n".repeat(1_000);
+        let text = format!("{other}The limit is 42.\n\n{other}");
+        let found = fitting(&text, "limit", 0, MAX_PAGE_BYTES);
+        assert!(
+            found.contains("The limit is 42.") && found.len() < 2_000,
+            "{found}"
+        );
+        assert!(found.contains("with other words in find"));
+        let nothing = fitting(&text, "colour", 0, MAX_PAGE_BYTES);
+        assert!(nothing.starts_with("[Nothing on the page fits \"colour\""));
+        assert!(nothing.contains("Continue with offset 6000"));
+        // Behind the offset, there is no such part any more.
+        let end = text.len() - 100;
+        assert!(!fitting(&text, "limit", end, MAX_PAGE_BYTES).contains("42"));
+        assert_eq!(fitting("Short.", "colour", 0, MAX_PAGE_BYTES), "Short.");
     }
 
     #[test]
