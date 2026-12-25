@@ -36,7 +36,7 @@ export const MODES: Record<Mode, [string, string]> = {
   ask: ["Ask", "Asks about each change and each command"],
   accept_edits: ["Accept edits", "Changes project files, and asks about commands that could do more"],
   plan: ["Plan", "Changes nothing until you approve a plan"],
-  auto: ["Auto", "Changes project files, checks other calls itself, and only asks about unusual ones"],
+  auto: ["Auto", "Changes project files, and never asks for permission: harmful calls are refused"],
 };
 export const EFFORTS: Record<Effort, string> = {
   low: "Low",

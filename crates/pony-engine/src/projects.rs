@@ -199,6 +199,11 @@ impl Projects {
         Ok(folder)
     }
 
+    /// The folder for what the sessions of a project save for the person. There may be none yet.
+    pub fn artifacts_folder(&self, project: &Project) -> PathBuf {
+        project.folder.join(ARTIFACTS)
+    }
+
     /// `path` is the one of a [`ProjectFile`].
     pub fn delete_file(&self, id: &str, path: &str) -> Result<Project, String> {
         let project = self.find(id)?;

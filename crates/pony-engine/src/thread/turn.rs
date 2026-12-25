@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -95,8 +95,9 @@ pub struct Worker {
     pub steer: Steer,
     pub looks: Looks,
     pub asker: Arc<Asker>,
-    /// The calls that the check of auto mode has allowed since the user wrote something.
-    pub checked: Mutex<HashSet<String>>,
+    /// What the check of auto mode has said about calls since the user wrote something. The error is why
+    /// it refused one.
+    pub checked: Mutex<HashMap<String, Result<(), String>>>,
     pub own_turns: OwnTurns,
 }
 
@@ -1434,7 +1435,8 @@ impl Worker {
         (status, output)
     }
 
-    /// Asks the gate, and the user if the gate says so. `None` means that the turn was stopped.
+    /// Asks the gate, and the user if the gate says so and it is not auto mode. `None` means that the
+    /// turn was stopped.
     async fn permission(
         &self,
         item: &ToolItem,
@@ -1461,25 +1463,33 @@ impl Worker {
         {
             return Some(Decision::Allow);
         }
-        let reason = match gate.mode() == Mode::Auto && !person {
-            false => reason,
-            true => match self.check_call(prepared, &item.input, cancel).await {
+        let plan = matches!(prepared.access, Access::Plan(_));
+        let question = matches!(prepared.access, Access::Question { .. });
+        let mut reason = reason;
+        if gate.mode() == Mode::Auto && !plan && !question {
+            let checked = match person {
+                true => Checked::Refused(format!("{reason}, which only the person may allow")),
+                false => self.check_call(prepared, &item.input, cancel).await,
+            };
+            match checked {
                 Checked::Fine => return Some(Decision::Allow),
                 Checked::Stopped => return None,
-                Checked::Unsure(why) => why,
-                Checked::Unknown => reason,
-            },
-        };
-        let plan = matches!(prepared.access, Access::Plan(_));
+                Checked::Refused(why) if gate.mode() == Mode::Auto => {
+                    return Some(Decision::Deny {
+                        reason: Some(prompt::refused(&why)),
+                    });
+                }
+                // The person chose another mode in the meantime.
+                Checked::Refused(why) => reason = why,
+            }
+        }
         if self.config.approvals == Approvals::Decline && plan {
             let reason = "Nobody is there to approve the plan. Give it as your answer instead.";
             return Some(Decision::Deny {
                 reason: Some(reason.into()),
             });
         }
-        if self.config.approvals == Approvals::Decline
-            && matches!(prepared.access, Access::Question { .. })
-        {
+        if self.config.approvals == Approvals::Decline && question {
             let reason = "Nobody is there to answer. Take the most likely reading, go on, and say \
                           in your answer which one you took.";
             return Some(Decision::Deny {

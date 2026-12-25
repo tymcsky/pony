@@ -147,6 +147,37 @@ fn changes_to_the_tools_of_the_project_can_be_checked() {
 }
 
 #[test]
+fn the_artifacts_of_the_project_change_like_its_files() {
+    let mut f = fixture(ShellKind::PowerShell);
+    let mine = f.gate.home.join("projects/mine-1");
+    f.gate.artifacts = Some(mine.join("artifacts"));
+    let write = |gate: &Gate, path: &str| gate.check(&Access::Write(mine.join(path)));
+    for gate in [&f.gate, &f.gate.for_agent(false)] {
+        assert_eq!(write(gate, "artifacts/notes.md"), Verdict::Allow);
+        for path in ["artifacts/.git/config", "artifacts-2/a.md", "project.json"] {
+            let verdict = write(gate, path);
+            let asks = matches!(verdict, Verdict::Ask { person: true, .. });
+            assert!(asks, "{path}: {verdict:?}");
+        }
+    }
+    let script = format!("copy a.png {}", mine.join("artifacts/a.png").display());
+    let verdict = f.gate.check(&Access::Shell(script));
+    assert!(
+        !matches!(verdict, Verdict::Ask { person: true, .. }),
+        "{verdict:?}"
+    );
+    f.gate.set_mode(Mode::Ask);
+    let verdict = write(&f.gate, "artifacts/notes.md");
+    assert!(
+        matches!(verdict, Verdict::Ask { person: false, .. }),
+        "{verdict:?}"
+    );
+    f.gate.set_mode(Mode::Plan);
+    let verdict = write(&f.gate, "artifacts/notes.md");
+    assert!(matches!(verdict, Verdict::Deny { .. }), "{verdict:?}");
+}
+
+#[test]
 fn a_deletion_that_the_sandbox_stops_does_not_ask() {
     let mut f = fixture(ShellKind::PowerShell);
     let script = r"Remove-Item .pony/clickpath.txt -Force";

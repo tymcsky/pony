@@ -34,7 +34,7 @@ export function ModelRoles({ local }: { local: LocalStatus | null }) {
       )}
       {values.agents?.enabled !== false && <WorksAlone values={values} local={local} />}
       <SameAddress model={model} agentModel={agentModel} models={values.models ?? {}} />
-      <Row label="Checks in auto mode" hint="Decides which calls you are asked about. A small, fast one is enough.">
+      <Row label="Checks in auto mode" hint="Decides which calls may run without asking you. A small, fast one is enough.">
         {(id) => <ModelSelect id={id} value={checker ?? ""} normal="Same as the session" onChange={putChecker} />}
       </Row>
     </Section>

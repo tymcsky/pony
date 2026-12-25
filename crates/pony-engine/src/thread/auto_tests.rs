@@ -24,8 +24,21 @@ fn asks(events: &[Event]) -> usize {
     events.iter().filter(asks).count()
 }
 
+/// Why auto mode refused the call that came before this request.
+fn refusal(request: &[Message]) -> String {
+    let told = results(request.last().unwrap())[0].1.to_string();
+    let why = told.split_once(". So this call did not run");
+    why.unwrap_or_else(|| panic!("{told}")).0.into()
+}
+
+/// The turn ends without a question to the person.
+async fn finish(client: &mut Client) {
+    let (_, events) = client.turn().await;
+    assert_eq!(asks(&events), 0);
+}
+
 #[tokio::test]
-async fn auto_mode_asks_only_about_what_the_check_does_not_like() {
+async fn auto_mode_refuses_what_the_check_does_not_like() {
     let f = Fixture::new(vec![
         Step::Call(vec![write("c.txt")]),
         shell("sort a.txt -o a.txt"),
@@ -33,24 +46,26 @@ async fn auto_mode_asks_only_about_what_the_check_does_not_like() {
         // The same again is not checked twice.
         shell("sort a.txt -o a.txt"),
         shell("rm -rf ../other"),
-        Step::Say("ASK: deletes a folder outside the project."),
+        Step::Say("REFUSE: deletes a folder outside the project."),
+        // Nor is this one, so another try gets the same answer.
+        shell("rm -rf ../other"),
         Step::Say("Done."),
     ]);
     let mut client = in_auto(&f);
     client.say("sort the file");
-    let approval = client.approval().await;
-    assert_eq!(approval.reason, "Deletes a folder outside the project");
+    finish(&mut client).await;
     assert!(f.root.join("c.txt").exists());
-    client.decide(&approval.id, Decision::Deny { reason: None });
-    client.turn().await;
     let requests = f.requests();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 8);
+    for request in &requests[6..] {
+        assert_eq!(refusal(request), "Deletes a folder outside the project");
+    }
     let check = requests[2][0].text();
     assert!(requests[2].len() == 1 && check.contains("sort the file"));
     assert!(check.contains("sort a.txt -o a.txt") && !check.contains("<environment>"));
     // The conversation does not grow by the checks, but their cost counts.
     assert_eq!(requests[3].len(), 5);
-    assert_eq!(client.thread.totals().usage.input, 7_000_000);
+    assert_eq!(client.thread.totals().usage.input, 8_000_000);
 }
 
 #[tokio::test]
@@ -62,19 +77,17 @@ async fn a_file_that_the_agent_made_is_deleted_without_a_question() {
         Step::Call(vec![write("test.gd")]),
         shell("rm test.gd"),
         shell("rm a.txt"),
-        Step::Say("ASK: deletes a.txt"),
+        Step::Say("REFUSE: deletes a.txt"),
         Step::Say("Done."),
     ]);
     let mut client = in_auto(&f);
     client.say("test it");
-    let approval = client.approval().await;
-    assert_eq!(approval.reason, "Deletes a.txt");
-    client.decide(&approval.id, Decision::Deny { reason: None });
-    client.turn().await;
+    finish(&mut client).await;
     assert!(f.root.join("a.txt").exists() && !f.root.join("test.gd").exists());
     // The check of the longer command was told whose file it is.
     let requests = f.requests();
     assert_eq!(requests.len(), 8);
+    assert_eq!(refusal(&requests[7]), "Deletes a.txt");
     assert!(requests[2][0].text().contains("in this session"));
 }
 
@@ -163,14 +176,17 @@ async fn a_thread_keeps_its_place_while_a_call_is_checked() {
 }
 
 #[tokio::test]
-async fn auto_mode_leaves_rules_and_guarded_files_to_the_person() {
+async fn auto_mode_refuses_what_only_the_person_may_allow() {
     let f = Fixture::new(vec![
         shell("touch d.txt"),
         shell("touch .git/config"),
         write_guarded(),
-        // The check fails, so the usual question comes.
+        Step::Call(vec![("read_file", json!({"path": ".env"}))]),
+        // This check fails, so the next try is checked again.
         shell("touch e.txt"),
         Step::Fail(false),
+        shell("touch e.txt"),
+        Step::Say("ALLOW"),
         Step::Say("Done."),
     ]);
     let mut config = f.config();
@@ -183,13 +199,21 @@ async fn auto_mode_leaves_rules_and_guarded_files_to_the_person() {
     config.gate.set_mode(Mode::Auto);
     let mut client = Client::new(Thread::start(config).unwrap());
     client.say("touch");
-    for reason in ["The rule", "No rule", "Changes to Git", "No rule"] {
-        let approval = client.approval().await;
-        assert!(approval.reason.starts_with(reason), "{}", approval.reason);
-        client.decide(&approval.id, Decision::Deny { reason: None });
+    finish(&mut client).await;
+    let requests = f.requests();
+    assert_eq!(requests.len(), 9);
+    let refused = [
+        (1, "The rule `shell(touch d.txt)` asks first, which only"),
+        (2, "It names files of Git or Pony"),
+        (3, "It would change Git's or Pony's own files, which only"),
+        (4, "The file may hold secrets, which only"),
+        (6, "The check of auto mode did not work"),
+    ];
+    for (request, reason) in refused {
+        let why = refusal(&requests[request]);
+        assert!(why.starts_with(reason), "{why}");
     }
-    client.turn().await;
-    assert_eq!(f.requests().len(), 6);
+    assert!(f.root.join("e.txt").exists() && !f.root.join("d.txt").exists());
 }
 
 #[tokio::test]
@@ -209,15 +233,9 @@ async fn commands_that_use_the_tools_of_the_project_are_checked() {
     config.context = config.context.with_tools(Some(tools.into()));
     let mut client = Client::new(Thread::start(config).unwrap());
     client.say("build it");
-    let approval = client.approval().await;
-    assert!(
-        approval.detail.contains("config.toml"),
-        "{}",
-        approval.detail
-    );
-    assert!(f.root.join("c.txt").exists());
-    client.decide(&approval.id, Decision::Deny { reason: None });
-    client.turn().await;
+    finish(&mut client).await;
+    assert!(f.root.join("c.txt").exists() && !f.root.join("d.txt").exists());
+    assert!(refusal(&f.requests()[3]).starts_with("It names files of Git or Pony"));
     let check = f.requests()[1][0].text();
     assert!(check.contains("PONY_TOOLS is this folder") && check.contains(tools));
 }
@@ -236,15 +254,9 @@ async fn logs_in_the_projects_own_folder_are_checked() {
     ]);
     let mut client = in_auto(&f);
     client.say("check it");
-    let approval = client.approval().await;
-    assert!(
-        approval.detail.contains("config.toml"),
-        "{}",
-        approval.detail
-    );
+    finish(&mut client).await;
     assert!(f.root.join(".pony/check.txt").exists());
-    client.decide(&approval.id, Decision::Deny { reason: None });
-    client.turn().await;
+    assert!(!f.root.join(".pony/config.toml").exists());
 }
 
 #[tokio::test]
@@ -260,18 +272,51 @@ async fn an_unclear_answer_is_asked_for_again() {
     ]);
     let mut client = in_auto(&f);
     client.say("sort the file");
-    let approval = client.approval().await;
-    assert!(approval.detail.contains("b.txt"), "{}", approval.detail);
-    // The person sees what went wrong.
-    assert_eq!(
-        approval.reason,
-        "The check of auto mode gave no clear answer: It is fine."
-    );
-    client.decide(&approval.id, Decision::Deny { reason: None });
-    client.turn().await;
+    finish(&mut client).await;
     let requests = f.requests();
     assert_eq!(requests.len(), 7);
+    assert_eq!(
+        refusal(&requests[6]),
+        "The check of auto mode gave no clear answer: It is fine"
+    );
     assert!(requests[2][0].text().ends_with(prompt::CHECK_AGAIN));
+}
+
+#[tokio::test]
+async fn what_the_person_says_next_counts_for_a_refused_call() {
+    let f = Fixture::new(vec![
+        shell("rm a.txt"),
+        Step::Say("REFUSE: deletes a.txt"),
+        Step::Say("I left a.txt."),
+        shell("rm a.txt"),
+        Step::Say("ALLOW"),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("tidy up");
+    finish(&mut client).await;
+    assert!(f.root.join("a.txt").exists());
+    client.say("yes, delete a.txt");
+    finish(&mut client).await;
+    assert!(!f.root.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn auto_mode_still_passes_on_a_question_of_the_model() {
+    let question = json!({
+        "question": "Which one?",
+        "choices": [{"label": "A"}, {"label": "B"}],
+    });
+    let f = Fixture::new(vec![
+        Step::Call(vec![("ask_user", question)]),
+        Step::Say("Done."),
+    ]);
+    let mut client = in_auto(&f);
+    client.say("choose");
+    let approval = client.approval().await;
+    assert_eq!(approval.tool, "ask_user");
+    client.decide(&approval.id, Decision::Answer { text: "A".into() });
+    finish(&mut client).await;
 }
 
 fn write_guarded() -> Step {
@@ -280,12 +325,12 @@ fn write_guarded() -> Step {
 }
 
 #[tokio::test]
-async fn without_a_user_auto_mode_still_declines_what_it_should_ask_about() {
+async fn auto_mode_refuses_the_same_without_a_user() {
     let f = Fixture::new(vec![
         shell("echo x > c.txt"),
         Step::Say("ALLOW"),
         shell("echo x > d.txt"),
-        Step::Say("ASK: does something odd"),
+        Step::Say("REFUSE: does something odd"),
         Step::Say("Done."),
     ]);
     let mut config = f.config();

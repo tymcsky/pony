@@ -331,11 +331,15 @@ impl Session {
         let root = self.root();
         let rules = self.settings.rules.clone();
         let contained = sandbox.is_some_and(Sandbox::keeps_in_project);
+        let projects = Projects::new(home);
+        let artifacts = self.project.as_ref();
+        let artifacts = artifacts.map(|project| projects.artifacts_folder(project));
         let gate = Gate::new(self.folders.root.clone(), home.clone(), shell.kind, rules);
         let gate = gate
             .with_contained(contained)
             .with_sandbox(sandbox.is_some())
             .with_tools(self.tools.clone())
+            .with_artifacts(artifacts)
             .with_user_folder(shell.user_folder());
         let skills = self.skills.all.iter();
         let shared = self.project.iter().map(|project| project.folder.clone());

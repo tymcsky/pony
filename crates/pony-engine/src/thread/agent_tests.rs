@@ -13,7 +13,7 @@ use super::{
 use crate::{Roles, settings::AgentSettings};
 use pony_tools::{Shell, ToolContext};
 
-fn fixture(
+pub(super) fn fixture(
     main: Vec<Step>,
     roles: Vec<(&'static str, Vec<Step>)>,
     slots: Option<usize>,
@@ -29,7 +29,7 @@ fn fixture(
     f
 }
 
-fn with_agents(f: &Fixture) -> ThreadConfig {
+pub(super) fn with_agents(f: &Fixture) -> ThreadConfig {
     ThreadConfig {
         agents: Some(Arc::new(Agents::new(
             &AgentSettings::default(),
@@ -39,15 +39,32 @@ fn with_agents(f: &Fixture) -> ThreadConfig {
     }
 }
 
+/// `None` if this computer has no sandbox.
+pub(super) fn with_sandboxed_agents(f: &Fixture) -> Option<ThreadConfig> {
+    let mut config = with_agents(f);
+    let sandbox = pony_tools::Sandbox::new(pony_sandbox::Options {
+        root: f.root.clone(),
+        home: f.config().home,
+        ..Default::default()
+    });
+    let Some(sandbox) = sandbox.ok().filter(|sandbox| sandbox.blocks_network()) else {
+        assert!(cfg!(windows) || std::env::var_os("PONY_REQUIRE_SANDBOX").is_none());
+        return None;
+    };
+    config.context = ToolContext::new(f.root.clone(), Shell::detect(), vec![])
+        .with_sandbox(Some(Arc::new(sandbox)));
+    Some(config)
+}
+
 fn start(f: &Fixture) -> Client {
     Client::new(Thread::start(with_agents(f)).unwrap())
 }
 
-fn agent(name: &str, task: &str, kind: &str) -> (&'static str, Value) {
+pub(super) fn agent(name: &str, task: &str, kind: &str) -> (&'static str, Value) {
     ("agent", json!({"name": name, "task": task, "kind": kind}))
 }
 
-fn main_requests(f: &Fixture) -> Vec<Vec<Message>> {
+pub(super) fn main_requests(f: &Fixture) -> Vec<Vec<Message>> {
     let mut requests = f.requests();
     requests.retain(|messages| messages[0].text().ends_with("go"));
     requests
@@ -451,18 +468,9 @@ async fn work_in_a_sandboxed_copy_asks_once_for_everything() {
         )],
         None,
     );
-    let mut config = with_agents(&f);
-    let sandbox = pony_tools::Sandbox::new(pony_sandbox::Options {
-        root: f.root.clone(),
-        home: f.config().home,
-        ..Default::default()
-    });
-    let Some(sandbox) = sandbox.ok().filter(|sandbox| sandbox.blocks_network()) else {
-        assert!(cfg!(windows) || std::env::var_os("PONY_REQUIRE_SANDBOX").is_none());
+    let Some(config) = with_sandboxed_agents(&f) else {
         return;
     };
-    config.context = ToolContext::new(f.root.clone(), Shell::detect(), vec![])
-        .with_sandbox(Some(Arc::new(sandbox)));
     let mut client = Client::new(Thread::start(config).unwrap());
     client.say("go");
     let approval = client.approval().await;

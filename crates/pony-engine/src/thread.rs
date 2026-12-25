@@ -986,6 +986,8 @@ mod agent_tests;
 #[cfg(test)]
 mod allowed_tests;
 #[cfg(test)]
+mod auto_agent_tests;
+#[cfg(test)]
 mod auto_tests;
 #[cfg(test)]
 mod copy_tests;

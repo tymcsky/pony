@@ -7,10 +7,10 @@ use pony_tools::{ShellKind, paths};
 
 use crate::command;
 
-/// Whether a command names a file that holds secrets, or one of Git's or Pony's own. The folder
-/// `tools` is in Pony's own folder too, but the agent is told to use what is in there, so its path
-/// does not count.
-pub(super) fn names_guarded_files(script: &str, root: &Path, tools: Option<&Path>) -> bool {
+/// Whether a command names a file that holds secrets, or one of Git's or Pony's own. The folders
+/// `free` are in Pony's own folder too, but the agent is told to use what is in there, so their paths
+/// do not count.
+pub(super) fn names_guarded_files(script: &str, root: &Path, free: &[&Path]) -> bool {
     let script = without_logs(&plain(script), &plain(&root.to_string_lossy()));
     let is_secret = |word: &str| {
         paths::is_sensitive(Path::new(word))
@@ -20,13 +20,14 @@ pub(super) fn names_guarded_files(script: &str, root: &Path, tools: Option<&Path
         return true;
     }
     let is_own = |part: &str| matches!(part, ".git" | ".pony" | ".git*" | ".pony*");
-    match tools {
-        // With `..` the command could get from there to the rest of Pony's folder.
-        Some(tools) if !parts(&script).any(|part| part == "..") => {
-            parts(&without_folder(&script, &plain(&tools.to_string_lossy()))).any(is_own)
-        }
-        _ => parts(&script).any(is_own),
+    // With `..` the command could get from there to the rest of Pony's folder.
+    if parts(&script).any(|part| part == "..") {
+        return parts(&script).any(is_own);
     }
+    let script = free.iter().fold(script, |script, folder| {
+        without_folder(&script, &plain(&folder.to_string_lossy()))
+    });
+    parts(&script).any(is_own)
 }
 
 /// Leaves out the files in the project's `.pony` that only hold what programs printed: all in `output`,
@@ -129,7 +130,7 @@ mod tests {
     const TOOLS: &str = r"C:\Users\Some One\.pony\projects\game-1\tools";
 
     fn is_guarded(script: &str) -> bool {
-        names_guarded_files(script, Path::new("/work"), Some(Path::new(TOOLS)))
+        names_guarded_files(script, Path::new("/work"), &[Path::new(TOOLS)])
     }
 
     #[test]
@@ -140,7 +141,7 @@ mod tests {
             r"ls 'c:/users/some one/.pony/projects/game-1/tools/'; $a[0..5]",
         ] {
             assert!(!is_guarded(script), "{script}");
-            let without = names_guarded_files(script, Path::new("/work"), None);
+            let without = names_guarded_files(script, Path::new("/work"), &[]);
             assert!(without, "{script}");
         }
     }
@@ -165,7 +166,7 @@ mod tests {
 
     #[test]
     fn logs_in_the_projects_own_folder_are_not_guarded() {
-        let check = |script: &str| names_guarded_files(script, Path::new(r"C:\work\game"), None);
+        let check = |script: &str| names_guarded_files(script, Path::new(r"C:\work\game"), &[]);
         for script in [
             r#"& "engine.exe" --path C:\work\game *> "C:\work\game\.pony\play_check.txt""#,
             r#"Remove-Item "C:\Work\game\.pony\a.txt","C:/work/game/.pony/b.log" -Force"#,
@@ -194,7 +195,7 @@ mod tests {
     fn a_secret_next_to_the_tools_stays_guarded() {
         let dir = tempfile::tempdir().unwrap();
         let script = r#"& "C:\Users\Some One\.pony\projects\game-1\tools\a.exe" server.key"#;
-        let check = || names_guarded_files(script, dir.path(), Some(Path::new(TOOLS)));
+        let check = || names_guarded_files(script, dir.path(), &[Path::new(TOOLS)]);
         assert!(!check());
         std::fs::write(dir.path().join("server.key"), "").unwrap();
         assert!(check());
