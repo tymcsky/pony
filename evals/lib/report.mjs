@@ -5,9 +5,12 @@ const mean = (numbers) => numbers.reduce((sum, number) => sum + number, 0) / (nu
 /** Tries by the name of their task. */
 const byTask = (tries) => Map.groupBy(tries, ({ task }) => task);
 
-/** The share of tries that went well, as the mean over the tasks, with its standard error. */
+/** How much of a try was right. Results from before large tasks had parts do not say it. */
+const shareOf = ({ passed, share }) => (passed ? 1 : (share ?? 0));
+
+/** How much of the work was right, as the mean over the tasks, with its standard error. */
 export function rate(tries) {
-  const groups = [...byTask(tries).values()].map((group) => group.map(({ passed }) => Number(passed)));
+  const groups = [...byTask(tries).values()].map((group) => group.map(shareOf));
   const share = mean(groups.map(mean));
   // Only chance between tries of the same task counts here, and not how hard the tasks are.
   const variances = groups.map((group) => {
@@ -23,18 +26,18 @@ const row = (cells) => `| ${cells.join(" | ")} |`;
 
 export function report({ tries }) {
   const lines = [
-    row(["Task", "Passed", "Seconds", "Tokens written", "Calls", "Failed calls"]),
-    row(["---", "---", "---", "---", "---", "---"]),
+    row(["Task", "Passed", "Right", "Seconds", "Tokens written", "Calls", "Failed calls"]),
+    row(["---", "---", "---", "---", "---", "---", "---"]),
   ];
   const numbers = (group) =>
     ["seconds", "written", "calls", "failedCalls"].map((key) => Math.round(mean(group.map((one) => one[key]))));
   for (const [task, group] of byTask(tries)) {
     const passed = group.filter((one) => one.passed).length;
-    lines.push(row([task, `${passed} of ${group.length}`, ...numbers(group)]));
+    lines.push(row([task, `${passed} of ${group.length}`, percent(rate(group).share), ...numbers(group)]));
   }
   const { share, error } = rate(tries);
   const chance = Number.isNaN(error) ? "" : ` ± ${Math.round(error * 100)}`;
-  lines.push(row(["All", percent(share) + chance, ...numbers(tries)]));
+  lines.push(row(["All", `${tries.filter((one) => one.passed).length} of ${tries.length}`, percent(share) + chance, ...numbers(tries)]));
   return lines.join("\n");
 }
 
