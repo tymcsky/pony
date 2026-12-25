@@ -106,6 +106,10 @@ jobs:
         run: |
           $installer = (Get-Item apps/desktop/target/release/bundle/nsis/*.exe).FullName
           $folder = "$env:LOCALAPPDATA\Pony"
+          # An older copy of pony would be in the first of these. The path is too long for an installer.
+          $before = '%USERPROFILE%\.cargo\bin;' + ((1..60 | ForEach-Object { "C:\Some other folder $_" }) -join ';')
+          Set-ItemProperty HKCU:\Environment Path $before -Type ExpandString
+          "PATH_BEFORE=$before" >> $env:GITHUB_ENV
           Start-Process $installer /S -Wait
           Get-ChildItem $folder
           Start-Process "$folder\pony.exe" 'daemon', 'run' -WindowStyle Hidden
@@ -117,6 +121,10 @@ jobs:
           Start-Process $installer /S -Wait
           if (Get-Process pony -ErrorAction Ignore) { throw 'the background process still runs' }
           if ((Get-Item "$folder\pony.exe").LastWriteTime.Year -eq 2000) { throw 'pony was not replaced' }
+          $key = Get-Item HKCU:\Environment
+          $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if ($path -ne "$folder;$before") { throw "terminals have the wrong PATH: $path" }
+          if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'names in PATH no longer work' }
       - name: Install it while another program reads pony
         shell: pwsh
         run: |
@@ -149,6 +157,17 @@ jobs:
         run: node apps/desktop/e2e/run.mjs "$LOCALAPPDATA/Pony/pony-desktop.exe"
         env:
           SHOTS: ${{ runner.temp }}/shots
+      - name: Uninstall it
+        shell: pwsh
+        run: |
+          Get-Process pony-desktop -ErrorAction Ignore | Stop-Process -Force
+          Start-Process "$env:LOCALAPPDATA\Pony\uninstall.exe" /S -Wait
+          for ($i = 0; Test-Path "$env:LOCALAPPDATA\Pony\pony.exe"; $i++) {
+            if ($i -gt 20) { throw 'pony is still there' }
+            Start-Sleep 1
+          }
+          $path = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if ($path -ne $env:PATH_BEFORE) { throw "PATH is not as it was before: $path" }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -43,6 +43,18 @@
   !insertmacro WAIT_UNTIL_PONY_CAN_BE_REPLACED
 !macroend
 
+; Terminals use the same pony.exe as the app, so that both always have the same version. Pony changes the
+; PATH itself, because an installer would cut off a long one.
+!macro NSIS_HOOK_POSTINSTALL
+  nsExec::ExecToLog '"$INSTDIR\pony.exe" terminal-path'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "Pony could not be added to the PATH. The app works without that."
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
+  nsExec::ExecToLog '"$INSTDIR\pony.exe" terminal-path --remove'
+  Pop $0
   !insertmacro STOP_BACKGROUND_PROCESS
 !macroend
