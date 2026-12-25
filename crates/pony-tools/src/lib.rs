@@ -16,6 +16,7 @@ mod input;
 mod kept;
 mod missing;
 mod outcome;
+mod passages;
 pub mod paths;
 mod plan;
 mod process;

@@ -992,6 +992,8 @@ mod copy_tests;
 #[cfg(test)]
 mod finish_tests;
 #[cfg(test)]
+mod lookup_tests;
+#[cfg(test)]
 mod loop_tests;
 #[cfg(test)]
 mod own_turns_tests;
