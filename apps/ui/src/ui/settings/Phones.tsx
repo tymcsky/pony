@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { PhoneLink, PhoneStatus } from "../../api";
 import { attempt, call, copy, startWithComputer } from "../../store";
 import { age } from "../parts";
+import { KeepAwake } from "./KeepAwake";
 import { Confirm, Row, Section, Toggle } from "./fields";
 
 /** Which phones can use Pony on this computer. */
@@ -59,6 +60,7 @@ export function PhonesPage() {
         )}
         {status?.enabled && link && (added ? <p className="setting-note">{added.name} is paired.</p> : <Code link={link.made} onNew={() => void pair()} />)}
       </Section>
+      <KeepAwake />
       {phones.length > 0 && (
         <Section title="Paired phones" hint="A phone can do in your sessions what you can do here. It cannot change these settings. Remove a phone that you lost.">
           <ul className="cards">

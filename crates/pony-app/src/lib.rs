@@ -5,6 +5,7 @@
 //! answered here. Nothing in this crate knows about windows, so that another client, such as a
 //! phone, can be served the same way.
 
+mod awake;
 mod editors;
 
 use std::{
@@ -16,6 +17,7 @@ use std::{
 };
 
 use anyhow::Context;
+use awake::Awake;
 use pony_daemon::{Client, ConnectError, Incoming, Program};
 use pony_protocol::daemon::Request;
 use pony_tools::paths;
@@ -53,6 +55,7 @@ pub struct App {
     again: Arc<Notify>,
     /// Whether something keeps up the connection already.
     connecting: Mutex<bool>,
+    awake: Arc<Awake>,
     terminals: Terminals,
     open: Arc<Mutex<HashMap<String, TerminalInfo>>>,
 }
@@ -119,8 +122,10 @@ impl App {
             }
             tell(json!({ "method": "terminal", "params": event }));
         });
+        let home = paths::canonical(home)?;
         Ok(App {
-            home: paths::canonical(home)?,
+            awake: Arc::new(Awake::new(&home)),
+            home,
             program: Program::new(program),
             notify,
             connection: Arc::new(watch::Sender::new(Connection::Starting)),
@@ -142,6 +147,8 @@ impl App {
                 self.again.clone(),
                 self.notify.clone(),
             ));
+            let awake = self.awake.clone();
+            tokio::spawn(async move { awake.start().await });
         }
         self.client().await.map(drop)
     }
@@ -179,6 +186,22 @@ impl App {
                 work.await.map_err(|error| error.to_string())?
             }
             "terminal" => self.terminal(name, params),
+            "awake" => self.awake(name, params).await,
+            _ => Err(unknown(method)),
+        }
+    }
+
+    async fn awake(&self, method: &str, params: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        struct Enable {
+            enabled: bool,
+        }
+        match method {
+            "status" => Ok(json!(self.awake.status().await)),
+            "enable" => {
+                let Enable { enabled } = parse(params)?;
+                Ok(json!(self.awake.enable(enabled).await?))
+            }
             _ => Err(unknown(method)),
         }
     }

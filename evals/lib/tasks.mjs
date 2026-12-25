@@ -56,10 +56,16 @@ export function solve({ folder }, project) {
   if (existsSync(script)) runScript(script, project);
 }
 
-/** Says what is wrong with the result, or nothing. */
+/** Looks at the result. `share` says how much of it is right, and `problem` what is wrong, if anything. */
 export function check({ folder }, project) {
-  const { status, stderr } = runScript(join(folder, "check.mjs"), project);
-  if (status === 0) return;
+  const { status, stdout, stderr } = runScript(join(folder, "check.mjs"), project);
+  if (status === 0) return { share: 1 };
+  const parts = Number(stdout.match(/^parts: (\d+)$/m)?.[1] ?? 0);
+  const share = parts && stdout.match(/^part works$/gm)?.length / parts;
+  return { share: share || 0, problem: whatFailed(stderr) };
+}
+
+function whatFailed(stderr) {
   const reason = stderr.match(/^\w*(?:Error|Exception)[^\n]*(?:\n[^\n]+)?/m)?.[0] ?? stderr.trim();
   return (reason || "The check did not end.").slice(0, 300);
 }

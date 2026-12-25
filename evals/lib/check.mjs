@@ -2,10 +2,39 @@
 // throwing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+/** How long one part of a check can take, in milliseconds. */
+const PART_TIME = 5_000;
+
+/**
+ * Checks the parts of a large task one after the other, so that the report can say how much of it works.
+ * `tasks.mjs` reads what this prints.
+ */
+export async function points(parts) {
+  const failed = [];
+  const print = (line) => writeSync(1, `${line}\n`);
+  print(`parts: ${Object.keys(parts).length}`);
+  for (const [name, part] of Object.entries(parts)) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("it did not end")), PART_TIME);
+    });
+    try {
+      await Promise.race([part(), late]);
+      print("part works");
+    } catch (error) {
+      failed.push(`${name}: ${error.message.split("\n")[0]}`);
+    }
+    clearTimeout(timer);
+  }
+  if (failed.length > 0) console.error(`Error: ${failed.join("; ")}`);
+  // Something that the agent wrote may still run.
+  process.exit(failed.length > 0 ? 1 : 0);
+}
 
 /** Imports a module of the project. */
 export const load = (path) => import(pathToFileURL(resolve(path)).href);
