@@ -309,7 +309,8 @@ export function Composer({ view }: { view?: SessionView }) {
               event.preventDefault();
               return takeNext();
             }
-            if (event.key === "Tab" && event.shiftKey) {
+            // With Ctrl it goes to another session, and must not change the mode of this one.
+            if (event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault();
               const modes = Object.keys(MODES) as Mode[];
               const mode = view?.mode ?? newDefaults(useStore.getState()).mode;
