@@ -75,8 +75,9 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
 Before Pony ends work that changed files, it compares the result with your whole request, in a request
-to the model that does not know the conversation. If something is missing, or if nothing shows that it
-works, you see a list of these points and Pony goes on with them. After the second time it stops and
+to the model that does not know the conversation. This request also shows all that changed in the files, so
+that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
+it works, you see a list of these points and Pony goes on with them. After the second time it stops and
 says what is still open. It compares also each time that a task list is finished. Small changes are not
 checked.
 
