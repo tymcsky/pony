@@ -22,7 +22,7 @@ use windows::{
 };
 
 use super::{
-    capture::{capture, empty_colour},
+    capture::capture,
     messages::{Button, child_at, click_in_dialog, pack, place_in, post},
     owned::{Owned, area_of, class_of, title_of},
     reacts::reacts,
@@ -185,18 +185,13 @@ impl Hand {
             }
             Err(error) => text.push_str(&format!("(The content cannot be read: {error})")),
         }
-        let picture = capture(window);
-        if let Some(colour) = picture.as_ref().and_then(|p| empty_colour(p, window)) {
-            text.push_str(&format!(
-                "\nThe picture shows nothing inside the window but one colour: {colour}. The program \
-                 may still be loading, so wait and look again. If that stays so, Pony may not be able \
-                 to see what it draws. Steps can still work then, so let the program print what it \
-                 does."
-            ));
+        let captured = capture(window);
+        if let Some(about) = captured.about_empty(window) {
+            text.push_str(&format!("\n{about}"));
         }
         Ok(Seen {
             text,
-            picture,
+            picture: captured.picture,
             is_silent: self.is_silent(),
         })
     }

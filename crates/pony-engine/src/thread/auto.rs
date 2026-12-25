@@ -168,6 +168,12 @@ impl Worker {
                 tools.display()
             ));
         }
+        text.push_str(&format!(
+            "\nIn {}, the folder output and the files that end in .txt or .log only hold what programs \
+             printed. The agent may read, write and delete them. The rest of that folder is not for \
+             it.\n",
+            context.root.join(".pony").display()
+        ));
         if let Some(sandbox) = &context.sandbox {
             text.push_str(&format!(
                 "\nThe temporary folder of commands, such as $env:TEMP or $TMPDIR, belongs to this \

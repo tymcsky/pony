@@ -11,7 +11,7 @@ use crate::command;
 /// `tools` is in Pony's own folder too, but the agent is told to use what is in there, so its path
 /// does not count.
 pub(super) fn names_guarded_files(script: &str, root: &Path, tools: Option<&Path>) -> bool {
-    let script = plain(script);
+    let script = without_logs(&plain(script), &plain(&root.to_string_lossy()));
     let is_secret = |word: &str| {
         paths::is_sensitive(Path::new(word))
             && paths::resolve(root, word).is_ok_and(|path| path.exists())
@@ -26,6 +26,46 @@ pub(super) fn names_guarded_files(script: &str, root: &Path, tools: Option<&Path
             parts(&without_folder(&script, &plain(&tools.to_string_lossy()))).any(is_own)
         }
         _ => parts(&script).any(is_own),
+    }
+}
+
+/// Leaves out the files in the project's `.pony` that only hold what programs printed: all in `output`,
+/// and texts and logs next to it. Pony reads nothing from them that could change what it does. Only
+/// full paths count, because a command can go to another folder first.
+fn without_logs(script: &str, root: &str) -> String {
+    let folder = format!("{}/.pony/", root.trim_end_matches('/'));
+    // With `..` the command could get from there to the rest of the folder.
+    if parts(script).any(|part| part == "..") {
+        return script.into();
+    }
+    let mut kept = String::new();
+    let mut rest = script;
+    while let Some(at) = rest.find(&folder) {
+        let (before, found) = rest.split_at(at);
+        let (own, after) = found.split_at(folder.len());
+        kept.push_str(before);
+        let end = after.find(ends_word).unwrap_or(after.len());
+        let starts = kept.chars().next_back().is_none_or(ends_word);
+        if starts && is_log(&after[..end]) {
+            rest = &after[end..];
+        } else {
+            kept.push_str(own);
+            rest = after;
+        }
+    }
+    kept + rest
+}
+
+/// Whether this path in `.pony` can only be a log.
+fn is_log(path: &str) -> bool {
+    // Others could stand for something else, such as a variable.
+    let is_plain = |c: char| c.is_alphanumeric() || "-_./*".contains(c);
+    if !path.chars().all(is_plain) {
+        return false;
+    }
+    match path.split_once('/') {
+        Some((folder, _)) => folder == "output",
+        None => path == "output" || path.ends_with(".txt") || path.ends_with(".log"),
     }
 }
 
@@ -120,6 +160,33 @@ mod tests {
             r"rm -r .git",
         ] {
             assert!(is_guarded(script), "{script}");
+        }
+    }
+
+    #[test]
+    fn logs_in_the_projects_own_folder_are_not_guarded() {
+        let check = |script: &str| names_guarded_files(script, Path::new(r"C:\work\game"), None);
+        for script in [
+            r#"& "engine.exe" --path C:\work\game *> "C:\work\game\.pony\play_check.txt""#,
+            r#"Remove-Item "C:\Work\game\.pony\a.txt","C:/work/game/.pony/b.log" -Force"#,
+            r"Select-String -Path C:\work\game\.pony\output\4f164fd2\output.txt -Pattern x",
+        ] {
+            assert!(!check(script), "{script}");
+        }
+        for script in [
+            r"rm C:\work\game\.pony\config.toml",
+            r"rm C:\work\game\.pony",
+            r"rm C:\work\game\.pony\*",
+            r"rm C:\work\game\.pony\skills\x.txt",
+            r"rm C:\work\game\.pony\a.txt C:\work\game\.pony\config.toml",
+            r"rm C:\work\game\.pony\output\..\config.toml",
+            r"rm C:\work\game\.pony\$name.txt",
+            r"rm C:\work\game\.pony\my notes.txt",
+            r"cat D:\copy\C:\work\game\.pony\a.txt",
+            r"cat C:\Users\Ada\.pony\a.txt",
+            r"cd ~; cat .pony\a.txt",
+        ] {
+            assert!(check(script), "{script}");
         }
     }
 

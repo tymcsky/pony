@@ -68,7 +68,7 @@ fn a_picture_shows_what_is_in_the_window_at_its_place() {
     // It says which way a computer has, because not each of them has both.
     let composed = composed::capture(window).map(|picture| (picture.width, picture.height));
     println!("composed: {composed:?}");
-    let picture = capture(window).unwrap();
+    let picture = capture(window).picture.unwrap();
     assert_eq!((picture.width, picture.height), (400, 300));
     assert_eq!(picture.pixel(100, 150), [255, 0, 0]);
     assert_ne!(picture.pixel(300, 150), [255, 0, 0]);

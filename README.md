@@ -142,7 +142,7 @@ the mode that you chose last for one, unless its project has its own.
 The sandbox keeps commands in the project on Windows after `pony sandbox --setup`, as long as the
 settings open no `hosts`, `network` or `write` folders. Then `accept-edits` runs builds, tests and
 scripts without asking. It still asks before a command that leaves the sandbox, uses Git for more
-than looking, or names `.git`, `.pony` or a file that usually holds secrets. `/undo` takes back what
+than looking, or names `.git`, `.pony` (apart from logs in it) or a file that usually holds secrets. `/undo` takes back what
 commands change in the project, except for files that Git ignores. To be asked about every command,
 add the rule `ask = ["shell"]`.
 
@@ -158,7 +158,8 @@ building, testing, or installing the project's packages. You are asked if a call
 pushes, publishes, changes something outside the project, could send data away, or is not what you
 asked for, and also if the check gives no clear answer twice. Your `ask` and `deny` rules, files that
 usually hold secrets, and `.git` and `.pony` are never left to it, except for commands that use the
-project's folder for downloaded [tools](#projects), and changes to files in it. It is a model and can be wrong, so
+project's folder for downloaded [tools](#projects), changes to files in it, and commands on what programs
+printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. It is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
 request. On a local server it takes the place of a conversation for a moment, so give the server
 [room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
@@ -604,6 +605,10 @@ screen, the errors, and what changed after each click and key.
 | Web pages, from a file or a development server | in Chrome, Edge, Chromium or Brave, without a window and without your profile |
 | Programs in a terminal | in a terminal of their own |
 | Windows programs with a window | on your screen, in the background as far as the program allows |
+
+Some Windows programs draw nothing while the monitors are off, so Pony would only see an old or empty
+picture. If they are off, Pony switches them on when it opens or looks at a window. They stay on until
+Windows switches them off again.
 
 - A page can use this computer and the usual sites for libraries, such as jsDelivr, unpkg and Google
   Fonts. Everything else is blocked. Pony asks before it opens another site.
