@@ -115,6 +115,8 @@ pub struct ThreadConfig {
     pub suggestions: bool,
     /// Whether the model compares the result with the request before a turn ends.
     pub finish_check: bool,
+    /// The model that makes this comparison. `None` for the one of the session.
+    pub advisor: Option<String>,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
@@ -981,6 +983,8 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
     }
 }
 
+#[cfg(test)]
+mod advisor_tests;
 #[cfg(test)]
 mod agent_tests;
 #[cfg(test)]

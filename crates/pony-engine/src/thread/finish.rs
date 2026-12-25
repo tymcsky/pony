@@ -9,7 +9,7 @@ mod patch;
 use std::time::Duration;
 
 use pony_protocol::{
-    Event, ItemKind, NoticeLevel, TurnStatus,
+    Effort, Event, ItemKind, NoticeLevel, TurnStatus,
     model::{Block, Message},
     replace_github,
 };
@@ -23,6 +23,8 @@ use patch::Patch;
 const MAX_THINKING: u64 = 2_048;
 /// The turn ends without the check if there is no answer after this time.
 const TIME_LIMIT: Duration = Duration::from_secs(240);
+/// The advisor has less, so that the model of the session can still answer.
+const ADVISOR_TIME_LIMIT: Duration = Duration::from_secs(120);
 /// How often it looks in one request. After the last time, the answer has to say what is open.
 const MAX_LOOKS: u32 = 2;
 /// How often it looks in one request because the model finished a task list.
@@ -276,20 +278,54 @@ impl Worker {
             prompt::left_open(&self.looks.left),
             prompt::check_result(is_last, in_between)
         );
-        let (model, effort) = self.shared.model();
-        let messages = [Message::user(vec![Block::Text { text }])];
+        self.ask_reader(&[Message::user(vec![Block::Text { text }])], cancel)
+            .await
+    }
+
+    /// Asks the advisor, or the model of the session if there is none or it cannot answer. A server
+    /// far away may be out of reach, and its key may have run out of money.
+    async fn ask_reader(
+        &self,
+        messages: &[Message],
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let (own, effort) = self.shared.model();
+        if let Some(advisor) = self.config.advisor.as_ref().filter(|name| **name != own) {
+            let answer = tokio::time::timeout(
+                ADVISOR_TIME_LIMIT,
+                self.ask_model(advisor, effort, messages, cancel),
+            );
+            let why = match answer.await {
+                Ok(Ok(answer)) => return Ok(answer),
+                Ok(Err(why)) => why,
+                Err(_) => "it took too long".into(),
+            };
+            let message = format!("{advisor} could not check the work, so {own} does it: {why}");
+            self.shared.hub.notice(NoticeLevel::Warning, message);
+        }
+        self.ask_model(&own, effort, messages, cancel).await
+    }
+
+    async fn ask_model(
+        &self,
+        model: &str,
+        effort: Effort,
+        messages: &[Message],
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
         let question = Question {
             // It takes the place in front of the server that the thread has.
             name: &self.session_id,
-            model: &model,
+            model,
             effort,
             system: prompt::FINISH,
             tools: &[],
-            messages: &messages,
+            messages,
             max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_FINISH,
             gives_way: false,
-            comes_back: true,
+            // The work goes on with the model of the session.
+            comes_back: model == self.shared.model().0,
             fixed_word: false,
         };
         let asked = self
