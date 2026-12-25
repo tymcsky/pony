@@ -3,8 +3,8 @@
 //! Deny rules win over ask rules, which win over allow rules, which win over the defaults: reading
 //! inside the project is allowed, and everything else asks. The mode changes these defaults: with
 //! accepted edits, changes inside the project are allowed too, with commands that the sandbox keeps
-//! inside it, and in plan mode nothing may change. Auto mode is like accepted edits, but the model
-//! first looks at what would ask, except for what only the person may decide.
+//! inside it, and in plan mode nothing may change. Auto mode is like accepted edits, but it never asks
+//! for permission: the model looks at what would ask, and what only the person may decide is refused.
 
 mod guarded;
 #[cfg(test)]
@@ -222,6 +222,8 @@ pub struct Gate {
     shell: ShellKind,
     /// The project's folder for downloaded tools, which is in `home`.
     tools: Option<PathBuf>,
+    /// The project's folder for what the agent saves for the person, which is in `home` too.
+    artifacts: Option<PathBuf>,
     /// What `~` means in a command, if that is known.
     user_folder: Option<String>,
     rules: Rules,
@@ -247,6 +249,7 @@ impl Gate {
             readable: Vec::new(),
             shell,
             tools: None,
+            artifacts: None,
             user_folder: None,
             rules,
             grants: Arc::default(),
@@ -279,6 +282,7 @@ impl Gate {
             readable: self.readable.clone(),
             shell: self.shell,
             tools: self.tools.clone(),
+            artifacts: self.artifacts.clone(),
             user_folder: self.user_folder.clone(),
             rules: self.rules.clone(),
             grants: self.grants.clone(),
@@ -340,6 +344,12 @@ impl Gate {
     /// Says where the project's downloaded tools are. Commands that use them are like any others.
     pub fn with_tools(mut self, folder: Option<PathBuf>) -> Self {
         self.tools = folder;
+        self
+    }
+
+    /// Says where the project's artifacts are. They can be changed like the files of the project.
+    pub fn with_artifacts(mut self, folder: Option<PathBuf>) -> Self {
+        self.artifacts = folder;
         self
     }
 
@@ -488,21 +498,23 @@ impl Gate {
             return deny(reason);
         }
         // Changing these could widen the agent's own permissions, or run code later.
-        let in_tools = self
-            .tools
-            .as_ref()
-            .and_then(|tools| path.strip_prefix(tools).ok());
-        let guarded = match in_tools {
+        let within = |folder: &Option<PathBuf>| {
+            let rest = path.strip_prefix(folder.as_ref()?).ok()?;
+            Some(rest.to_owned())
+        };
+        let in_tools = within(&self.tools);
+        let in_artifacts = within(&self.artifacts);
+        let guarded = match in_tools.as_ref().or(in_artifacts.as_ref()) {
             Some(rest) => guarded::is_in_own_folder(rest),
             None => path.starts_with(&self.home) || guarded::is_in_own_folder(path),
         };
         if guarded {
-            return ask_person("Changes to Git's and Pony's own files always ask", None);
+            return ask_person("It would change Git's or Pony's own files", None);
         }
-        let inside = path.starts_with(&self.root);
-        if self.free && inside {
+        if self.free && path.starts_with(&self.root) {
             return Verdict::Allow;
         }
+        let inside = path.starts_with(&self.root) || in_artifacts.is_some();
         if let Some(verdict) = restricted {
             return verdict;
         }
@@ -662,15 +674,22 @@ impl Gate {
             matches!(&*name, "git" | "git.exe")
                 && command::read_only_args(&self.without_root(words)).is_none()
         });
-        uses_git || guarded::names_guarded_files(script, &self.root, None)
+        uses_git || guarded::names_guarded_files(script, &self.root, &[])
     }
 
-    /// Asks about a command. In auto mode, only the person decides about one that names such files.
+    /// Asks about a command. Only the person decides about one that names such files.
     fn ask_about(&self, script: &str, reason: String, grant: Grant) -> Verdict {
-        match guarded::names_guarded_files(script, &self.root, self.tools.as_deref()) {
-            true => ask_person(reason, Some(grant)),
-            false => ask(reason, Some(grant)),
+        let folders = [&self.tools, &self.artifacts].into_iter().flatten();
+        let folders: Vec<&Path> = folders.map(PathBuf::as_path).collect();
+        if !guarded::names_guarded_files(script, &self.root, &folders) {
+            return ask(reason, Some(grant));
         }
+        // In auto mode the agent reads the reason, and can leave out what it names.
+        let reason = match self.mode() {
+            Mode::Auto => NAMES_GUARDED.into(),
+            _ => reason,
+        };
+        ask_person(reason, Some(grant))
     }
 
     fn allows_everything_in_shell(&self) -> bool {
@@ -826,6 +845,7 @@ const MAX_LISTED: usize = 20_000;
 
 const READ_ONLY: &str = "Your task is only to look, so you may not change anything, and only commands \
                          that just read are allowed, such as git status.";
+const NAMES_GUARDED: &str = "It names files of Git or Pony, or one that may hold secrets";
 const KEPT_BY_SANDBOX: &str = "The sandbox does not let commands change .pony, so this cannot work. If \
                                you made the file yourself and it has to go, set outside_sandbox, and \
                                the person is asked. Write the next one to the temporary folder.";
@@ -847,7 +867,7 @@ fn ask(reason: impl Into<String>, session: Option<Grant>) -> Verdict {
     }
 }
 
-/// The same for what auto mode must not decide.
+/// The same for what only the person may decide. Auto mode refuses it.
 fn ask_person(reason: impl Into<String>, session: Option<Grant>) -> Verdict {
     Verdict::Ask {
         reason: reason.into(),

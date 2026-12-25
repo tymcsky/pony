@@ -52,8 +52,8 @@ ask           asks about each change and each command
 accept-edits  changes files in the project without asking, and asks about commands that the
               sandbox does not keep in the project
 plan          changes nothing, and asks you to approve a plan first
-auto          like accept-edits, but the model first checks what would ask, and you only
-              hear of what is not a normal part of the work";
+auto          like accept-edits, but never asks for permission: the model checks what would
+              ask, and refuses what could do harm";
 
 /// An answer only counts after this long without a key press. Otherwise a question that appears
 /// while the user writes a message would take the next letter as the answer.

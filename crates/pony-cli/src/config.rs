@@ -103,7 +103,11 @@ const KEYS: &[(&str, Kind, &str)] = &[
         List,
         "calls that need no approval, such as shell(cargo test *)",
     ),
-    ("permissions.ask", List, "calls that always ask"),
+    (
+        "permissions.ask",
+        List,
+        "calls that always ask, and that auto mode refuses",
+    ),
     ("permissions.deny", List, "calls that never happen"),
     (
         "auto.model",

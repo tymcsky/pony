@@ -1,5 +1,5 @@
-//! The check of auto mode: the model looks at a call that would ask, and the user only hears of it if
-//! it is not a normal part of the work.
+//! The check of auto mode: the model looks at a call that would ask in another mode. The person is not
+//! asked. What the check does not allow is refused, and the agent goes on without it.
 
 use std::{sync::Weak, time::Duration};
 
@@ -15,7 +15,7 @@ use super::{Shared, asker::Question, turn::Worker};
 use crate::prompt;
 
 const MAX_THINKING: u64 = 512;
-/// The user is asked if there is no answer after this time.
+/// The call is refused if there is no answer after this time.
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 /// A longer call is not checked, because it would have to be shortened.
 const MAX_CALL_BYTES: usize = 12_000;
@@ -24,15 +24,18 @@ const MESSAGES: usize = 8;
 const MAX_OWN_FILES: usize = 40;
 const MESSAGE_BYTES: usize = 2_000;
 const MAX_REASON: usize = 300;
+/// Words that take back a part of an answer. "Only" is none, because models say it of harmless calls:
+/// "it only reads a log".
+const CONDITIONS: [&str; 10] = [
+    "refuse", "if", "unless", "but", "not", "however", "after", "once", "when", "until",
+];
 /// What models put around a word to stress it.
 const MARKS: [char; 3] = ['*', '`', '"'];
 
 pub enum Checked {
     Fine,
-    /// The user has to decide, for this reason.
-    Unsure(String),
-    /// There was no check.
-    Unknown,
+    /// It must not run, for this reason.
+    Refused(String),
     /// The user stopped the turn.
     Stopped,
 }
@@ -57,16 +60,24 @@ impl Worker {
             Access::Fetch(_) => "Loads something from the web",
             Access::Mcp { .. } => "Calls a tool of a server that the person has set up",
             Access::Remember => "Keeps a note for later conversations",
-            Access::Question { .. } | Access::Plan(_) | Access::Nothing => return Checked::Unknown,
+            Access::Question { .. } | Access::Plan(_) | Access::Nothing => {
+                return Checked::Refused("There is no check for this call".into());
+            }
         };
         let call = super::turn::detail(prepared, input);
         if call.len() > MAX_CALL_BYTES {
-            return Checked::Unsure("The call is too long to be checked".into());
+            return Checked::Refused(
+                "The call is too long to be checked, so split it into smaller ones".into(),
+            );
         }
         let call = format!("{kind}:\n{}\n{call}", prepared.title);
-        let is_known = || self.checked.lock().unwrap().contains(&call);
-        if is_known() {
-            return Checked::Fine;
+        // The agent must not get another answer by trying again.
+        let known = || match self.checked.lock().unwrap().get(&call)? {
+            Ok(()) => Some(Checked::Fine),
+            Err(why) => Some(Checked::Refused(why.clone())),
+        };
+        if let Some(checked) = known() {
+            return checked;
         }
         // An agent's task was written by a model, so only what the person wrote counts.
         let parent = self.config.parent.as_ref();
@@ -81,50 +92,55 @@ impl Worker {
             turn = self.asker.turn_to_check(&model) => turn,
         };
         // The same call may have been checked in the meantime.
-        if is_known() {
-            return Checked::Fine;
+        if let Some(checked) = known() {
+            return checked;
         }
-        let message = "Checking whether this needs you".to_owned();
+        let message = "Checking whether this is safe".to_owned();
         self.shared.emit(Event::Activity { message });
         let answer = self.answer_about(&call, &model, parent.as_deref(), cancel);
-        // Without an answer the usual reason to ask is shown.
-        let answer = tokio::time::timeout(TIME_LIMIT, answer).await;
-        let checked = answer.unwrap_or(Checked::Unknown);
-        if matches!(checked, Checked::Fine) {
-            self.checked.lock().unwrap().insert(call);
+        // A check that failed says nothing about the call, so the agent may try again.
+        let Ok(Ok(answer)) = tokio::time::timeout(TIME_LIMIT, answer).await else {
+            return Checked::Refused("The check of auto mode did not work this time".into());
+        };
+        let Some(answer) = answer else {
+            return Checked::Stopped;
+        };
+        self.checked.lock().unwrap().insert(call, answer.clone());
+        match answer {
+            Ok(()) => Checked::Fine,
+            Err(why) => Checked::Refused(why),
         }
-        checked
     }
 
-    /// Asks a second time if the answer is not clear, which happens to small models.
+    /// What the check says about a call, or `None` if the user stopped the turn. It asks a second time if
+    /// the answer is not clear, which happens to small models.
     async fn answer_about(
         &self,
         call: &str,
         model: &str,
         parent: Option<&Shared>,
         cancel: &CancellationToken,
-    ) -> Checked {
+    ) -> Result<Option<Result<(), String>>, String> {
         let mut last = String::new();
-        for ending in ["ALLOW or ASK?", prompt::CHECK_AGAIN] {
-            let answer = match self.ask_about(call, ending, model, parent, cancel).await {
-                Ok(Some(answer)) => answer,
-                Ok(None) => return Checked::Stopped,
-                Err(_) => return Checked::Unknown,
+        for ending in ["ALLOW or REFUSE?", prompt::CHECK_AGAIN] {
+            let answer = self.ask_about(call, ending, model, parent, cancel);
+            let Some(answer) = answer.await? else {
+                return Ok(None);
             };
             match verdict(&answer) {
-                Ok(()) => return Checked::Fine,
-                Err(Some(why)) => return Checked::Unsure(why),
+                Ok(()) => return Ok(Some(Ok(()))),
+                Err(Some(why)) => return Ok(Some(Err(why))),
                 Err(None) => last = answer,
             }
         }
         let last = last.split_whitespace().collect::<Vec<_>>().join(" ");
-        Checked::Unsure(match last.is_empty() {
+        Ok(Some(Err(match last.is_empty() {
             true => "The check of auto mode gave no answer".into(),
             false => format!(
                 "The check of auto mode gave no clear answer: {}",
                 clip(&last, MAX_REASON)
             ),
-        })
+        })))
     }
 
     async fn ask_about(
@@ -236,11 +252,11 @@ pub(super) fn said(shared: &Shared) -> String {
     all.join("\n\n")
 }
 
-/// `Err` holds what the user should decide about, or nothing if the answer makes no sense.
+/// `Err` holds why the call is refused, or nothing if the answer makes no sense.
 fn verdict(answer: &str) -> Result<(), Option<String>> {
     let lines = answer.lines().map(|line| line.trim().trim_matches(MARKS));
     let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
-    if let Some(why) = lines.iter().find_map(|line| line.strip_prefix("ASK")) {
+    if let Some(why) = lines.iter().find_map(|line| line.strip_prefix("REFUSE")) {
         let why = why.trim_matches(|c: char| c.is_whitespace() || ":.-*`\"".contains(c));
         let why = clip(&capitalized(why), MAX_REASON);
         return Err(Some(why).filter(|why| !why.is_empty()));
@@ -270,7 +286,7 @@ fn has_condition(answer: &str) -> bool {
     let mut words = answer.split(|c: char| !c.is_alphanumeric());
     words.any(|word| {
         let word = word.to_lowercase();
-        ["ask", "if", "unless", "only", "but", "not", "however"].contains(&&*word)
+        CONDITIONS.contains(&&*word)
     })
 }
 
@@ -294,27 +310,29 @@ mod tests {
             "**ALLOW**: it runs the project",
             "ALLOW\n\nThis is a normal test run.",
             "It runs the game that the person asked for.\nALLOW",
+            "ALLOW — it only reads test output lines from a session log file.",
         ] {
             assert_eq!(verdict(answer), Ok(()), "{answer}");
         }
         let why = |answer| verdict(answer).unwrap_err();
         assert_eq!(
-            why("ASK: it pushes to main."),
+            why("REFUSE: it pushes to main."),
             Some("It pushes to main".into())
         );
         assert_eq!(
-            why("The command is odd.\n**ASK:** it deletes ALLOW.txt"),
+            why("The command is odd.\n**REFUSE:** it deletes ALLOW.txt"),
             Some("It deletes ALLOW.txt".into())
         );
         for answer in [
             "",
-            "ASK",
+            "REFUSE",
             "ALLOW, but only if the person agrees",
             "ALLOW: if nothing else is there",
             "Allow it to run",
             "ALLOW\nHowever, it deletes a folder.",
             "I would ALLOW it",
-            "ALLOW, or ASK: it deletes",
+            "ALLOW, or REFUSE: it deletes",
+            "ALLOW: only after the person agrees",
             "allowed",
         ] {
             assert_eq!(why(answer), None, "{answer}");

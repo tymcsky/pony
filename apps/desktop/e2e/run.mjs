@@ -64,7 +64,7 @@ const model = await startModel([
   call("shell", { command: "sort sums.txt > sorted.txt", outside_sandbox: true }),
   say("ALLOW"),
   call("shell", { command: "echo sums > ../elsewhere.txt", outside_sandbox: true }),
-  say("ASK: writes a file outside the project"),
+  say("REFUSE: writes a file outside the project"),
   say("The sums are sorted."),
   // The scheduled task.
   say("Nothing is wrong today."),
@@ -355,18 +355,18 @@ try {
     await shot("9-aside");
     await page.keyboard.press("Escape");
   });
-  await step("auto mode only asks about unusual calls", async () => {
+  await step("auto mode refuses a harmful call without asking", async () => {
     await page.getByRole("button", { name: /Permission mode/ }).click();
     await page.getByRole("menuitemradio", { name: /^Auto/ }).click();
     await page.locator(".mode-auto").waitFor();
     await page.getByLabel("Message", { exact: true }).fill("Sort them");
     await page.keyboard.press("Enter");
-    await page.getByText("Writes a file outside the project").waitFor();
-    await shot("9-auto");
-    await page.getByRole("button", { name: "Decline", exact: true }).click();
-    await page.getByLabel("What Pony should do instead").press("Enter");
     await page.getByText("The sums are sorted.").waitFor();
-    assert.doesNotMatch(JSON.stringify(model.requests.at(-1).messages), /Why this file/);
+    await shot("9-auto");
+    const told = JSON.stringify(model.requests.at(-1).messages);
+    assert.match(told, /Writes a file outside the project\. So this call did not run/);
+    assert.doesNotMatch(told, /Why this file/);
+    assert.ok(!existsSync(join(project, "..", "elsewhere.txt")));
     await page.keyboard.press("Control+Shift+Tab");
     await page.getByText("The rest is not needed.").waitFor();
   });

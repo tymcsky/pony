@@ -15,12 +15,12 @@ export function SafetyPage() {
         }
       >
         <ListSetting path={["permissions", "allow"]} label="Allow" hint="These calls need no approval." placeholder="shell(npm test *)" />
-        <ListSetting path={["permissions", "ask"]} label="Ask" hint="These always ask." placeholder="shell(git push *)" />
+        <ListSetting path={["permissions", "ask"]} label="Ask" hint="These always ask. Auto mode refuses them." placeholder="shell(git push *)" />
         <ListSetting path={["permissions", "deny"]} label="Never" hint="These never happen." placeholder="read(secrets/**)" />
       </Section>
       <Section
         title="Auto mode"
-        hint="In this mode, a model looks at each call that would ask, and you only hear of those that are not a normal part of the work. Your rules still come first."
+        hint="In this mode, Pony never asks you for permission. A model looks at each call that would ask, and refuses those that could do harm. Your rules still come first."
       >
         <ListSetting path={["auto", "notes"]} label="What it should know" hint="In your own words, one thing in each line." placeholder="Pushing to branches of my own repositories is fine" />
       </Section>

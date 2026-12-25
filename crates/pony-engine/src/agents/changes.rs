@@ -178,6 +178,12 @@ impl Agents {
                     Verdict::Deny { reason } => {
                         return Err(reason.trim_end_matches('.').into());
                     }
+                    Verdict::Ask { reason, .. } if self.base().gate.mode() == Mode::Auto => {
+                        return Err(format!(
+                            "{reason}, which only the person may allow, and auto mode does not ask \
+                             them"
+                        ));
+                    }
                     Verdict::Ask {
                         reason, session, ..
                     } => {

@@ -137,8 +137,8 @@ pub enum Mode {
     AcceptEdits,
     /// Only look, and make a plan.
     Plan,
-    /// Allow edits inside the project, and let the model check everything else. It asks about what
-    /// is not a normal part of the work.
+    /// Allow edits inside the project, and let the model check everything else. It never asks for
+    /// permission: what could do harm is refused.
     Auto,
 }
 

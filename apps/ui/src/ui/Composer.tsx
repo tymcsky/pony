@@ -36,7 +36,7 @@ export const MODES: Record<Mode, [string, string]> = {
   ask: ["Ask", "Asks about each change and each command"],
   accept_edits: ["Accept edits", "Changes project files, and asks about commands that could do more"],
   plan: ["Plan", "Changes nothing until you approve a plan"],
-  auto: ["Auto", "Changes project files, checks other calls itself, and only asks about unusual ones"],
+  auto: ["Auto", "Changes project files, and never asks for permission: harmful calls are refused"],
 };
 export const EFFORTS: Record<Effort, string> = {
   low: "Low",
@@ -309,7 +309,8 @@ export function Composer({ view }: { view?: SessionView }) {
               event.preventDefault();
               return takeNext();
             }
-            if (event.key === "Tab" && event.shiftKey) {
+            // With Ctrl it goes to another session, and must not change the mode of this one.
+            if (event.key === "Tab" && event.shiftKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault();
               const modes = Object.keys(MODES) as Mode[];
               const mode = view?.mode ?? newDefaults(useStore.getState()).mode;

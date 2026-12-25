@@ -134,7 +134,7 @@ something could not be done, so check the result itself.
 |---|---|---|
 | `ask` | asks | asks, except for commands that only read |
 | `accept-edits` | allowed | allowed if the sandbox keeps them in the project, otherwise as in `ask` |
-| `auto` | allowed | the model checks them, and asks you only about unusual ones |
+| `auto` | allowed | the model checks them, and refuses harmful ones without asking you |
 | `plan` | blocked until you approve a plan | only commands that only read |
 
 Switch with Shift+Tab or `/mode`, or start with `--mode plan`. In the app, a new session starts in
@@ -155,12 +155,15 @@ sandbox gives a session can be read in every mode.
 
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
 you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as
-building, testing, or installing the project's packages. You are asked if a call deletes something for good,
-pushes, publishes, changes something outside the project, could send data away, or is not what you
-asked for, and also if the check gives no clear answer twice. Your `ask` and `deny` rules, files that
-usually hold secrets, and `.git` and `.pony` are never left to it, except for commands that use the
-project's folder for downloaded [tools](#projects), changes to files in it, and commands on what programs
-printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. It is a model and can be wrong, so
+building, testing, or installing the project's packages. Pony never asks you for permission in this mode. It
+refuses a call that deletes something for good, pushes, publishes, changes something outside the project,
+could send data away, or is not what you asked for, and also if the check gives no clear answer twice. The
+agent then goes on without it, and says in its answer what it left out. If you tell it to do that after all, the
+check takes this into account. What only you may allow is refused without a check: calls that one of your `ask`
+rules names, and access to files that usually hold secrets, `.git` and `.pony`. For those, choose another mode. The
+[project's folders](#projects) for downloaded tools and artifacts are open to the agent, and so is what programs
+printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. Pony still passes
+on a question that the agent has for you, and asks at a cost limit. The check is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
 request. On a local server it takes the place of a conversation for a moment, so give the server
 [room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
@@ -180,7 +183,7 @@ itself when that helps. You can also ask for it ("use agents to review each crat
 
 - An agent either only reads, or can also change files. Each one that changes files works in its own
   copy of the project, so several can do so at the same time.
-- An agent never may do more than the main one. If it needs your approval, the question names it.
+- An agent never may do more than the main one. If it needs your approval, the question names it. In `auto` it never does.
 - `/agents` lists them, `/agents stop <name>` ends the work of one, and `/agents tell <name> <message>`
   tells it something. If you write a message while Pony waits for its agents, it answers you first.
 - Pony gets each answer as soon as it is there. If another agent needs something from it, Pony tells
@@ -539,6 +542,7 @@ deny = ["read(secrets/**)", "edit(Cargo.lock)"]
 At a cost limit Pony pauses and asks whether it may go on. In scripts it stops there. Models whose
 price Pony does not know, such as local ones, do not count.
 
+- A call that an `ask` rule names is refused in `auto`, because that mode does not ask.
 - A rule names `read`, `edit`, `shell`, `unsandboxed`, `fetch` or `mcp`, with an optional pattern, or
   `memory`.
   Deny wins over ask, and ask wins over allow.
@@ -552,7 +556,8 @@ price Pony does not know, such as local ones, do not count.
   and asks if a command could reach files outside the project or files that usually hold secrets.
 - Agents may list and read the files of their own Pony project without asking, also as
   `~/.pony/projects/...` or `$env:USERPROFILE\.pony\projects\...`. Everything else in `~/.pony` asks.
-- Edits to `.git` and `.pony` always ask, except in the project's folder for downloaded tools in `auto`.
+- Edits to `.git` and `.pony` always ask, and `auto` refuses them. Only the project's artifacts change like
+  the files of the project, and in `auto` the check decides about its downloaded tools.
 - A project can have its own `.pony/config.toml`, and a private `.pony/config.local.toml`. Until
   you run `pony trust` in the folder, only their `ask` and `deny` rules count.
 
