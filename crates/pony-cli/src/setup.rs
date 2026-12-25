@@ -330,13 +330,13 @@ impl Session {
         let home = &self.folders.home;
         let root = self.root();
         let rules = self.settings.rules.clone();
-        let contained = sandbox.is_some_and(Sandbox::keeps_in_project);
+        let keeps = sandbox.map(Sandbox::keeps).unwrap_or_default();
         let projects = Projects::new(home);
         let artifacts = self.project.as_ref();
         let artifacts = artifacts.map(|project| projects.artifacts_folder(project));
         let gate = Gate::new(self.folders.root.clone(), home.clone(), shell.kind, rules);
         let gate = gate
-            .with_contained(contained)
+            .with_kept(keeps)
             .with_sandbox(sandbox.is_some())
             .with_tools(self.tools.clone())
             .with_artifacts(artifacts)

@@ -92,7 +92,7 @@ fn plain(text: &str) -> String {
     text.to_lowercase().replace('\\', "/")
 }
 
-fn ends_word(c: char) -> bool {
+pub(super) fn ends_word(c: char) -> bool {
     c.is_whitespace() || "'\"`,;:=|&<>(){}".contains(c)
 }
 
