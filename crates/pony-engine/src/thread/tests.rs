@@ -250,6 +250,7 @@ impl Fixture {
             auto: AutoSettings::default(),
             suggestions: false,
             finish_check: false,
+            advisor: None,
             cost_limits: CostLimits::default(),
             agents: None,
             copy: None,

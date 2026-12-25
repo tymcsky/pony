@@ -86,11 +86,12 @@ function whereIs(table: Table): string {
 }
 
 function Roles({ name }: { name: string }) {
-  const { model, agents, models } = useValues();
+  const { model, agents, advisor, models } = useValues();
   return (
     <>
       {model === name && <span className="tag">Main agent</span>}
       {agents?.model === name && <span className="tag">Sub-agents</span>}
+      {advisor === name && <span className="tag">Checks results</span>}
       {models?.[name]?.sub_agents === false && <span className="tag">Works alone</span>}
     </>
   );

@@ -402,3 +402,9 @@ export function readMcpJson(text: string): Record<string, Table> {
 export function at(values: Table, path: Path): any {
   return path.reduce<any>((value, name) => value?.[name], values);
 }
+
+/** The settings that choose a model by its name. */
+const MODEL_ROLES: Path[] = [["model"], ["agents", "model"], ["auto", "model"], ["advisor"]];
+
+/** Which of them name this model. They have to change when it gets another name or goes away. */
+export const rolesOf = (values: Table, name: string): Path[] => MODEL_ROLES.filter((path) => at(values, path) === name);
