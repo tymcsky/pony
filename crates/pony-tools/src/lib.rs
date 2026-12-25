@@ -28,6 +28,7 @@ mod script;
 mod search;
 mod shell;
 mod sign_in;
+mod syntax;
 mod tasks;
 mod web;
 mod web_search;

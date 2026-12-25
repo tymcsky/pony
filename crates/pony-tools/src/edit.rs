@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use similar::TextDiff;
 
-use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths};
+use crate::{
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths, syntax,
+};
 
 mod nearly;
 
@@ -242,6 +244,10 @@ impl Action for Change {
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
         }
+        if let Some(errors) = syntax::new_errors(&self.path, self.before.as_deref(), &self.after) {
+            result.push('\n');
+            result.push_str(&errors);
+        }
         if self.has_other_changes {
             result.push_str(
                 "[Somebody else also changed this file since you read it. Read it again if the rest \
@@ -323,6 +329,20 @@ mod tests {
     async fn edit(project: &Project, old: &str, new: &str) -> ToolOutput {
         let input = json!({"path": "a.txt", "old_text": old, "new_text": new});
         project.call(&EditFile, input).await
+    }
+
+    #[tokio::test]
+    async fn the_result_names_a_new_syntax_error() {
+        let project = Project::new(&[]);
+        let write = async |text: &str| {
+            let input = json!({"path": "a.py", "content": text});
+            project.call(&WriteFile, input).await
+        };
+        let broken = write("def f(:\n    pass\n").await;
+        assert!(!broken.is_error);
+        assert!(broken.text.contains("syntax error"), "{}", broken.text);
+        assert!(broken.text.contains("line 1:"), "{}", broken.text);
+        assert!(!write("def f():\n    pass\n").await.text.contains("syntax"));
     }
 
     #[tokio::test]
