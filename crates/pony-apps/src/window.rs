@@ -48,7 +48,7 @@ pub struct Window {
     work: mpsc::Sender<Job>,
     before: Option<Picture>,
     clicks: Clicks,
-    /// The window of another program that this one handed its work to.
+    /// The window of a program outside the group that this one started or handed its work to.
     handed: Option<isize>,
     /// Whether there were steps since the last look that the program may have ignored.
     may_ignore: bool,
@@ -98,6 +98,10 @@ impl Window {
         loop {
             let owned = window.owned();
             if !owned.windows().is_empty() {
+                break;
+            }
+            window.handed = before.new_from(&owned.processes);
+            if window.handed.is_some() {
                 break;
             }
             let ended = window.child.try_wait().map_err(cannot)?;

@@ -1,7 +1,7 @@
 //! Opens real programs on Windows.
 #![cfg(windows)]
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use pony_apps::{App, Look, Step, Terminal, Window};
 use serde_json::json;
@@ -30,6 +30,20 @@ async fn step(app: &mut dyn App, step: serde_json::Value) {
 
 async fn look(app: &mut dyn App) -> Look {
     app.look(6000, false).await.unwrap()
+}
+
+/// The shell waits until Paint is closed, and Paint does not belong to its group.
+#[tokio::test]
+#[ignore = "shows a window on the screen"]
+async fn a_program_of_the_store_is_found_while_the_shell_waits() {
+    let mut command = tokio::process::Command::new("powershell.exe");
+    command.args(["-NoProfile", "-Command", "mspaint.exe"]);
+    let open = tokio::time::timeout(Duration::from_secs(20), Window::open(command));
+    let mut app = open.await.expect("it waits for the shell").unwrap();
+    let first = look(&mut app).await;
+    println!("{}", first.text);
+    assert!(first.picture.unwrap().only_colour().is_none());
+    step(&mut app, json!({"action": "close"})).await;
 }
 
 #[tokio::test]
