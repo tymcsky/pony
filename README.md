@@ -456,11 +456,11 @@ folder at any time, and `checkpoints = false` in the settings turns them off.
 ## Long sessions
 
 When a conversation nearly fills what the model can take, Pony first drops old results of tools, such
-as files that the model read long ago, and with `llama-server` also most of what the model thought in
-older steps. If that is not enough, it replaces the conversation with a
-summary that the model writes, and goes on. The last steps stay beside it, with long parts
-shortened. `/compact` does this at once. Going back to a message from before the summary brings the
-whole conversation from that time back.
+as the output of commands and files that the model read long ago. The files that it read last stay if
+there is room for them. With `llama-server`, most of what the model thought in older steps can go too. If
+that is not enough, it replaces the conversation with a summary that the model writes, and goes on. The
+last steps stay beside it, with long parts shortened. `/compact` does this at once. Going back to a
+message from before the summary brings the whole conversation from that time back.
 
 How early that happens depends on the model: at about 76% of 32K tokens, and at 80% of 200K or 1M.
 Pony knows the size of the Claude models, and asks `llama-server` for its `-c` value. For a model

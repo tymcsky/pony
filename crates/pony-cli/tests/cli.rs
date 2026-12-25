@@ -221,6 +221,21 @@ fn a_prompt_is_answered() {
 }
 
 #[test]
+fn a_session_notes_the_version_of_pony() {
+    let server = Server::start(vec![say("Hello.")]);
+    let project = Project::new();
+    stdout(&project.pony(&server, &["-p", "Greet me"], ""));
+    let version = stdout(&project.pony(&server, &["--version"], ""));
+    let version = version.trim().trim_start_matches("pony ");
+    let files = fs::read_dir(project.home().join("sessions")).unwrap();
+    let mut files = files.map(|file| file.unwrap().path());
+    let file = files.find(|file| file.extension().is_some_and(|end| end == "jsonl"));
+    let text = fs::read_to_string(file.unwrap()).unwrap();
+    let meta: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(meta["pony_version"], version);
+}
+
+#[test]
 fn a_bug_is_fixed_when_the_rules_allow_it() {
     let server = Server::start(vec![
         call("read_file", json!({"path": "bug.txt"})),

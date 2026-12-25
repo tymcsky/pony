@@ -8,6 +8,7 @@ mod context;
 mod finish;
 mod hub;
 mod offer;
+mod old;
 mod own_turns;
 mod pictures;
 mod question;
@@ -82,6 +83,8 @@ pub struct Parent {
 }
 
 pub struct ThreadConfig {
+    /// The version of Pony, which differs for each commit. A new session notes it.
+    pub version: String,
     pub server: Server,
     /// For the models that are not on `server`.
     pub other_servers: OtherServers,
@@ -359,7 +362,7 @@ impl Thread {
             effort: config.effort,
             system: prompt::system(config.agents.is_some()),
             tools: config.tools.iter().map(|tool| tool.spec()).collect(),
-            pony_version: env!("CARGO_PKG_VERSION").into(),
+            pony_version: config.version.clone(),
             parent: config.parent.as_ref().map(|parent| parent.id.clone()),
             project: config.project.as_ref().map(|project| project.id.clone()),
         };
