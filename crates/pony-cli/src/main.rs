@@ -15,6 +15,8 @@ mod schedule;
 mod secrets;
 mod setup;
 mod streams;
+#[cfg(windows)]
+mod terminal_path;
 mod text;
 mod tui;
 
@@ -201,6 +203,14 @@ enum Command {
         #[command(subcommand)]
         action: Option<config::McpAction>,
     },
+    /// Let terminals find this program. The installer of the desktop app uses it
+    #[cfg(windows)]
+    #[command(hide = true)]
+    TerminalPath {
+        /// Undo it
+        #[arg(long)]
+        remove: bool,
+    },
     /// Print the JSON Schema of commands and events
     #[command(hide = true)]
     Schema,
@@ -290,6 +300,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             println!("{}", schedule::run(&folders, action).await?);
         }
+        #[cfg(windows)]
+        Some(Command::TerminalPath { remove }) => terminal_path::run(remove)?,
         Some(Command::Schema) => {
             println!(
                 "{}",

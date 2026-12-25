@@ -19,6 +19,7 @@ Take what you need from the [latest release](https://github.com/tymcsky/pony/rel
 | Android 8 or later | `Pony-…-android.apk`, see [Phone](#phone) |
 
 - **Windows** warns about the files, because they are not signed: choose "More info" and "Run anyway".
+  The installer also lets you type `pony` in a terminal. Open a new one after the first installation.
 - **On a Mac**, allow the unpacked program once with `xattr -d com.apple.quarantine pony`.
 - Unpack the archives, and put `pony` into a folder that is in your `PATH`. On Linux, also install
   `bubblewrap`, which Pony needs for its sandbox.
@@ -332,8 +333,9 @@ The time can be `daily 09:00`, `weekdays 09:00`, `mon,thu 09:00`, `every 2h`, `t
 
 The app shows the sessions of all your projects in one window, with the changes, a terminal, a
 preview of your dev server and the project's files beside the chat. There is an installer for Windows in the
-[latest release](https://github.com/tymcsky/pony/releases/latest). It brings its own `pony`, and uses the
-same settings and sessions as the one in the terminal.
+[latest release](https://github.com/tymcsky/pony/releases/latest). The app and the terminal use the same
+`pony`, settings and sessions, so an installation updates both. If you have another copy of `pony`, such as
+from `cargo install`, a new terminal finds the one of the app first.
 
 In a folder without Git, the changes are the edits of the session. Each file is listed once, with all that
 changed in it.
