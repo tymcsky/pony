@@ -19,7 +19,7 @@ use crate::{
     hang::{self, Watch},
     missing, outcome, parse,
     process::End,
-    screen,
+    screen, sign_in,
 };
 
 const DEFAULT_TIMEOUT: u64 = 120;
@@ -264,7 +264,9 @@ fn and_then(script: &str) -> Option<String> {
 /// What to tell the model about why a command failed, if its output shows that.
 pub(crate) fn failure_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
     // The sandbox looks like the cause of a wrong name too.
-    missing::hint(context, output).or_else(|| sandbox_hint(context, outside, output))
+    missing::hint(context, output)
+        .or_else(|| sign_in::hint(context, outside, output))
+        .or_else(|| sandbox_hint(context, outside, output))
 }
 
 /// What to tell the model if the output of a command looks as if the sandbox was in the way.
@@ -419,6 +421,13 @@ impl RunCommand {
                 }
                 false => "",
             };
+            let accounts = match sandbox.hides_accounts() {
+                true => {
+                    " It hides the accounts that the person is signed in to, so set outside_sandbox \
+                     for gh and git push."
+                }
+                false => "",
+            };
             let temp = temp_variable(shell.kind);
             let downloads = match sandbox.tools() {
                 Some(_) => {
@@ -437,7 +446,7 @@ impl RunCommand {
             format!(
                 " It runs in a sandbox: it can write only to the project folder and the temporary \
                  folder {temp}. Inside the project, .pony and .git/config stay read-only, so \
-                 write logs and other files of your own to {temp}.{network}{reading} If a command needs more, such as installing \
+                 write logs and other files of your own to {temp}.{network}{reading}{accounts} If a command needs more, such as installing \
                  packages, set outside_sandbox, and the person is asked.{downloads}"
             )
         });
@@ -531,6 +540,9 @@ impl Tool for RunCommand {
             && !outside
             && let Some(problem) = screen::problem(&input.command, context)
         {
+            return Err(problem);
+        }
+        if !outside && let Some(problem) = sign_in::problem(&input.command, context) {
             return Err(problem);
         }
         if outside {
@@ -686,6 +698,8 @@ impl Action for Run {
                 if !outcome.is_error {
                     let hint = match outcome::only_ignored_errors(&text) {
                         true => hint(&text),
+                        // A script goes on after `gh` has failed.
+                        false if sign_in::uses_account(&self.command) => hint(&text),
                         false => String::new(),
                     };
                     return ToolOutput::ok(outcome.text + &hint + &changes);
