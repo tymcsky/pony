@@ -2,9 +2,11 @@
 //! ever, because the script does not get to its `quit()`.
 
 use std::{
+    ffi::OsString,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -44,9 +46,11 @@ pub fn hint(script: &str) -> &'static str {
 }
 
 impl Watch {
-    /// `None` if this is no such command.
-    pub fn of(script: &str, root: &Path) -> Option<Self> {
-        let file = output_file(script).map(|file| root.join(file));
+    /// `command` is what runs the script in the folder `root`. `None` if this is no such script.
+    pub fn of(script: &str, root: &Path, command: &Command) -> Option<Self> {
+        let file = output_file(script)
+            .and_then(|file| with_variable(file, command))
+            .map(|file| root.join(file));
         is_test(script).then(|| Watch {
             tail: Vec::new(),
             error: None,
@@ -101,23 +105,51 @@ fn state(path: &Path) -> Option<(u64, SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
-/// The file in `program > file`, if its name is plain.
+/// The file in `program > file`, as the script names it.
 fn output_file(script: &str) -> Option<&str> {
     let is_redirect = |word: &&str| [">", "1>", "*>", "&>", ">>"].contains(word);
     let mut words = script.split_whitespace();
     words.find(is_redirect)?;
     let file = words.next()?.trim_end_matches(';');
-    let file = file.trim_matches(['\'', '"']);
-    (!file.is_empty() && !file.contains(['$', '&', '`', '\'', '"'])).then_some(file)
+    Some(file.trim_matches(['\'', '"']))
+}
+
+/// The path that such a name stands for. It can begin with a variable of the command, because the
+/// model is told to write its logs to the temporary folder. `None` if there is more to work out.
+fn with_variable(file: &str, command: &Command) -> Option<PathBuf> {
+    let is_plain = |text: &str| !text.contains(['$', '&', '`', '\'', '"']);
+    let Some(rest) = file.strip_prefix("$env:").or(file.strip_prefix('$')) else {
+        return (!file.is_empty() && is_plain(file)).then(|| file.into());
+    };
+    let (name, rest) = rest.split_once(['/', '\\'])?;
+    let folder = variable(name, command)?;
+    (!rest.is_empty() && is_plain(rest)).then(|| Path::new(&folder).join(rest))
+}
+
+/// What a variable has in the command, which gets all others from Pony.
+fn variable(name: &str, command: &Command) -> Option<OsString> {
+    let is_it = |other: &str| match cfg!(windows) {
+        true => other.eq_ignore_ascii_case(name),
+        false => other == name,
+    };
+    let mut own = command.get_envs();
+    match own.find(|(other, _)| other.to_str().is_some_and(is_it)) {
+        Some((_, value)) => value.map(OsString::from),
+        None => std::env::var_os(name),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn watch(script: &str) -> Option<Watch> {
+        Watch::of(script, Path::new("."), &Command::new("sh"))
+    }
+
     #[test]
     fn only_godot_tests_are_watched() {
-        let is_watched = |script| Watch::of(script, Path::new(".")).is_some();
+        let is_watched = |script| watch(script).is_some();
         assert!(is_watched(
             r#"& "$env:PONY_TOOLS\Godot_v4.exe" --headless --script t.gd"#
         ));
@@ -129,7 +161,7 @@ mod tests {
 
     #[test]
     fn an_error_counts_only_when_nothing_follows() {
-        let mut watch = Watch::of("godot -s t.gd", Path::new(".")).unwrap();
+        let mut watch = watch("godot -s t.gd").unwrap();
         watch.read(b"SCRIPT ER");
         watch.read(b"ROR: Assertion failed.\n   at: _init\n");
         assert_eq!(watch.hangs(), None);
@@ -148,7 +180,7 @@ mod tests {
         let path = folder.path().join("out.txt");
         std::fs::write(&path, "SCRIPT ERROR: old").unwrap();
         let script = "godot -s t.gd > out.txt 2>&1; echo $LASTEXITCODE";
-        let mut watch = Watch::of(script, folder.path()).unwrap();
+        let mut watch = Watch::of(script, folder.path(), &Command::new("sh")).unwrap();
         watch.last_output = Instant::now() - SILENCE;
         assert_eq!(watch.hangs(), None);
         let wide: Vec<_> = "SCRIPT ERROR: new\r\n"
@@ -159,5 +191,43 @@ mod tests {
         assert_eq!(watch.hangs(), None);
         watch.last_output = Instant::now() - SILENCE;
         assert_eq!(watch.hangs().as_deref(), Some("SCRIPT ERROR: new"));
+    }
+
+    #[test]
+    fn the_file_can_be_in_a_folder_that_a_variable_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut command = Command::new("sh");
+        command.env("PONY_TEST_TEMP", folder.path());
+        for (script, name) in [
+            (
+                r#"& "$env:X\godot.exe" --headless t.tscn *> "$env:PONY_TEST_TEMP\a.txt"; "exit=$LASTEXITCODE""#,
+                "a.txt",
+            ),
+            ("godot -s t.gd > $PONY_TEST_TEMP/b.txt 2>&1", "b.txt"),
+        ] {
+            let mut watch = Watch::of(script, Path::new("."), &command).unwrap();
+            std::fs::write(folder.path().join(name), "SCRIPT ERROR: new").unwrap();
+            assert_eq!(watch.hangs(), None);
+            watch.last_output = Instant::now() - SILENCE;
+            assert_eq!(
+                watch.hangs().as_deref(),
+                Some("SCRIPT ERROR: new"),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_known_is_left_alone() {
+        let command = Command::new("sh");
+        for name in [
+            "",
+            "$env:PONY_TEST_NONE\\a.txt",
+            "$file",
+            "a$i.txt",
+            "$PATH/$i.txt",
+        ] {
+            assert_eq!(with_variable(name, &command), None, "{name}");
+        }
     }
 }

@@ -393,6 +393,10 @@ impl RunCommand {
             }
             ShellKind::PowerShell => " Write PowerShell 7, not Bash.",
         };
+        let last = match shell.kind {
+            ShellKind::Posix => "tail",
+            ShellKind::PowerShell => "Select-Object -Last",
+        };
         let limits = sandbox.map_or(String::new(), |sandbox| {
             let network = match (sandbox.blocks_network(), sandbox.hosts()) {
                 (false, _) if sandbox.breaks_system_tls() => {
@@ -444,7 +448,9 @@ impl RunCommand {
                  changing files: edit_file does that safely.{syntax} Each call starts a new shell, so a changed folder or variable does not carry over. \
                  There is no input, so commands must not ask questions or open an editor. \
                  Processes that are still running when the command ends are stopped. For \
-                 something that keeps running, such as a server, set background.{limits}",
+                 something that keeps running, such as a server, set background. Long output is \
+                 shortened for you. Do not pipe a program into {last}, because then nothing it \
+                 prints is seen until it ends, also when it hangs.{limits}",
                 shell.name()
             ),
         }
@@ -621,7 +627,7 @@ impl Action for Run {
             };
         }
         let known = context.unchanged_files();
-        let watch = Watch::of(&self.command, &context.root);
+        let watch = Watch::of(&self.command, &context.root, command.as_std());
         let started = Instant::now();
         let cancel = context.background.cancel_token();
         let waited = foreground::wait(command, self.timeout, watch, &cancel, &running).await;
