@@ -1,0 +1,255 @@
+//! Asks the model for a reply, and shows it while it arrives.
+
+use std::{borrow::Cow, time::Duration};
+
+use pony_protocol::{Event, Item, ItemKind, NoticeLevel, model::Message, new_id};
+use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info};
+use tokio::sync::mpsc::unbounded_channel;
+use tokio_util::sync::CancellationToken;
+
+use super::{SMALL_CONTEXT, Worker};
+use crate::{
+    prompt,
+    server::Server,
+    settings::ModelSettings,
+    thread::{
+        Shared, pictures,
+        watch::{self, Rut, Watch},
+    },
+};
+
+/// How often a reply that broke off is requested again.
+const MAX_RETRIES: u32 = 3;
+
+/// Why there is no reply.
+pub(super) struct Failure {
+    pub message: String,
+    pub too_long: bool,
+    /// Whether the server could not take a picture.
+    pub is_picture: bool,
+}
+
+/// What a request is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Turn,
+    Summary,
+    SummaryOfTranscript,
+}
+
+impl Worker {
+    /// Asks the model for the next reply. `None` means that the user stopped it. Only the
+    /// replies of a turn are shown while they arrive.
+    pub(super) async fn request(
+        &self,
+        messages: &[Message],
+        purpose: Purpose,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ModelReply>, Failure> {
+        let hub = &self.shared.hub;
+        let quiet = purpose != Purpose::Turn;
+        // They stay in the conversation, for a change back to a model that sees them.
+        let mut seen = Cow::Borrowed(messages);
+        if self.sees == Some(false) && messages.iter().any(|m| pictures::count(&m.content) > 0) {
+            pictures::leave_out(seen.to_mut());
+        }
+        // Without the conversation, tools would only mislead the model.
+        let offer = self.offers.now();
+        let (system, tools) = match purpose {
+            Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
+            _ => (offer.system.as_str(), &offer.tools[..]),
+        };
+        let mut retries = 0;
+        loop {
+            let (model, effort) = self.shared.model.lock().unwrap().clone();
+            let (server, name) = self.config.server(&model).map_err(|message| Failure {
+                message,
+                too_long: false,
+                is_picture: false,
+            })?;
+            let request = ModelRequest {
+                model: name,
+                effort,
+                system,
+                tools,
+                messages: &seen,
+                max_output: self.max_output(&model, purpose),
+                tuning: self.tuning(&model, server, purpose),
+            };
+            let is_main = self.config.parent.is_none();
+            let on_wait = || {
+                let message = "Waiting until the model is free".to_owned();
+                hub.emit(Event::Activity { message });
+            };
+            let permit = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(None),
+                permit = server.lane.enter(&self.session_id, is_main, on_wait) => permit,
+            };
+            let (sender, mut parts) = unbounded_channel();
+            let mut streamed = Streamed::default();
+            let mut watch = Watch::default();
+            let mut rut = None;
+            // In a block of its own, so that the server hears at once if nobody waits any more.
+            let outcome = {
+                let send = server.provider.send(request, &sender);
+                tokio::pin!(send);
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => break None,
+                        Some(part) = parts.recv() => {
+                            rut = watch.add(&part);
+                            if !quiet {
+                                streamed.add(part, &self.shared);
+                            }
+                            if let Some(rut) = rut {
+                                break Some(Err(rut.error()));
+                            }
+                        }
+                        reply = &mut send => break Some(reply),
+                    }
+                }
+            };
+            while let Ok(part) = parts.try_recv() {
+                if !quiet {
+                    streamed.add(part, &self.shared);
+                }
+            }
+            streamed.finish(&self.shared);
+            let error = match outcome {
+                None => return Ok(None),
+                Some(Ok(reply)) => {
+                    if reply.stop == Stop::ToolUse {
+                        permit.keep();
+                    }
+                    self.asker.record_usage(&self.shared, &model, &reply, false);
+                    return Ok(Some(reply));
+                }
+                Some(Err(error)) => error,
+            };
+            if !error.retryable || retries == MAX_RETRIES {
+                return Err(Failure {
+                    message: match error.kind {
+                        ErrorKind::Credentials => {
+                            format!("{error}\nCheck your API key with `pony auth status`.")
+                        }
+                        _ => error.to_string(),
+                    },
+                    too_long: error.too_long,
+                    is_picture: pictures::is_refusal(&error),
+                });
+            }
+            if rut == Some(Rut::Thoughts) {
+                watch::tell(seen.to_mut());
+            }
+            drop(permit);
+            let delay = Duration::from_secs(1 << retries);
+            retries += 1;
+            let seconds = delay.as_secs();
+            hub.notice(
+                NoticeLevel::Warning,
+                format!("The reply broke off ({error}). Trying again in {seconds} s."),
+            );
+            tokio::select! {
+                () = cancel.cancelled() => return Ok(None),
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+
+    /// Keeps a small local model from thinking until its whole context is full.
+    fn max_output(&self, model: &str, purpose: Purpose) -> Option<u64> {
+        let own = ModelSettings::find(&self.config.models, model);
+        if let Some(max) = own.and_then(|settings| settings.max_output_tokens) {
+            return Some(max);
+        }
+        let limit = (*self.shared.limit.lock().unwrap())?;
+        let is_small = model_info(model).is_none() && limit <= SMALL_CONTEXT;
+        let share = match purpose {
+            Purpose::Turn => 4,
+            // More would soon bring the next summary.
+            _ => 8,
+        };
+        is_small.then_some((limit / share).max(1_024))
+    }
+
+    /// The user's settings for the model. If the server can do it, a small model also has to stop
+    /// thinking at some point, and then it acts.
+    fn tuning(&self, model: &str, server: &Server, purpose: Purpose) -> Tuning {
+        let own = ModelSettings::find(&self.config.models, model);
+        let mut tuning = own.map(ModelSettings::tuning).unwrap_or_default();
+        if let Some(limit) = *self.shared.limit.lock().unwrap()
+            && limit <= SMALL_CONTEXT
+            && server.provider.limits_thinking()
+        {
+            let max = (limit / 24).max(512);
+            let max = *tuning.max_thinking_tokens.get_or_insert(max);
+            if purpose != Purpose::Turn {
+                tuning.max_thinking_tokens = Some((max / 4).max(256));
+                tuning.last_thought = Some(prompt::WRITE_SUMMARY);
+            }
+        }
+        tuning
+    }
+}
+
+/// Turns the parts of a reply into items while they arrive.
+#[derive(Default)]
+struct Streamed {
+    current: Option<(String, ItemKind)>,
+}
+
+impl Streamed {
+    fn add(&mut self, part: StreamPart, shared: &Shared) {
+        let (chunk, reasoning) = match part {
+            StreamPart::Text(chunk) => (chunk, false),
+            StreamPart::Reasoning(chunk) => (chunk, true),
+            StreamPart::ToolCall { name } => {
+                self.finish(shared);
+                let message = format!("Preparing {name}");
+                shared.hub.emit(Event::Activity { message });
+                return;
+            }
+        };
+        if chunk.is_empty() {
+            return;
+        }
+        let same = matches!(
+            (&self.current, reasoning),
+            (Some((_, ItemKind::Reasoning { .. })), true)
+                | (Some((_, ItemKind::AgentMessage { .. })), false)
+        );
+        if !same {
+            self.finish(shared);
+            let text = String::new();
+            let kind = match reasoning {
+                true => ItemKind::Reasoning { text },
+                false => ItemKind::AgentMessage { text },
+            };
+            let id = new_id();
+            let item = Item {
+                id: id.clone(),
+                kind: kind.clone(),
+            };
+            shared.hub.emit(Event::ItemStarted { item });
+            self.current = Some((id, kind));
+        }
+        if let Some((id, ItemKind::Reasoning { text } | ItemKind::AgentMessage { text })) =
+            &mut self.current
+        {
+            text.push_str(&chunk);
+            shared.hub.emit(Event::ItemDelta {
+                item_id: id.clone(),
+                text: chunk,
+            });
+        }
+    }
+
+    fn finish(&mut self, shared: &Shared) {
+        if let Some((id, kind)) = self.current.take() {
+            let item = Item { id, kind };
+            shared.hub.emit(Event::ItemCompleted { item });
+        }
+    }
+}
