@@ -18,6 +18,9 @@ use crate::{App, Do, Look, Step, keys::Chord, parse_size};
 const SCROLLBACK: usize = 400;
 /// The screen counts as finished if nothing was printed for this long.
 const QUIET: Duration = Duration::from_millis(350);
+/// The same if nothing was printed since the last input. Most programs answer in some way, and a look that
+/// comes too early would say that the key did nothing.
+const ANSWER_TIME: Duration = Duration::from_secs(1);
 const SETTLE_TIME: Duration = Duration::from_secs(4);
 /// A program that has printed nothing yet gets more time, because it may still be built.
 const START_TIME: Duration = Duration::from_secs(20);
@@ -158,8 +161,10 @@ impl Terminal {
             self.answer();
             {
                 let screen = self.screen.lock().unwrap();
-                // It may still be working on its answer to the last key.
-                let quiet = screen.changed.max(self.sent).elapsed() >= QUIET;
+                let quiet = match screen.changed > self.sent {
+                    true => screen.changed.elapsed() >= QUIET,
+                    false => self.sent.elapsed() >= ANSWER_TIME,
+                };
                 let empty = !screen.printed || screen.parser.screen().contents().trim().is_empty();
                 let limit = if empty { START_TIME } else { SETTLE_TIME };
                 let done = screen.ended.is_some() || !empty;
@@ -401,7 +406,7 @@ mod tests {
     #[tokio::test]
     async fn a_look_waits_for_a_slow_answer() {
         let mut app = open(
-            "stty raw -echo; printf ready; dd bs=1 count=1 >/dev/null 2>&1; sleep 0.2; printf slow; sleep 30",
+            "stty raw -echo; printf ready; dd bs=1 count=1 >/dev/null 2>&1; sleep 0.5; printf slow; sleep 30",
         );
         let text = app.look(4000, false).await.unwrap().text;
         assert!(text.contains("ready"), "{text}");
