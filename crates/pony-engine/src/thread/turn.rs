@@ -27,6 +27,7 @@ use self::{
 };
 use super::{
     Approvals, History, Input, Shared, ThreadConfig, Totals,
+    advice::Moment,
     asker::Asker,
     finish::{Finish, Looks},
     offer::Offers,
@@ -80,6 +81,8 @@ pub struct Worker {
     pub last_input: String,
     pub steer: Steer,
     pub looks: Looks,
+    /// Whether the advisor has seen the plan for this request.
+    pub was_advised: bool,
     pub asker: Arc<Asker>,
     /// What the check of auto mode has said about calls since the user wrote something. The error is why
     /// it refused one.
@@ -87,10 +90,10 @@ pub struct Worker {
     pub own_turns: OwnTurns,
 }
 
-struct Call {
+pub struct Call {
     id: String,
-    name: String,
-    input: Value,
+    pub name: String,
+    pub input: Value,
 }
 
 impl Worker {
@@ -283,6 +286,10 @@ impl Worker {
                             Finish::Open(note) => self.notes.push(note),
                         }
                     }
+                    if self.has_planned(&calls, &statuses) && self.has_requests(requests) {
+                        requests += 1;
+                        self.take_advice(Moment::Plan, cancel).await;
+                    }
                     match course {
                         Course::Fine => {}
                         Course::Note(note) => self.notes.push(note),
@@ -399,7 +406,13 @@ impl Worker {
         let message = "The model went in circles, so it starts again with a summary of its work.";
         self.shared.hub.notice(NoticeLevel::Info, message);
         self.steer.start_fresh();
-        self.compact(cancel, Why::Circles).await
+        self.take_advice(Moment::Stuck, cancel).await;
+        let status = self.compact(cancel, Why::Circles).await?;
+        // Nothing else follows the summary that could carry the advice.
+        if let Some(notes) = self.take_notes() {
+            self.push(Message::user(vec![notes]))?;
+        }
+        Ok(status)
     }
 
     /// Whether there may be a request for a check, and one more to go on after it.
@@ -592,6 +605,7 @@ impl Worker {
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;
                 self.looks.begin_request(self.messages.len(), turn_id);
+                self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());

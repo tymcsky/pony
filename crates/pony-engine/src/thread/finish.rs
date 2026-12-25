@@ -9,22 +9,19 @@ mod patch;
 use std::time::Duration;
 
 use pony_protocol::{
-    Effort, Event, ItemKind, NoticeLevel, TurnStatus,
+    Event, ItemKind, NoticeLevel, TurnStatus,
     model::{Block, Message},
     replace_github,
 };
 use pony_tools::clip;
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, asker::Question, question::asks_person, transcript::whole, turn::Worker};
+use super::{Shared, advice::Aside, question::asks_person, transcript::whole, turn::Worker};
 use crate::prompt;
 use patch::Patch;
 
-const MAX_THINKING: u64 = 2_048;
 /// The turn ends without the check if there is no answer after this time.
 const TIME_LIMIT: Duration = Duration::from_secs(240);
-/// The advisor has less, so that the model of the session can still answer.
-const ADVISOR_TIME_LIMIT: Duration = Duration::from_secs(120);
 /// How often it looks in one request. After the last time, the answer has to say what is open.
 const MAX_LOOKS: u32 = 2;
 /// How often it looks in one request because the model finished a task list.
@@ -33,7 +30,7 @@ const MAX_LOOKS_IN_BETWEEN: u32 = 4;
 /// have forgotten it by then, and every round can cost money.
 const MAX_ROUNDS: u32 = 50;
 /// How much of the work it reads if the model's limit is not known, and at most.
-const WORK_BYTES: usize = 60_000;
+pub const WORK_BYTES: usize = 60_000;
 const MIN_WORK_BYTES: usize = 6_000;
 /// How many of the person's messages it reads beside the first one, and at most how much of each.
 const MESSAGES: usize = 12;
@@ -84,6 +81,11 @@ impl Looks {
             left: (self.open.take()).unwrap_or_else(|| std::mem::take(&mut self.left)),
             ..Looks::default()
         };
+    }
+
+    /// The message with which the work on the request begins.
+    pub fn work_from(&self) -> usize {
+        self.from
     }
 
     pub fn begin_turn(&mut self) {
@@ -289,54 +291,28 @@ impl Worker {
         messages: &[Message],
         cancel: &CancellationToken,
     ) -> Result<Option<String>, String> {
-        let (own, effort) = self.shared.model();
-        if let Some(advisor) = self.config.advisor.as_ref().filter(|name| **name != own) {
-            let answer = tokio::time::timeout(
-                ADVISOR_TIME_LIMIT,
-                self.ask_model(advisor, effort, messages, cancel),
-            );
-            let why = match answer.await {
-                Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(why)) => why,
-                Err(_) => "it took too long".into(),
-            };
-            let message = format!("{advisor} could not check the work, so {own} does it: {why}");
-            self.shared.hub.notice(NoticeLevel::Warning, message);
-        }
-        self.ask_model(&own, effort, messages, cancel).await
-    }
-
-    async fn ask_model(
-        &self,
-        model: &str,
-        effort: Effort,
-        messages: &[Message],
-        cancel: &CancellationToken,
-    ) -> Result<Option<String>, String> {
-        let question = Question {
-            // It takes the place in front of the server that the thread has.
-            name: &self.session_id,
-            model,
-            effort,
+        let aside = Aside {
             system: prompt::FINISH,
-            tools: &[],
-            messages,
-            max_thinking: MAX_THINKING,
             last_thought: prompt::ANSWER_FINISH,
-            gives_way: false,
-            // The work goes on with the model of the session.
-            comes_back: model == self.shared.model().0,
-            fixed_word: false,
+            messages,
         };
-        let asked = self
-            .asker
-            .ask(&self.shared, question, |_| {}, || {}, cancel);
-        Ok(asked.await?.map(|reply| reply.message.text()))
+        let own = self.shared.model().0;
+        if let Some(advisor) = self.advisor() {
+            match self.ask_in_time(&advisor, &aside, cancel).await {
+                Ok(answer) => return Ok(answer),
+                Err(why) => {
+                    let message =
+                        format!("{advisor} could not check the work, so {own} does it: {why}");
+                    self.shared.hub.notice(NoticeLevel::Warning, message);
+                }
+            }
+        }
+        self.ask_model(&own, &aside, cancel).await
     }
 }
 
 /// What the person wrote, and where they stopped the agent: the first message and the last ones.
-fn said(shared: &Shared, max_bytes: usize) -> String {
+pub fn said(shared: &Shared, max_bytes: usize) -> String {
     const STOPPED: &str = "[Here the person pressed stop.]";
     let bytes = (max_bytes / (MESSAGES + 1)).clamp(MIN_MESSAGE_BYTES, MESSAGE_BYTES);
     let mut all = Vec::new();

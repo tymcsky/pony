@@ -1,5 +1,6 @@
 //! A thread: one conversation, and the task that works on it.
 
+mod advice;
 mod aside;
 mod asker;
 mod auto;
@@ -115,7 +116,7 @@ pub struct ThreadConfig {
     pub suggestions: bool,
     /// Whether the model compares the result with the request before a turn ends.
     pub finish_check: bool,
-    /// The model that makes this comparison. `None` for the one of the session.
+    /// A stronger model that helps the one of the session at a few moments.
     pub advisor: Option<String>,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
@@ -529,6 +530,7 @@ impl Thread {
             config,
             steer: Steer::resume(&messages),
             looks: Looks::default(),
+            was_advised: false,
             messages,
             opening,
             history,
