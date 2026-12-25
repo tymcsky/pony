@@ -96,6 +96,48 @@ async fn a_result_that_is_fine_ends_the_turn() {
 }
 
 #[tokio::test]
+async fn the_check_sees_what_changed_in_the_files() {
+    let add = |text: &str| {
+        Step::Call(vec![(
+            "write_file",
+            json!({ "path": "c.txt", "content": text }),
+        )])
+    };
+    let mut steps = vec![read("a.txt"), add("first try\n"), read("c.txt")];
+    steps.extend([
+        add("second try\n"),
+        Step::Say("Done."),
+        Step::Say("OK: c.txt | it is there"),
+    ]);
+    let f = Fixture::new(steps);
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let check = last(&f, 5);
+    let changes = check.split_once("<changes>").unwrap().1;
+    let (changes, work) = changes.split_once("</changes>").unwrap();
+    assert!(
+        changes.contains("+second try") && !changes.contains("first try"),
+        "{check}"
+    );
+    assert!(
+        work.contains("You called write_file {\"path\":\"c.txt\"}"),
+        "{check}"
+    );
+
+    // Without copies of the files, the calls show what was written.
+    let f = fixture(vec![Step::Say("Done."), Step::Say("OK: c.txt | written")]);
+    let mut client = start(&f, |config| config.checkpoints = None);
+    client.say("Write c.txt");
+    client.turn().await;
+    let check = last(&f, 4);
+    assert!(
+        !check.contains("<changes>") && check.contains("content"),
+        "{check}"
+    );
+}
+
+#[tokio::test]
 async fn an_unclear_check_does_not_hold_up_the_turn() {
     let f = fixture(vec![Step::Say("Done."), Step::Say("Looks good!")]);
     let mut client = start(&f, |_| {});

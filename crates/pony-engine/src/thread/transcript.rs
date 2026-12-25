@@ -2,6 +2,7 @@
 
 use pony_protocol::model::{Block, Message, Role};
 use pony_tools::clip;
+use serde_json::json;
 
 /// How much of each tool result is in a transcript.
 pub const RESULT_BYTES: usize = 1_000;
@@ -34,8 +35,13 @@ pub fn transcript(messages: &[Message], result_bytes: usize, max_bytes: usize) -
     clip(&parts.join("\n\n"), max_bytes)
 }
 
-/// All steps as text, with as much of each call and result as there is room for in `max_bytes`.
-pub fn whole(messages: &[Message], max_bytes: usize) -> String {
+/// All steps as text, with as much of each call and result as there is room for in `max_bytes`. What a
+/// call wrote is left out if `is_shown` says of its file that the reader sees the changes anyway.
+pub fn whole(messages: &[Message], max_bytes: usize, is_shown: impl Fn(&str) -> bool) -> String {
+    let messages: Vec<_> = messages
+        .iter()
+        .map(|message| without_written(message, &is_shown))
+        .collect();
     let mut size = WHOLE_BYTES;
     loop {
         let sizes = Sizes {
@@ -43,7 +49,7 @@ pub fn whole(messages: &[Message], max_bytes: usize) -> String {
             result: size,
         };
         let mut parts = Vec::new();
-        for message in messages {
+        for message in &messages {
             add_message(&mut parts, message, false, sizes, max_bytes);
         }
         let text = parts.join("\n\n");
@@ -52,6 +58,20 @@ pub fn whole(messages: &[Message], max_bytes: usize) -> String {
         }
         size /= 2;
     }
+}
+
+fn without_written(message: &Message, is_shown: impl Fn(&str) -> bool) -> Message {
+    let mut message = message.clone();
+    for block in &mut message.content {
+        let Block::ToolUse { name, input, .. } = block else {
+            continue;
+        };
+        let path = input["path"].as_str().unwrap_or_default();
+        if matches!(&**name, "edit_file" | "write_file") && is_shown(path) {
+            *input = json!({ "path": path });
+        }
+    }
+    message
 }
 
 /// The last steps as text, as many as fit into `max_bytes`. The first message is never part of it,
@@ -131,8 +151,6 @@ fn add_message(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn step(number: usize) -> [Message; 2] {
@@ -159,13 +177,13 @@ mod tests {
     #[test]
     fn every_step_stays_if_there_is_little_room() {
         let messages: Vec<_> = (1..=20).flat_map(step).collect();
-        assert!(whole(&messages, 100_000).contains(&"x".repeat(200)));
-        let text = whole(&messages, 12_000);
+        assert!(whole(&messages, 100_000, |_| false).contains(&"x".repeat(200)));
+        let text = whole(&messages, 12_000, |_| false);
         assert!(text.len() <= 12_000);
         for number in 1..=20 {
             assert!(text.contains(&format!("run {number}\"")), "{text}");
         }
-        assert!(whole(&messages, 1_000).len() < 1_200);
+        assert!(whole(&messages, 1_000, |_| false).len() < 1_200);
     }
 
     #[test]

@@ -1038,7 +1038,8 @@ impl Worker {
                 self.notes.extend(note.map(String::from));
             }
             if self.steer.asked(&asked) {
-                self.looks.begin_request(self.messages.len());
+                let turn_id = &self.history.turn_id;
+                self.looks.begin_request(self.messages.len(), turn_id);
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());
