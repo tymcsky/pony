@@ -97,7 +97,7 @@ impl Worker {
             self.shared.hub.notice(NoticeLevel::Info, message);
         }
         let next = match wrong {
-            0 => "",
+            0 => "\nSo these are tested, and there is no need to run them again.",
             _ => {
                 "\nThis is what your code gives, so there is no need to try it again. Correct it now."
             }
