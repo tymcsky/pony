@@ -8,7 +8,7 @@ use super::{
     exports::{Exports, children, quoted, text},
     other_file,
 };
-use crate::{paths, syntax};
+use crate::syntax;
 
 const ENDINGS: [&str; 11] = [
     "ts", "tsx", "d.ts", "js", "jsx", "mjs", "cjs", "mts", "cts", "d.mts", "d.cts",
@@ -17,6 +17,8 @@ const ENDINGS: [&str; 11] = [
 /// Something that a file takes from another one.
 struct Import {
     source: String,
+    /// `import`, or `export` if the file only passes the names on.
+    verb: &'static str,
     /// "default" for the default export.
     names: Vec<String>,
 }
@@ -39,7 +41,12 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
         return Vec::new();
     };
     let mut errors = Vec::new();
-    for Import { source, names } in imports {
+    for Import {
+        source,
+        verb,
+        names,
+    } in imports
+    {
         let Some(target) = below(root, folder, &source) else {
             continue;
         };
@@ -58,10 +65,14 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
                 "default" => "has no default export".to_owned(),
                 _ => format!("does not export {name}"),
             };
-            errors.push(format!(
-                "\"{source}\" {what}.{}",
-                hint(root, &target, &name, &exports)
-            ));
+            let hint = match line_for(root, path, &target, &name) {
+                Some((source, other)) => format!(
+                    " {other} does. Take {name} out of that line, and add this one: \
+                     {verb} {{ {name} }} from \"{source}\";"
+                ),
+                None => what_else(&exports),
+            };
+            errors.push(format!("\"{source}\" {what}.{hint}"));
         }
     }
     errors
@@ -88,7 +99,15 @@ fn imports(path: &Path, content: &[u8]) -> Option<Vec<Import>> {
                 _ => {}
             }
         }
-        imports.push(Import { source, names });
+        let verb = match statement.kind() {
+            "export_statement" => "export",
+            _ => "import",
+        };
+        imports.push(Import {
+            source,
+            verb,
+            names,
+        });
     }
     Some(imports)
 }
@@ -175,15 +194,52 @@ fn candidates(target: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Says where the name is, or which ones there are.
-fn hint(root: &Path, target: &Path, name: &str, exports: &Exports) -> String {
+/// The file of the project that exports a name. One next to `target` comes first.
+pub fn file_with(root: &Path, target: &Path, name: &str) -> Option<String> {
     let has_name = |path: &Path| Exports::of(path).is_some_and(|exports| exports.has(name));
-    if name != "default"
-        && let Some(other) = other_file(root, target, name, has_name)
-    {
-        let target = paths::display(root, target).replace('\\', "/");
-        return format!(" {other} does. Take it from there, or pass it on in {target} too.");
+    other_file(root, target, name, has_name)
+}
+
+/// How `path` can take a name from the file that has it, and which file that is. A small model that only
+/// hears of the file writes the wrong line again.
+fn line_for(root: &Path, path: &Path, target: &Path, name: &str) -> Option<(String, String)> {
+    if name == "default" {
+        return None;
     }
+    let other = file_with(root, target, name)?;
+    let source = source_of(path.parent()?, &root.join(&other), target)?;
+    Some((source, other))
+}
+
+/// The way from a folder to a file, as an import writes it. The ending is there if the import of `like` had one.
+fn source_of(folder: &Path, file: &Path, like: &Path) -> Option<String> {
+    let shared = folder
+        .components()
+        .zip(file.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = folder.components().count() - shared;
+    let mut parts = vec![".."; up];
+    if up == 0 {
+        parts.push(".");
+    }
+    for part in file.components().skip(shared) {
+        parts.push(part.as_os_str().to_str()?);
+    }
+    let source = parts.join("/");
+    let (stem, ending) = source.rsplit_once('.')?;
+    let old = like.extension().and_then(|ending| ending.to_str());
+    Some(match (old, ending) {
+        _ if !is_script(like) => stem.into(),
+        // TypeScript can name the file that will be made out of the real one.
+        (Some(old @ ("js" | "jsx" | "mjs" | "cjs")), "ts" | "tsx" | "mts" | "cts") => {
+            format!("{stem}.{old}")
+        }
+        _ => source,
+    })
+}
+
+fn what_else(exports: &Exports) -> String {
     match exports.list() {
         Some(names) => format!(" It exports {names}."),
         None => " It exports nothing.".to_owned(),
@@ -217,6 +273,31 @@ mod tests {
         let text = "import mean from './src/mean';\n";
         let error = check(&[MEAN], "index.ts", text).unwrap();
         assert!(error.contains("has no default export"), "{error}");
+    }
+
+    #[test]
+    fn the_right_line_is_shown() {
+        let part = ("lib/deep/part.ts", "export const part = 1;\n");
+        for (name, text, line) in [
+            (
+                "index.js",
+                "export { median } from './src/mean.js';",
+                "export { median } from \"./src/median.js\";",
+            ),
+            (
+                "test/a.js",
+                "import { median as m } from '../src/mean';",
+                "import { median } from \"../src/median\";",
+            ),
+            (
+                "src/a.ts",
+                "import { part } from './mean.js';",
+                "import { part } from \"../lib/deep/part.js\";",
+            ),
+        ] {
+            let error = check(&[MEAN, MEDIAN, part], name, text).unwrap();
+            assert!(error.contains(line), "{error}");
+        }
     }
 
     #[test]
