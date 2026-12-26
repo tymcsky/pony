@@ -6,9 +6,9 @@ use tree_sitter::Node;
 
 use super::{
     exports::{Exports, children, quoted, text},
-    neighbour,
+    other_file,
 };
-use crate::syntax;
+use crate::{paths, syntax};
 
 const ENDINGS: [&str; 11] = [
     "ts", "tsx", "d.ts", "js", "jsx", "mjs", "cjs", "mts", "cts", "d.mts", "d.cts",
@@ -60,7 +60,7 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
             };
             errors.push(format!(
                 "\"{source}\" {what}.{}",
-                hint(&target, &name, &exports)
+                hint(root, &target, &name, &exports)
             ));
         }
     }
@@ -176,12 +176,13 @@ fn candidates(target: &Path) -> Vec<PathBuf> {
 }
 
 /// Says where the name is, or which ones there are.
-fn hint(target: &Path, name: &str, exports: &Exports) -> String {
+fn hint(root: &Path, target: &Path, name: &str, exports: &Exports) -> String {
     let has_name = |path: &Path| Exports::of(path).is_some_and(|exports| exports.has(name));
     if name != "default"
-        && let Some(neighbour) = neighbour(target, has_name)
+        && let Some(other) = other_file(root, target, name, has_name)
     {
-        return format!(" {neighbour} next to it does.");
+        let target = paths::display(root, target).replace('\\', "/");
+        return format!(" {other} does. Take it from there, or pass it on in {target} too.");
     }
     match exports.list() {
         Some(names) => format!(" It exports {names}."),
@@ -201,7 +202,7 @@ mod tests {
         let text = "export { mean, median } from \"./src/mean.js\";\n";
         let error = check(&[MEAN, MEDIAN], "index.js", text).unwrap();
         assert!(
-            error.contains("\"./src/mean.js\" does not export median. median.js next to it does."),
+            error.contains("\"./src/mean.js\" does not export median. src/median.js does."),
             "{error}"
         );
         assert!(!error.contains("does not export mean"), "{error}");
@@ -216,6 +217,17 @@ mod tests {
         let text = "import mean from './src/mean';\n";
         let error = check(&[MEAN], "index.ts", text).unwrap();
         assert!(error.contains("has no default export"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_was_not_passed_on_is_found() {
+        let index = ("index.js", "export { mean } from './src/mean.js';\n");
+        let text = "import { median } from '../index.js';\n";
+        let error = check(&[MEAN, MEDIAN, index], "test/median.test.js", text).unwrap();
+        assert!(
+            error.contains("does not export median. src/median.js does."),
+            "{error}"
+        );
     }
 
     #[test]

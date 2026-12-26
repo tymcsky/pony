@@ -9,7 +9,7 @@ use tree_sitter::Node;
 
 use super::{
     exports::{children, text},
-    listed, neighbour,
+    listed, other_file,
 };
 use crate::syntax;
 
@@ -105,7 +105,7 @@ impl Import<'_> {
             .map(|name| {
                 format!(
                     "\"{written}\" does not define {name}.{}",
-                    hint(&file, name, &names)
+                    hint(root, &file, name, &names)
                 )
             })
             .collect()
@@ -186,10 +186,10 @@ impl Names {
 }
 
 /// Says where the name is, or which ones there are.
-fn hint(file: &Path, name: &str, names: &Names) -> String {
+fn hint(root: &Path, file: &Path, name: &str, names: &Names) -> String {
     let has_name = |path: &Path| Names::of(path).is_some_and(|names| names.defined.contains(name));
-    if let Some(neighbour) = neighbour(file, has_name) {
-        return format!(" {neighbour} next to it does.");
+    if let Some(other) = other_file(root, file, name, has_name) {
+        return format!(" {other} does. Take it from there.");
     }
     match listed(names.defined.iter()) {
         Some(names) => format!(" It defines {names}."),
@@ -222,7 +222,7 @@ mod tests {
             (
                 "a.py",
                 "from stats import mean, median\n",
-                "\"stats\" does not define median. median.py next to it does.",
+                "\"stats\" does not define median. median.py does.",
             ),
             (
                 "a.py",
