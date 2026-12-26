@@ -1,8 +1,10 @@
 //! Follows whether the model tried what a person sees or uses, after it changed that.
 
-use std::path::Path;
-
 use serde_json::Value;
+
+pub use app::App;
+
+mod app;
 
 const NOT_OPENED: &str = "You changed what a person sees or uses, but you have not opened it since. \
                           Open it now with open_app, look at the errors, and use what you changed \
@@ -16,35 +18,6 @@ const NOT_USED: &str = "You opened what you changed, but you did not use it. Tha
                         you tried. A click that missed does not mean that it cannot be used: \
                         look where it is in the picture, or try the keys.";
 
-/// What a project makes that can be opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum App {
-    None,
-    /// Something for a browser, beside code that may have nothing to do with it.
-    Page,
-    /// The whole project is a program that a person uses, such as a game.
-    Program,
-}
-
-impl App {
-    pub fn of(root: &Path) -> Self {
-        let has = |files: &[&str]| files.iter().any(|file| root.join(file).exists());
-        if has(&["project.godot", "ProjectSettings", "pubspec.yaml"]) {
-            return App::Program;
-        }
-        let pages = [
-            "index.html",
-            "public/index.html",
-            "src/index.html",
-            "package.json",
-        ];
-        match has(&pages) {
-            true => App::Page,
-            false => App::None,
-        }
-    }
-}
-
 /// What the model still has to do with something that it changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Owes {
@@ -57,7 +30,9 @@ enum Owes {
 
 #[derive(Default)]
 pub struct Shown {
-    /// For the files of a page.
+    /// For files that can only be meant for a browser, such as HTML.
+    markup: Owes,
+    /// For all files that a page can be made of.
     page: Owes,
     /// For all code.
     program: Owes,
@@ -83,31 +58,34 @@ impl Shown {
         match name {
             "edit_file" | "write_file" => {
                 let path = input["path"].as_str().unwrap_or_default();
-                self.change(page_file(path), program_file(path));
+                self.change(markup_file(path), page_file(path), program_file(path));
             }
             // Without a kind, an agent only looks.
             "agent" if input["kind"].as_str().is_some_and(|kind| kind != "explore") => {
-                self.change(Owes::Use, Owes::Use);
+                self.change(Owes::Nothing, Owes::Use, Owes::Use);
             }
             "open_app" => {
                 self.has_program |= input["kind"].as_str().is_some_and(|kind| kind != "web");
                 self.look();
             }
-            "use_app" if is_used(input) => (self.page, self.program) = Default::default(),
+            "use_app" if is_used(input) => {
+                (self.markup, self.page, self.program) = Default::default();
+            }
             "use_app" => self.look(),
             _ => {}
         }
     }
 
-    fn change(&mut self, page: Owes, program: Owes) {
+    fn change(&mut self, markup: Owes, page: Owes, program: Owes) {
         self.is_open &= page.max(program) == Owes::Nothing;
+        self.markup = self.markup.max(markup);
         self.page = self.page.max(page);
         self.program = self.program.max(program);
     }
 
     fn look(&mut self) {
         self.is_open = true;
-        for owes in [&mut self.page, &mut self.program] {
+        for owes in [&mut self.markup, &mut self.page, &mut self.program] {
             if *owes == Owes::Look {
                 *owes = Owes::Nothing;
             }
@@ -118,8 +96,9 @@ impl Shown {
     pub fn note(&mut self, app: App) -> Option<&'static str> {
         let owes = match app {
             App::Program => self.program,
-            App::Page | App::None if self.has_program => self.program,
+            App::Page | App::Package | App::None if self.has_program => self.program,
             App::Page => self.page,
+            App::Package => self.markup,
             App::None => Owes::Nothing,
         };
         if owes == Owes::Nothing {
@@ -148,7 +127,15 @@ fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, extension)| extension)
 }
 
-/// What a change of a file asks for if the project has a page.
+/// What a change of a file asks for if nothing says that the project has a page.
+fn markup_file(path: &str) -> Owes {
+    match extension(&path.to_lowercase()) {
+        "js" | "mjs" | "ts" => Owes::Nothing,
+        _ => page_file(path),
+    }
+}
+
+/// The same if the project has a page.
 fn page_file(path: &str) -> Owes {
     let name = path.to_lowercase();
     if is_test(&name) || name.ends_with(".d.ts") || name.contains(".config.") {
@@ -274,12 +261,11 @@ mod tests {
     }
 
     #[test]
-    fn the_kind_of_a_project_is_found() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(App::of(dir.path()), App::None);
-        std::fs::write(dir.path().join("package.json"), "{}").unwrap();
-        assert_eq!(App::of(dir.path()), App::Page);
-        std::fs::write(dir.path().join("project.godot"), "").unwrap();
-        assert_eq!(App::of(dir.path()), App::Program);
+    fn a_library_has_nothing_to_open() {
+        let mut shown = Shown::default();
+        edit(&mut shown, "src/median.js");
+        assert_eq!(shown.note(App::Package), None);
+        edit(&mut shown, "src/Button.tsx");
+        assert_eq!(shown.note(App::Package), Some(NOT_OPENED));
     }
 }
