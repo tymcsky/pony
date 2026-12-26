@@ -14,6 +14,9 @@ use crate::{
     Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths, syntax,
 };
 
+pub use gone::was_there;
+
+mod gone;
 mod nearly;
 
 /// How many lines around a change its result shows, and how many in all.
@@ -112,7 +115,8 @@ impl Tool for EditFile {
         if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
         }
-        let after = replace(text, &input)?;
+        let after = replace(text, &input)
+            .map_err(|error| error + context.was_there(&path, &input.old_text))?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
         Ok(prepared(context, change))
@@ -277,6 +281,7 @@ impl Action for Change {
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
+            result.push_str(&gone::note(before, &self.after).unwrap_or_default());
         }
         if let Some(errors) = syntax::new_errors(&self.path, self.before.as_deref(), &self.after) {
             result.push('\n');
