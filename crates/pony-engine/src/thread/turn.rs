@@ -258,7 +258,7 @@ impl Worker {
             let text = reply.message.text();
             if self.steer.is_written_call(&text) {
                 nudge::forget_written_call(&mut reply.message);
-                self.steer.written_calls += 1;
+                self.add_written_call();
             }
             let calls: Vec<Call> = reply
                 .message

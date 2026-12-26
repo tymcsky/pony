@@ -9,6 +9,7 @@ use pony_providers::{ModelReply, Stop, set_text, take_calls};
 use serde_json::json;
 
 use super::Worker;
+use crate::habits;
 
 pub(super) const TOOL: &str = "final_answer";
 /// After so many calls as text it is a habit.
@@ -19,8 +20,17 @@ impl Worker {
     pub(super) fn answers_by_call(&self) -> bool {
         let model = self.shared.model.lock().unwrap().0.clone();
         let server = self.config.server(&model);
-        self.steer.written_calls >= HABIT
-            && server.is_ok_and(|(server, _)| server.provider.limits_thinking())
+        let has_habit = self.steer.written_calls >= HABIT
+            || habits::writes_calls_as_text(&self.config.home, &model);
+        has_habit && server.is_ok_and(|(server, _)| server.provider.limits_thinking())
+    }
+
+    pub(super) fn add_written_call(&mut self) {
+        self.steer.written_calls += 1;
+        if self.steer.written_calls == HABIT {
+            let model = self.shared.model.lock().unwrap().0.clone();
+            habits::note_calls_as_text(&self.config.home, &model);
+        }
     }
 }
 
@@ -84,6 +94,14 @@ mod tests {
 
     /// What the model was offered in each request, and what it saw in the last one.
     async fn with_plans(is_llama: bool, end: Step) -> (Vec<bool>, String, Fixture) {
+        with_plans_in(None, is_llama, end).await
+    }
+
+    async fn with_plans_in(
+        home: Option<&std::path::Path>,
+        is_llama: bool,
+        end: Step,
+    ) -> (Vec<bool>, String, Fixture) {
         let read = || Step::Call(vec![("read_file", json!({"path": "a.txt"}))]);
         let steps = vec![
             Step::Say(PLAN),
@@ -95,7 +113,11 @@ mod tests {
         ];
         let f = Fixture::new(steps);
         f.script.limits_thinking.store(is_llama, Ordering::Relaxed);
-        let mut client = Client::new(Thread::start(f.config()).unwrap());
+        let mut config = f.config();
+        if let Some(home) = home {
+            config.home = home.into();
+        }
+        let mut client = Client::new(Thread::start(config).unwrap());
         client.say("What is in a.txt");
         assert_eq!(client.turn().await.0, TurnStatus::Completed);
         client.say("Sure?");
@@ -117,6 +139,16 @@ mod tests {
             seen.contains("It says one.") && !seen.contains(TOOL),
             "{seen}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_next_chat_knows_it_from_the_start() {
+        let home = tempfile::tempdir().unwrap();
+        for expected in [false, true] {
+            let answer = Step::Call(vec![(TOOL, json!({"text": "It says one."}))]);
+            let (offered, ..) = with_plans_in(Some(home.path()), true, answer).await;
+            assert_eq!(offered[0], expected);
+        }
     }
 
     #[tokio::test]
