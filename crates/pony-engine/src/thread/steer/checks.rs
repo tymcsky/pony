@@ -21,6 +21,11 @@ const MAX_FAILURES: u32 = 3;
 const MAX_SAME: u32 = 5;
 /// An output with fewer words, such as only the exit code, says nothing about the reason.
 const MIN_WORDS: usize = 8;
+const SAME: &str = "It fails in exactly the same way as before your last change. So that change did not touch the \
+    reason, or the command does not use what you changed. Find out which of the two it is before you change more.";
+const SAME_IN_NEW_CODE: &str = "It fails in exactly the same way as before your last change, and the steps show that \
+    the new code ran. So that change did not touch the reason. Look for the first value in the steps that is not \
+    what it should be, and correct the line that it comes from.";
 const COMMAND_BYTES: usize = 200;
 
 #[derive(Default)]
@@ -105,12 +110,7 @@ impl Checks {
         let is_same = std::mem::replace(&mut failing.text, text) == text && says_why;
         failing.same = if is_same { failing.same + 1 } else { 0 };
         if failing.same == 1 {
-            self.note = Some(
-                "It fails in exactly the same way as before your last change. So that change did not touch \
-                 the reason, or the command does not use what you changed. Find out which of the two it is \
-                 before you change more."
-                    .into(),
-            );
+            self.note = Some(SAME.into());
         }
         if failing.same >= MAX_SAME && !self.began_again {
             failing.same = 0;
@@ -131,6 +131,13 @@ impl Checks {
     }
 
     /// What to tell the model after this reply.
+    /// The command that just failed used the last change. Without this, a model looks for an old copy of the code.
+    pub fn used_change(&mut self) {
+        if self.note.as_deref() == Some(SAME) {
+            self.note = Some(SAME_IN_NEW_CODE.into());
+        }
+    }
+
     pub fn note(&mut self) -> Option<String> {
         self.note.take()
     }
