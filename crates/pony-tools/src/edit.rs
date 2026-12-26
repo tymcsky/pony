@@ -31,6 +31,7 @@ mod no_old_text;
 pub mod several;
 mod split_off;
 mod taken_out;
+mod unused;
 
 /// How many lines around a change its result shows, and how many in all.
 const SHOWN_AROUND: usize = 2;
@@ -384,6 +385,7 @@ impl Action for Change {
             let note = left::note(context, &self.path, before, &self.after)
                 .await
                 .or_else(|| self.moved_out(context, before))
+                .or_else(|| unused::note(&self.path, before, &self.after))
                 .or_else(|| gone::note(&self.path, before, &self.after));
             result.push_str(&note.unwrap_or_default());
         } else {
