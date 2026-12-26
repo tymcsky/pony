@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{Call, Worker};
+use super::{Call, Worker, inside};
 use crate::{
     hooks::HookEvent,
     permissions::Verdict,
@@ -171,7 +171,7 @@ impl Worker {
             );
             return (ToolStatus::Failed, ToolOutput::error(text));
         };
-        let prepared = match tool.prepare(call.input.clone(), &self.config.context) {
+        let mut prepared = match tool.prepare(call.input.clone(), &self.config.context) {
             Ok(prepared) => prepared,
             Err(message) => return (ToolStatus::Failed, ToolOutput::error(message)),
         };
@@ -184,11 +184,17 @@ impl Worker {
             let text = format!("A hook that the person set up prevents this call: {why}");
             return (ToolStatus::Denied, ToolOutput::error(text));
         }
+        let mut ran_inside = false;
         match self.permission(item, &prepared, cancel).await {
             Some(Decision::Allow | Decision::AllowForSession) => {}
             Some(Decision::Deny { reason }) => {
-                let text = reason.unwrap_or_else(|| "The user declined this call.".into());
-                return (ToolStatus::Denied, ToolOutput::error(text));
+                let Some(inside) = self.inside_instead(call, &prepared) else {
+                    let text = reason.unwrap_or_else(|| "The user declined this call.".into());
+                    return (ToolStatus::Denied, ToolOutput::error(text));
+                };
+                item.title.clone_from(&inside.title);
+                prepared = inside;
+                ran_inside = true;
             }
             Some(Decision::Answer { text }) => {
                 let text = format!("The person answered: {text}");
@@ -225,6 +231,9 @@ impl Worker {
             (true, true) => ToolStatus::Cancelled,
             (true, false) => ToolStatus::Failed,
         };
+        if ran_inside {
+            output.text.push_str(inside::RAN_INSIDE);
+        }
         let mut input = input;
         input["output"] = output.text.as_str().into();
         input["is_error"] = output.is_error.into();
