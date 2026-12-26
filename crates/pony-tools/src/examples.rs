@@ -3,6 +3,7 @@
 
 mod found;
 mod literal;
+mod lost;
 mod other_values;
 mod script;
 
@@ -15,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use self::{
     found::{Example, all as in_request},
+    lost::Original,
     other_values::{Former, others},
 };
 use crate::{

@@ -1,7 +1,7 @@
 //! Tries the examples of the request after each change of the code, and tells the model what they give.
 
 use pony_protocol::NoticeLevel;
-use pony_tools::examples::{self, Example, Former, Program, Tried, in_request};
+use pony_tools::examples::{self, Example, Former, Original, Program, Tried, in_request};
 use tokio_util::sync::CancellationToken;
 
 use super::{Worker, difference};
@@ -25,6 +25,7 @@ pub struct Examples {
     others: Vec<Tried>,
     /// The code from then.
     former: Option<Former>,
+    original: Option<Original>,
     /// Those of them that give something else now, as they are now.
     changed: Vec<Tried>,
 }
@@ -36,6 +37,7 @@ impl Examples {
             all: in_request(request),
             others: std::mem::take(&mut self.others),
             former: self.former.take(),
+            original: self.original.take(),
             ..Examples::default()
         };
     }
@@ -70,7 +72,7 @@ impl Examples {
         let wrong = self.wrong();
         match wrong.is_empty() {
             true => self.changed_calls(),
-            false => Some(described(&wrong)),
+            false => Some(described(&wrong) + &self.lost_lines()),
         }
     }
 
@@ -101,6 +103,20 @@ impl Examples {
             format!(
                 "{}\nIf the request does not ask for that, {what_to_do}",
                 lines.join("\n")
+            )
+        })
+    }
+
+    /// The lines without which an example is wrong now, or nothing.
+    fn lost_lines(&self) -> String {
+        let lost = self.tried.iter().find_map(|tried| {
+            let given = tried.wrong.as_deref()?;
+            self.original.as_ref()?.lost(given, &tried.example.wanted)
+        });
+        lost.map_or(String::new(), |(part, lines)| {
+            format!(
+                "\nYour changes took out what gave \"{part}\", and it is nowhere in the file now. These lines were \
+                 there before:\n{lines}"
             )
         })
     }
@@ -164,8 +180,9 @@ impl Worker {
             }
         };
         Some(format!(
-            "Pony tried the examples of the request with your last change in the code:\n{}{}{next}",
+            "Pony tried the examples of the request with your last change in the code:\n{}{}{}{next}",
             described(tried),
+            self.examples.lost_lines(),
             self.steps_of_wrong(tried, cancel).await
         ))
     }
@@ -185,7 +202,9 @@ impl Worker {
         let both = self.run_both(&all, &examples::others(&all), cancel).await;
         let (tried, others) = both.unwrap_or_default();
         self.examples.others = others;
-        self.examples.former = Former::of(&self.config.context.root, &all);
+        let root = &self.config.context.root;
+        self.examples.former = Former::of(root, &all);
+        self.examples.original = Original::of(root, &all);
         if tried.is_empty() {
             return None;
         }
