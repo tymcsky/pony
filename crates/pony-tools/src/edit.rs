@@ -145,7 +145,9 @@ impl Tool for EditFile {
                 no_old_text::Meaning::WholeFile => {
                     WriteFile.prepare(json!({"path": path, "content": input.new_text}), context)
                 }
-                no_old_text::Meaning::Unclear(why) => Err(why),
+                no_old_text::Meaning::Unclear(why) => {
+                    Err(why + &copied::next_step(context, &path).unwrap_or_default())
+                }
             };
         }
         let seen = context.was_seen(&path, &before);
@@ -364,7 +366,9 @@ impl Action for Change {
         };
         let mut result = format!("{verb} {name}.");
         if self.before.as_ref() == Some(&self.after) {
-            result = format!("{name} already had exactly this content, so nothing changed.\n");
+            let next = copied::next_step(context, &self.path).unwrap_or_default();
+            result =
+                format!("{name} already had exactly this content, so nothing changed.{next}\n");
         } else if let Some(before) = &self.before {
             let shown = changed_lines(before, &self.after);
             result.push_str(&format!(
