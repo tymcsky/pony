@@ -17,6 +17,7 @@ use crate::{
 pub use gone::Replaced;
 
 mod gone;
+mod merge;
 mod mistakes;
 mod nearly;
 
@@ -118,11 +119,9 @@ impl Tool for EditFile {
         }
         let after = replace(text, &input).or_else(|error| {
             let mut replaced = context.replaced.lock().unwrap();
-            let old = adapted(text, &input, &input.old_text);
-            let new = adapted(text, &input, &input.new_text);
             match replaced.get_mut(&path) {
                 Some(replaced) => replaced
-                    .instead(text, &old, &new)
+                    .instead(text, &input.old_text, |before| replace(before, &input))
                     .map_err(|why| error + why),
                 None => Err(error),
             }
@@ -291,7 +290,7 @@ impl Action for Change {
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
-            result.push_str(&gone::note(before, &self.after).unwrap_or_default());
+            result.push_str(&gone::note(&self.path, before, &self.after).unwrap_or_default());
         }
         let before = self.before.as_deref();
         if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {

@@ -1,33 +1,50 @@
 //! Says what an edit took out of a file. A small model often wants to add something, but writes it in
 //! place of what was there, and later looks for the old text in vain.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, path::Path};
 
-/// With more than this, a whole part is gone, and that was hardly a slip.
+use super::merge::merge;
+use crate::syntax;
+
+/// With more than this, a whole part is gone, and single words say little.
 const MAX_WORDS: usize = 4;
+/// How many functions and classes are named.
+const MAX_PARTS: usize = 10;
 /// Shorter words are often names of variables that mean nothing by themselves.
 const MIN_LETTERS: usize = 3;
 
-/// Names the words that are nowhere in the file any more. `None` if there are none, or many.
-pub fn note(before: &[u8], after: &[u8]) -> Option<String> {
+/// Names what is nowhere in the file any more: a few words, or functions and classes. `None` if there is
+/// nothing to say.
+pub fn note(path: &Path, before: &[u8], after: &[u8]) -> Option<String> {
     let (before, after) = (
         std::str::from_utf8(before).ok()?,
         std::str::from_utf8(after).ok()?,
     );
     let left: HashSet<&str> = words(after).collect();
-    let mut gone = Vec::new();
-    for word in words(before) {
-        if !left.contains(word) && !gone.contains(&word) {
+    let is_gone = |word: &str| !left.contains(word);
+    let mut gone: Vec<&str> = Vec::new();
+    for word in words(before).filter(|word| is_gone(word)) {
+        if !gone.contains(&word) {
             gone.push(word);
-            if gone.len() > MAX_WORDS {
-                return None;
-            }
         }
     }
-    (!gone.is_empty()).then(|| {
-        format!(
+    if gone.is_empty() {
+        return None;
+    }
+    if gone.len() <= MAX_WORDS {
+        return Some(format!(
             "[Nowhere in this file any more: {}. If you only wanted to add something, put that back.]\n",
             gone.join(", ")
+        ));
+    }
+    let mut parts = syntax::definitions(path, before.as_bytes());
+    parts.retain(|name| is_gone(name));
+    parts.truncate(MAX_PARTS);
+    (!parts.is_empty()).then(|| {
+        format!(
+            "[This took whole parts out of the file: {}. If you did not mean to, put them back. To change \
+             only a part of a file, use edit_file.]\n",
+            parts.join(", ")
         )
     })
 }
@@ -47,21 +64,26 @@ impl Replaced {
         }
     }
 
-    /// Makes an edit of a text that the last change took out. The first time, this only gives what to add
-    /// to the error. A model that then tries it again still has the old file in mind, and would do so
-    /// for ever. It wants this edit in place of its last one, so it gets that.
-    pub fn instead(&mut self, now: &str, old: &str, new: &str) -> Result<String, &'static str> {
+    /// Makes an edit of a text that the last change took out. `edit` makes it in the text from before that,
+    /// and both are put together. If they are about the same lines, this first gives only what to add to the
+    /// error. A model that then tries it again still has the old file in mind, and would do so for
+    /// ever. It wants this edit in place of its last one, so it gets that.
+    pub fn instead(
+        &mut self,
+        now: &str,
+        old: &str,
+        edit: impl FnOnce(&str) -> Result<String, String>,
+    ) -> Result<String, &'static str> {
         let before = std::str::from_utf8(&self.before).map_err(|_| "")?;
-        let mut parts = before.split(old);
-        let (Some(start), Some(end), None) = (parts.next(), parts.next(), parts.next()) else {
+        // The edit does not fit the text from before either, so its own error is the right one.
+        let wanted = edit(before).map_err(|_| "")?;
+        let merged = merge(before, now, &wanted);
+        if merged.text == now {
             return Err("");
-        };
-        // Nothing else may be lost, so the last change must have been in this place only.
-        let is_same_place =
-            now.len() >= start.len() + end.len() && now.starts_with(start) && now.ends_with(end);
+        }
         let is_again = self.missed.replace(old.to_owned()).as_deref() == Some(old);
-        match is_same_place && is_again {
-            true => Ok(format!("{start}{new}{end}")),
+        match !merged.has_conflict || is_again {
+            true => Ok(merged.text),
             false => Err(
                 "\nIt was there until your last change of this file took it out. If that was a mistake, \
                  put it back together with what you want to add.",
@@ -86,12 +108,19 @@ mod tests {
 
     #[test]
     fn only_words_that_are_gone_everywhere_count() {
-        let note = |before: &str, after: &str| note(before.as_bytes(), after.as_bytes());
+        let note = |before: &str, after: &str| {
+            note(Path::new("a.js"), before.as_bytes(), after.as_bytes())
+        };
         let text = note("export { mean };\n", "export { median };\n").unwrap();
         assert!(text.contains("any more: mean."), "{text}");
         assert_eq!(note("mean(a)\nmean(b)\n", "mean(a)\nmedian(b)\n"), None);
         assert_eq!(note("h: 360, x\n", "h: 3600, y\n"), None);
         assert_eq!(note("one two three four five\n", ""), None);
+
+        let one = "export function seconds(text) {\n  return text;\n}\n";
+        let two = "function duration(total) {\n  const parts = [], rest = total, all = 1;\n}\n";
+        let text = note(&format!("{one}{two}"), one).unwrap();
+        assert!(text.contains("parts out of the file: duration."), "{text}");
     }
 
     #[tokio::test]
@@ -112,20 +141,26 @@ mod tests {
     }
 
     #[test]
-    fn a_second_try_takes_the_place_of_the_last_edit() {
-        let now = "a\n- Add median\nb\n";
-        let mut replaced = Replaced::new(b"a\n- Add mean\nb\n".to_vec());
-        let both = "- Add median\n- Add mean";
+    fn an_edit_of_the_text_from_before_is_put_together_with_the_last_one() {
+        let mut replaced = Replaced::new(b"a\n- Add mean\nb\nc\nd\n".to_vec());
+        let now = "a\n- Add median\nb\nc\nd\n";
+        let change = |from: &'static str, to: &'static str| {
+            move |text: &str| match text.contains(from) {
+                true => Ok(text.replace(from, to)),
+                false => Err(String::new()),
+            }
+        };
+        // Both are about the same line, so it takes two tries.
+        let both = change("- Add mean\n", "- Add median\n- Add mean\n");
         assert!(replaced.instead(now, "- Add mean", both).is_err());
         let again = replaced.instead(now, "- Add mean", both);
-        assert_eq!(again.as_deref(), Ok("a\n- Add median\n- Add mean\nb\n"));
-
-        // The last edit changed more than this place.
-        let now = "x\n- Add median\nb\n";
-        for _ in 0..2 {
-            assert!(replaced.instead(now, "- Add mean", both).is_err());
-        }
-        assert_eq!(replaced.instead(now, "- Add mode", both), Err(""));
-        assert_eq!(replaced.instead(now, "", both), Err(""));
+        assert_eq!(
+            again.as_deref(),
+            Ok("a\n- Add median\n- Add mean\nb\nc\nd\n")
+        );
+        // This one is about another line.
+        let other = replaced.instead(now, "- Add mean\nb\nc\nd", change("d\n", "D\n"));
+        assert_eq!(other.as_deref(), Ok("a\n- Add median\nb\nc\nD\n"));
+        assert_eq!(replaced.instead(now, "mode", change("mode", "x")), Err(""));
     }
 }

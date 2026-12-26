@@ -71,6 +71,29 @@ fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
     Some(found)
 }
 
+/// The names of the functions, classes and other parts that a file defines at its top. Empty if it is no
+/// code that can be read.
+pub fn definitions(path: &Path, text: &[u8]) -> Vec<String> {
+    let tree = language(path).and_then(|language| {
+        let mut parser = Parser::new();
+        parser.set_language(&language).ok()?;
+        (text.len() <= MAX_BYTES).then(|| parser.parse(text, None))?
+    });
+    let Some(tree) = tree else {
+        return Vec::new();
+    };
+    let mut cursor = tree.walk();
+    let parts = tree.root_node().named_children(&mut cursor);
+    let names = parts.filter_map(|part| {
+        // `export` and decorators stand around what they are for.
+        let inner = ["declaration", "definition"];
+        let inner = inner.iter().find_map(|name| part.child_by_field_name(name));
+        let name = inner.unwrap_or(part).child_by_field_name("name")?;
+        name.utf8_text(text).ok().map(str::to_owned)
+    });
+    names.collect()
+}
+
 fn collect(node: Node, text: &str, depth: usize, found: &mut Vec<String>) {
     if !node.has_error() || found.len() == MAX_SHOWN || depth == MAX_DEPTH {
         return;
@@ -140,6 +163,30 @@ mod tests {
             assert_eq!(check(name, None, good), None, "{name}");
             let error = check(name, Some(good), bad);
             assert!(error.is_some_and(|e| e.contains("line ")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_file_are_known() {
+        for (name, code, expected) in [
+            (
+                "a.js",
+                "export function a() {}\nclass B {}\nlet c = 1;\n",
+                vec!["a", "B"],
+            ),
+            (
+                "a.py",
+                "@x\ndef a():\n    def inner(): pass\nclass B: pass\n",
+                vec!["a", "B"],
+            ),
+            ("a.rs", "pub fn a() {}\nstruct B;\n", vec!["a", "B"]),
+            ("a.txt", "function a() {}", vec![]),
+        ] {
+            assert_eq!(
+                definitions(Path::new(name), code.as_bytes()),
+                expected,
+                "{name}"
+            );
         }
     }
 
