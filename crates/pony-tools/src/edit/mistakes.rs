@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{lost_signs, taken_out};
+use super::{copied, lost_signs, taken_out};
 use crate::{
     ToolContext,
     imports::{self, Correction},
@@ -30,7 +30,7 @@ pub fn note(
     };
     // What was in this file before belongs there, even if another one has it for itself.
     let errors = errors.or_else(|| match taken_out.is_empty() {
-        true => imports::new_hidden(&context.root, path, before, after),
+        true => hidden(context, path, before, after),
         false => None,
     });
     match errors.is_some() || !taken_out.is_empty() {
@@ -51,7 +51,18 @@ pub fn note(
 fn errors(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
     new_errors(context, path, None, content)
         .or_else(|| taken_out::note(taken_out::still_used(context, path, content)))
-        .or_else(|| imports::new_hidden(&context.root, path, None, content))
+        .or_else(|| hidden(context, path, None, content))
+}
+
+/// What a file uses and another one keeps for itself. In the middle of a move, the rest of the move brings it.
+fn hidden(
+    context: &ToolContext,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    let note = imports::new_hidden(&context.root, path, before, after)?;
+    (!copied::is_half(context, path, after)).then_some(note)
 }
 
 fn new_errors(
