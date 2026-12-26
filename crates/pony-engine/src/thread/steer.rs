@@ -1,6 +1,7 @@
 //! Keeps the model on course: notices when it repeats itself, or stops before it is done. Large
 //! models rarely need this, but small ones that run locally do.
 
+mod alone;
 mod checks;
 mod circles;
 mod lookup;
@@ -108,6 +109,8 @@ pub struct Steer {
     round_done: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
+    /// Whether the model asked something in this turn although nobody is there.
+    asked_nobody: bool,
     /// The file whose edits fail, and how many did in a row.
     failed_edits: Option<(String, u32)>,
 }
@@ -165,6 +168,7 @@ impl Steer {
         self.alone = has_agents.then(HashSet::new);
         self.circles = Circles::default();
         self.nudges = 0;
+        self.asked_nobody = false;
         self.failed_edits = None;
         self.request.end_turn();
         if let Some(tasks) = &mut self.tasks {

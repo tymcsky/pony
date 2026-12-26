@@ -335,6 +335,17 @@ impl Worker {
                         true => App::of(&self.config.context.root),
                         false => App::None,
                     };
+                    // Who gave an agent its task can answer.
+                    let is_alone =
+                        self.config.approvals == Approvals::Decline && self.config.parent.is_none();
+                    if !waits
+                        && is_alone
+                        && let Some(note) = self.steer.send_on_alone(&text)
+                    {
+                        let text = format!("<note>\n{note}\n</note>");
+                        results = vec![Block::Text { text }];
+                        continue;
+                    }
                     if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];

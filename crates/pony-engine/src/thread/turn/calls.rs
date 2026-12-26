@@ -290,10 +290,8 @@ impl Worker {
             });
         }
         if self.config.approvals == Approvals::Decline && question {
-            let reason = "Nobody is there to answer. Take the most likely reading, go on, and say \
-                          in your answer which one you took.";
             return Some(Decision::Deny {
-                reason: Some(reason.into()),
+                reason: Some(self.steer.answer_for_nobody()),
             });
         }
         if self.config.approvals == Approvals::Decline {

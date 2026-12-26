@@ -1354,6 +1354,7 @@ async fn a_question_gets_an_answer() {
     client.turn().await;
     let told = texts(f.requests()[1].last().unwrap()).concat();
     assert!(told.contains("Nobody is there to answer"));
+    assert!(told.contains("Paint it."));
 }
 
 #[tokio::test]
