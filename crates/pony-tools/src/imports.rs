@@ -10,6 +10,7 @@ pub mod mentioned;
 pub mod moved_out;
 pub mod nested;
 pub mod node;
+mod of_itself;
 pub mod pieces;
 pub mod public;
 mod python;
@@ -24,6 +25,7 @@ use std::{
 };
 
 pub use correct::{Correction, correct};
+pub use of_itself::correct as without_itself;
 pub use script::is_script;
 pub use unimported::correct as add_missing;
 pub use wrong_path::correct as correct_paths;
