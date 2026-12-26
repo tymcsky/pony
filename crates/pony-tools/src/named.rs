@@ -35,6 +35,8 @@ pub struct Named {
     pub note: Option<String>,
     /// Those that are there, as far as it is clear which are meant.
     pub files: Vec<PathBuf>,
+    /// Those that no file of the project can mean.
+    pub missing: Vec<String>,
 }
 
 /// The files that a message names.
@@ -101,7 +103,7 @@ fn named(root: &Path, message: &str) -> Option<Named> {
         match places[..] {
             // `example.com` is no file of a project without others like it.
             [] if ending(name).is_some_and(|ending| endings.contains(ending)) => {
-                missing.push(name.as_str());
+                missing.push(name.clone());
             }
             [] => {}
             [place] => {
@@ -124,6 +126,7 @@ fn named(root: &Path, message: &str) -> Option<Named> {
     Some(Named {
         note: (!told.is_empty()).then_some(note),
         files,
+        missing,
     })
 }
 

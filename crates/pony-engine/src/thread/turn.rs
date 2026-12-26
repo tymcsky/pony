@@ -632,11 +632,11 @@ impl Worker {
         for (input, files) in inputs.iter().zip(&attached) {
             // A summary keeps this, so the model still finds the files afterwards.
             let asked = attachments::mention(&input.text, files);
+            let named = pony_tools::named_files(&self.config.context.root, &input.text);
             if !input.text.trim().is_empty() {
                 let note = self.steer.lookup.with_message();
                 self.notes.extend(note.map(String::from));
-                let named = self.about_named_files(&input.text);
-                self.notes.extend(named);
+                self.notes.extend(self.about_named_files(&named));
             }
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;
@@ -647,6 +647,7 @@ impl Worker {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());
                 }
             }
+            self.steer.not_there.extend(named.missing);
             self.last_input = asked;
             self.checked.lock().unwrap().clear();
             self.own_turns.allow();

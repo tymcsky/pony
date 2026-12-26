@@ -25,7 +25,11 @@ impl Worker {
         if !self.config.finish_check || asks_person(answer) {
             return None;
         }
-        if let Some(note) = self.mistakes().or_else(|| self.copies()) {
+        if let Some(note) = self
+            .mistakes()
+            .or_else(|| self.copies())
+            .or_else(|| self.not_made())
+        {
             return Some(note);
         }
         match self.failing_tests(cancel).await {
@@ -107,6 +111,22 @@ impl Worker {
             "This code is in the project twice now:\n\n{left}\n\nIf the request was to move or to split it, do \
              that now, and then answer the person again. If both files need their own, only say so."
         ))
+    }
+
+    /// A small model that split its work into files often forgets the last one.
+    fn not_made(&mut self) -> Option<String> {
+        if !self.steer.has_acted() {
+            return None;
+        }
+        let names = std::mem::take(&mut self.steer.not_there).join(" ");
+        let left = pony_tools::named_files(&self.config.context.root, &names).missing;
+        (!left.is_empty()).then(|| {
+            format!(
+                "The person named {}, and there is still no such file. If the request was to make it, do that \
+                 now, and then answer the person again. If not, only say why it is not there.",
+                left.join(" and ")
+            )
+        })
     }
 
     /// Names the one step that is surely left, for a model that must make a call now but may see none.

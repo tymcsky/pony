@@ -1,7 +1,7 @@
 //! Shows the model the files that a request names. Small models otherwise take several steps to open the only file
 //! that they were told about, and guess what is in it meanwhile.
 
-use pony_tools::Access;
+use pony_tools::{Access, Named};
 
 use super::Worker;
 use crate::{hooks::HookEvent, permissions::Verdict};
@@ -9,11 +9,10 @@ use crate::{hooks::HookEvent, permissions::Verdict};
 const READ: &str = "read_file";
 
 impl Worker {
-    /// What to add to a message that names files.
-    pub fn about_named_files(&self, message: &str) -> Vec<String> {
+    /// What to add to a message that names files, as `named` says.
+    pub fn about_named_files(&self, named: &Named) -> Vec<String> {
         let context = &self.config.context;
-        let named = pony_tools::named_files(&context.root, message);
-        let mut told: Vec<String> = named.note.into_iter().collect();
+        let mut told: Vec<String> = named.note.clone().into_iter().collect();
         // Someone who wants to know about each file that is read has to hear of these too.
         let hooks = &self.config.hooks;
         let is_watched = [HookEvent::BeforeTool, HookEvent::AfterTool]

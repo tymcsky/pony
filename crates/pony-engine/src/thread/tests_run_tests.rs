@@ -72,6 +72,38 @@ async fn a_file_with_a_mistake_is_not_done() {
 }
 
 #[tokio::test]
+async fn a_file_that_the_person_named_has_to_be_there() {
+    let write = |path: &str| {
+        Step::Call(vec![(
+            "write_file",
+            json!({"path": path, "content": "One.\n"}),
+        )])
+    };
+    let f = Fixture::new(vec![
+        write("one.md"),
+        Step::Say("Both are written."),
+        write("two.md"),
+        Step::Say("Now both are there."),
+    ]);
+    std::fs::write(f.root.join("README.md"), "Read me.\n").unwrap();
+    let mut config = f.config();
+    config.finish_check = true;
+    config.gate.set_mode(Mode::AcceptEdits);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Write one.md and two.md");
+    client.turn().await;
+    let requests = f.requests();
+    let last = |at: usize| texts(requests[at].last().unwrap()).concat();
+    assert!(
+        last(2).contains("named two.md, and there is still"),
+        "{}",
+        last(2)
+    );
+    // It is said once.
+    assert_eq!(requests.len(), 4);
+}
+
+#[tokio::test]
 async fn code_that_was_only_copied_is_not_moved() {
     let code = "export function price(net) {\n  return net * 1.2;\n}\n";
     let move_it = json!({"names": ["price"], "from": "shop.js", "to": "price.js"});

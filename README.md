@@ -80,7 +80,7 @@ that needs no permission from you, and sends the model back if they fail. Otherw
 them. It also sends the model back if tests failed and the answer does not say so. This works for projects in JavaScript,
 TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the model back once if one of its
 changes left a syntax error, an import that leads nowhere, or a name that the file needs and does not have, and once
-if code that it wrote into a new file is still in the old one. If an
+if code that it wrote into a new file is still in the old one, or if a file that you named is still not there. If an
 import names the wrong file, only one file of the project has the name, and the model just made that file or
 gets the import wrong a second time, Pony corrects it by itself. It adds a missing import in the same way,
 and corrects one that starts from the wrong folder. It also puts back brackets and other signs that
