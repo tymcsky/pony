@@ -15,6 +15,7 @@ mod python;
 mod scopes;
 mod script;
 mod unimported;
+mod wrong_path;
 
 use std::{
     collections::BTreeSet,
@@ -24,6 +25,7 @@ use std::{
 pub use correct::{Correction, correct};
 pub use script::is_script;
 pub use unimported::correct as add_missing;
+pub use wrong_path::correct as correct_paths;
 
 use crate::{paths, search};
 

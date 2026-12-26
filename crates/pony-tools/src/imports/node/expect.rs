@@ -87,6 +87,17 @@ impl Check<'_> {
                 let name = not("deepEqual", "notDeepEqual");
                 format!("assert.{name}({value}, {wanted})")
             }
+            ("toBeTrue", None) => format!("assert.{equal}({value}, true)"),
+            ("toBeFalse", None) => format!("assert.{equal}({value}, false)"),
+            ("toBeString" | "toBeNumber" | "toBeBoolean" | "toBeFunction", None) => {
+                let kind = self.matcher["toBe".len()..].to_lowercase();
+                format!("assert.{equal}(typeof {one}, \"{kind}\")")
+            }
+            ("toBeTypeOf", Some(wanted)) => {
+                format!("assert.{equal}(typeof {one}, {wanted})")
+            }
+            ("toBeInstanceOf", Some(wanted)) => is_true(format!("{one} instanceof {wanted}")),
+            ("toBeNaN", None) => is_true(format!("Number.isNaN({value})")),
             ("toBeNull", None) => format!("assert.{equal}({value}, null)"),
             ("toBeUndefined", None) => format!("assert.{equal}({value}, undefined)"),
             ("toBeDefined", None) => {
@@ -169,6 +180,14 @@ mod tests {
             ),
             ("expect(a).toHaveLength(3);", "assert.equal(a.length, 3);"),
             ("expect(a).toBeFalsy();", "assert.ok(!a);"),
+            (
+                "expect(a).toBeString();",
+                "assert.equal(typeof a, \"string\");",
+            ),
+            (
+                "expect(a).toBeInstanceOf(Map);",
+                "assert.ok(a instanceof Map);",
+            ),
             ("expect(a).toBeDefined();", "assert.notEqual(a, undefined);"),
             ("expect(a).toMatch(/b/);", "assert.match(a, /b/);"),
             (
