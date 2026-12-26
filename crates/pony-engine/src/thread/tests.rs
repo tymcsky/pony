@@ -381,7 +381,13 @@ async fn calls_run_and_their_results_go_back_in_order() {
     assert_eq!(statuses(&events), [Succeeded, Succeeded, Failed]);
     let requests = f.requests();
     // The facts about the project come before the first message.
-    assert!(requests[0][0].text().starts_with("<environment>"));
+    assert!(requests[0][0].text().contains("<environment>"));
+    // So does all of a project that is as small as this one.
+    assert!(
+        requests[0][0]
+            .text()
+            .contains("<file path=\"b.txt\">\n1\ttwo\n</file>")
+    );
     // A small model would take it for one more of them if nothing stood in between.
     let request = format!("{}\n\nlook", prompt::MESSAGE_FOLLOWS);
     assert!(requests[0][0].text().ends_with(&request));

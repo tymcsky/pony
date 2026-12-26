@@ -1,4 +1,4 @@
-//! Shows the model the files that a request names. Small models otherwise take several steps to open the only file
+//! Shows the model the files that a request names, and at the start all of a tiny project. Small models otherwise take several steps to open the only file
 //! that they were told about, and guess what is in it meanwhile.
 
 use pony_tools::{Access, Named};
@@ -22,7 +22,12 @@ impl Worker {
             return told;
         }
         let may_read = |access: &Access| matches!(self.shared.gate.check(access), Verdict::Allow);
-        let files = named.files.iter();
+        let all = match self.messages.is_empty() {
+            true => pony_tools::tiny_project(&context.root),
+            false => Vec::new(),
+        };
+        // A file that is shown already is not shown again.
+        let files = named.files.iter().chain(&all);
         let files = files.filter_map(|file| {
             let file = pony_tools::paths::canonical(file).ok()?;
             may_read(&Access::Read(file.clone())).then(|| pony_tools::shown(context, &file))?

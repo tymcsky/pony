@@ -76,7 +76,7 @@ pub use failing::failing_tests;
 pub use former_run::run_in_copy;
 pub use input::parse;
 pub use kept::{clip_and_keep, keep};
-pub use named::{Named, named_files, shown};
+pub use named::{Named, named_files, shown, tiny_project};
 pub use overview::overview;
 pub use pony_apps::find_browser;
 pub use pony_sandbox::{Keeps, Sandbox, check_host};

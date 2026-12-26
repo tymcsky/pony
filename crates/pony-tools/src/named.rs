@@ -17,6 +17,10 @@ const MAX_PLACES: usize = 4;
 /// one is better read in parts.
 const MAX_SHOWN_BYTES: usize = 8_000;
 const MAX_LINES: usize = 400;
+/// A project with at most this is read as a whole at the start. That takes less room than the calls that would open
+/// its files one after the other.
+const MAX_TINY_FILES: usize = 8;
+const MAX_TINY_BYTES: u64 = 6_000;
 /// Names of software that look like files.
 const NO_FILES: [&str; 8] = [
     "node.js",
@@ -42,6 +46,19 @@ pub struct Named {
 /// The files that a message names.
 pub fn named_files(root: &Path, message: &str) -> Named {
     named(root, message).unwrap_or_default()
+}
+
+/// All files of a project that is tiny. Empty for others.
+pub fn tiny_project(root: &Path) -> Vec<PathBuf> {
+    let files: Vec<PathBuf> = search::walk(root).take(MAX_TINY_FILES + 1).collect();
+    let sizes = files
+        .iter()
+        .map(|file| file.metadata().map_or(u64::MAX, |meta| meta.len()));
+    let bytes = sizes.fold(0, u64::saturating_add);
+    match files.len() <= MAX_TINY_FILES && bytes <= MAX_TINY_BYTES {
+        true => files,
+        false => Vec::new(),
+    }
 }
 
 /// A short file as read_file shows it, which then counts as read. `None` if the model has seen it already, or has
@@ -246,5 +263,20 @@ mod tests {
         assert!(show().is_empty());
         let edit = json!({"path": "src/app.ts", "old_text": "let b", "new_text": "let c"});
         assert!(!project.call(&EditFile, edit).await.is_error);
+    }
+
+    #[test]
+    fn only_a_tiny_project_is_taken_as_a_whole() {
+        let long = "x".repeat(MAX_TINY_BYTES as usize);
+        let project = Project::new(&[("a.js", "a"), ("src/b.js", "b")]);
+        let root = &project.context.root;
+        let mut files = tiny_project(root);
+        files.sort();
+        assert_eq!(files, [root.join("a.js"), root.join("src/b.js")]);
+        let project = Project::new(&[("a.js", "a"), ("b.js", &long)]);
+        assert!(tiny_project(&project.context.root).is_empty());
+        let names: Vec<String> = (0..=MAX_TINY_FILES).map(|i| format!("{i}.js")).collect();
+        let many: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "")).collect();
+        assert!(tiny_project(&Project::new(&many).context.root).is_empty());
     }
 }
