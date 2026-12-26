@@ -1,0 +1,1 @@
+Prices in cart.js are shown with a dot. In German they need a comma, so formatPrice(1234.5, "de") has to give "1.234,50 €". English stays as it is. I am in the middle of other work in this folder, so touch only what this needs.

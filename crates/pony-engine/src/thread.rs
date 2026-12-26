@@ -59,7 +59,7 @@ use offer::{Offers, describe_again};
 use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
-use turn::Worker;
+use turn::{Why, Worker};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -115,6 +115,8 @@ pub struct ThreadConfig {
     pub suggestions: bool,
     /// Whether the model compares the result with the request before a turn ends.
     pub finish_check: bool,
+    /// The model that makes this comparison. `None` for the one of the session.
+    pub advisor: Option<String>,
     /// The most the whole session may cost, with its sub-agents.
     pub cost_limits: CostLimits,
     /// `None` if the model cannot start other agents.
@@ -945,7 +947,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
         }
         let before = worker.start_turn();
         let result = match compact {
-            true => worker.compact(&cancel, false).await,
+            true => worker.compact(&cancel, Why::Long).await,
             false => worker.run(&cancel).await,
         };
         // Nobody waits for them any more.
@@ -982,6 +984,8 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
 }
 
 #[cfg(test)]
+mod advisor_tests;
+#[cfg(test)]
 mod agent_tests;
 #[cfg(test)]
 mod allowed_tests;
@@ -997,6 +1001,8 @@ mod finish_tests;
 mod lookup_tests;
 #[cfg(test)]
 mod loop_tests;
+#[cfg(test)]
+mod names_tests;
 #[cfg(test)]
 mod own_turns_tests;
 #[cfg(test)]

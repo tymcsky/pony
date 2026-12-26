@@ -1,5 +1,5 @@
 // Made-up sessions, for working on the interface without Pony behind it.
-import type { AgentFiles, AgentInfo, Approval, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, Project, ProjectFile, PullStatus, ScheduledTask, SessionInfo } from "../api";
+import type { AgentFiles, AgentInfo, Approval, AwakeStatus, Backend, Changes, Event, EventEnvelope, FileEntry, KeyInfo, Methods, Notification, PhoneStatus, Project, ProjectFile, PullStatus, ScheduledTask, SessionInfo } from "../api";
 
 const usage = { input: 1200, output: 900, cache_read: 31000, cache_write: 2100 };
 const minutes = (count: number) => Date.now() - count * 60_000;
@@ -266,6 +266,8 @@ let phones: PhoneStatus = {
   problem: null,
   phones: [{ id: "a1", name: "Pixel 9", paired_ms: Date.now() - 9e7, seen_ms: Date.now() - 4e6, connected: false }],
 };
+
+let awake: AwakeStatus = { enabled: false, problem: null };
 
 let tasks: ScheduledTask[] = [
   {
@@ -616,6 +618,8 @@ export function demo(): Backend {
     "phones/enable": ({ enabled }) => (phones = { ...phones, enabled, reachable: enabled }),
     "phones/pair": () => ({ link: "pony://pair/demo", code: Array.from({ length: 41 }, (_, y) => Array.from({ length: 41 }, (_, x) => ((x * 7 + y * 13 + x * y) % 3 ? "0" : "1")).join("")), expires_ms: Date.now() + 300_000 }),
     "phones/remove": ({ id }) => (phones = { ...phones, phones: phones.phones.filter((phone) => phone.id !== id) }),
+    "awake/status": () => awake,
+    "awake/enable": ({ enabled }) => (awake = { ...awake, enabled }),
     "schedule/list": () => tasks,
     "schedule/save": ({ id, task }) => {
       const before = tasks.find((one) => one.id === id);

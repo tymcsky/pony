@@ -50,9 +50,9 @@ async fn a_model_that_does_not_stop_going_round_ends_the_turn() {
     let (status, _) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { .. }));
     let requests = f.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 3);
     // The note is there once, however often it was needed.
-    assert_eq!(last_text(&requests[3]).matches(STOPPED).count(), 1);
+    assert_eq!(last_text(&requests[2]).matches(STOPPED).count(), 1);
 }
 
 #[tokio::test]
@@ -63,10 +63,92 @@ async fn a_new_step_in_between_does_not_hide_a_loop() {
         1 => read("a.txt"),
         _ => read("b.txt"),
     });
-    let f = Fixture::new(steps.collect());
+    let mut steps: Vec<_> = steps.collect();
+    // After the first time, the model gets a summary and one more chance.
+    let first = 12;
+    steps[first] = Step::Say("SUMMARY: a.txt and b.txt say nothing.");
+    let f = Fixture::new(steps);
+    let mut client = client(&f);
+    client.say("go");
+    let (status, events) = client.turn().await;
+    assert!(matches!(status, TurnStatus::Failed { .. }));
+    let requests = f.requests();
+    assert!(requests.len() < 25);
+    let is_fresh = |event: &&Event| matches!(event, Event::Compacted { .. });
+    assert_eq!(events.iter().filter(is_fresh).count(), 1);
+    assert_eq!(requests[first + 1].len(), 1);
+    let fresh = last_text(&requests[first + 1]);
+    assert!(
+        fresh.contains("SUMMARY: a.txt") && fresh.contains("took for granted"),
+        "{fresh}"
+    );
+    assert!(
+        fresh.contains("go") && !fresh.contains("<recent>"),
+        "{fresh}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_can_get_out_of_a_loop_with_a_summary() {
+    let read = || Step::Call(vec![("read_file", json!({"path": "a.txt"}))]);
+    let mut steps: Vec<_> = (0..7).map(|_| read()).collect();
+    steps.extend([Step::Say("SUMMARY"), read(), Step::Say("Done.")]);
+    let f = Fixture::new(steps);
     let mut client = client(&f);
     client.say("go");
     let (status, _) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    assert_eq!(f.requests().len(), 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_model_that_keeps_going_round_in_its_thoughts_starts_again_once() {
+    let ruts = || (0..3).map(|_| Step::Ponder(circles()));
+    let read = || Step::Call(vec![("read_file", json!({"path": "a.txt"}))]);
+    let mut steps = vec![read()];
+    steps.extend(ruts());
+    steps.extend([Step::Say("SUMMARY"), read(), Step::Say("Done.")]);
+    let f = Fixture::new(steps);
+    let mut client = client(&f);
+    client.say("go");
+    let (status, _) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let requests = f.requests();
+    assert_eq!(requests.len(), 7);
+    assert_eq!(requests[5].len(), 1);
+    assert!(last_text(&requests[5]).contains("took for granted"));
+
+    // The second time it ends, also if the model cannot even write the summary.
+    let mut steps = vec![read()];
+    steps.extend((0..20).map(|_| Step::Ponder(circles())));
+    let f = Fixture::new(steps);
+    let mut client = self::client(&f);
+    client.say("go");
+    let (status, events) = client.turn().await;
     assert!(matches!(status, TurnStatus::Failed { .. }));
-    assert!(f.requests().len() < 15);
+    // Three tries of the step, of each summary, and of the step after it.
+    assert_eq!(f.requests().len(), 13);
+    let is_fresh = |event: &&Event| matches!(event, Event::Compacted { .. });
+    assert_eq!(events.iter().filter(is_fresh).count(), 1);
+}
+
+#[tokio::test]
+async fn a_model_that_only_writes_code_is_reminded_to_run_it() {
+    let write = |n: u32| {
+        let input = json!({"path": format!("part{n}.rs"), "content": "fn main() {}\n"});
+        Step::Call(vec![("write_file", input)])
+    };
+    let mut steps: Vec<_> = (0..6).map(write).collect();
+    steps.push(Step::Say("Done."));
+    let f = Fixture::new(steps);
+    let mut client = client(&f);
+    client.thread.send(Command::SetMode {
+        mode: Mode::AcceptEdits,
+    });
+    client.say("go");
+    client.turn().await;
+    let requests = f.requests();
+    let reminder = "have not run anything since";
+    assert!(!last_text(&requests[5]).contains(reminder));
+    assert!(last_text(&requests[6]).contains(reminder));
 }

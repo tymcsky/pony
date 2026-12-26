@@ -165,10 +165,22 @@ fn page_file(path: &str) -> Owes {
 /// The same if the whole project is a program.
 fn program_file(path: &str) -> Owes {
     let name = path.replace('\\', "/").to_lowercase();
-    let name_only = name.rsplit('/').next().unwrap_or_default();
-    // Text and settings, and files without a name for what is in them.
-    let is_other = matches!(
-        extension(name_only),
+    if !is_code(path) || is_test(&name) {
+        return Owes::Nothing;
+    }
+    page_file(path).max(match extension(&name) {
+        "css" | "scss" | "sass" | "less" => Owes::Look,
+        _ => Owes::Use,
+    })
+}
+
+/// Whether a file can have a mistake that only shows when something runs. That leaves out text and
+/// settings, and files without a name for what is in them.
+pub(super) fn is_code(path: &str) -> bool {
+    let name = path.replace('\\', "/").to_lowercase();
+    let name = name.rsplit('/').next().unwrap_or_default();
+    !matches!(
+        extension(name),
         "" | "md"
             | "txt"
             | "rst"
@@ -181,14 +193,7 @@ fn program_file(path: &str) -> Owes {
             | "cfg"
             | "csv"
             | "gitignore"
-    );
-    match is_other || is_test(&name) {
-        true => Owes::Nothing,
-        false => page_file(path).max(match extension(name_only) {
-            "css" | "scss" | "sass" | "less" => Owes::Look,
-            _ => Owes::Use,
-        }),
-    }
+    )
 }
 
 /// Whether a path, in small letters, is that of a test.

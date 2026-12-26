@@ -28,6 +28,13 @@ import type {
 
 export type * from "./protocol.gen";
 
+/** Whether the desktop app keeps this computer awake. */
+export interface AwakeStatus {
+  enabled: boolean;
+  /** Why the computer can still fall asleep, although that is on. */
+  problem: string | null;
+}
+
 export type Scope = "uncommitted" | "branch";
 
 export interface FileChange {
@@ -167,6 +174,9 @@ export interface Methods {
   "phones/enable": [{ enabled: boolean }, PhoneStatus];
   "phones/pair": [Record<string, never>, PhoneLink];
   "phones/remove": [{ id: string }, PhoneStatus];
+
+  "awake/status": [Record<string, never>, AwakeStatus];
+  "awake/enable": [{ enabled: boolean }, AwakeStatus];
 
   "schedule/list": [Record<string, never>, ScheduledTask[]];
   "schedule/save": [{ id?: string | null; task: TaskText }, ScheduledTask[]];

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, nameOfModel, readMcpJson, readPairs, serverAddress, splitWords } from "./settings";
+import { contextPerChat, freeName, joinWords, modelForm, modelTable, nameOfFile, nameOfModel, readMcpJson, readPairs, rolesOf, serverAddress, splitWords } from "./settings";
 
 const ARGS = ["-m", "C:\\llama\\models\\Glimmer 1.5.gguf", "--host", "127.0.0.1", "--port", "8080", "--jinja", "--parallel", "2", "--no-kv-unified", "-ngl", "99", "-c", "196608", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--temp", "1.0", "--model-draft", "C:\\llama\\models\\dflash.gguf", "-ngld", "99", "--spec-type", "draft-dflash"];
 const GLIMMER = { base_url: "http://127.0.0.1:8080", top_k: 64, images: false, server: { program: "C:\\llama\\llama-server.exe", args: ARGS } };
@@ -99,4 +99,11 @@ test("an address can be written in many ways", () => {
   expect(serverAddress("https://openrouter.ai/api/v1/chat/completions")).toBe("https://openrouter.ai/api/v1");
   expect(nameOfModel("qwen/qwen3-coder")).toBe("qwen3-coder");
   expect(nameOfModel("C:\\models\\Big-Q4_K_M.gguf")).toBe("big");
+});
+
+test("everything that names a model is found", () => {
+  const values = { model: "small", advisor: "cloud", agents: { model: "small" }, auto: { model: "cloud" } };
+  expect(rolesOf(values, "cloud")).toEqual([["auto", "model"], ["advisor"]]);
+  expect(rolesOf(values, "small")).toEqual([["model"], ["agents", "model"]]);
+  expect(rolesOf({}, "small")).toEqual([]);
 });

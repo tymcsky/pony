@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use similar::TextDiff;
 
-use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths};
+use crate::{
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths, syntax,
+};
 
 mod nearly;
 
@@ -44,8 +46,11 @@ struct Change {
     /// The file as it was when the change was worked out. `None` if there was no file.
     before: Option<Vec<u8>>,
     after: Vec<u8>,
-    /// Whether the file has changes that the model has not seen.
-    has_other_changes: bool,
+    /// Whether the model saw the file as it was before. `Some(false)` means that somebody else changed it
+    /// since then, and `None` that the model never read it.
+    seen: Option<bool>,
+    /// Whether the new content got the line ends that the file had.
+    kept_line_ends: bool,
 }
 
 impl Change {
@@ -54,7 +59,8 @@ impl Change {
             path,
             before,
             after,
-            has_other_changes: false,
+            seen: Some(true),
+            kept_line_ends: false,
         }
     }
 }
@@ -65,8 +71,8 @@ impl Tool for EditFile {
             name: "edit_file".into(),
             description:
                 "Replaces text in a file. old_text must match the file exactly, including \
-                 indentation, and must occur once unless replace_all is set. Read the file first, \
-                 and leave out the line numbers that read_file adds."
+                 indentation, and must occur once unless replace_all is set. Read the file or \
+                 search in it first, and leave out the line numbers that read_file adds."
                     .into(),
             input_schema: json!({
                 "type": "object",
@@ -99,20 +105,13 @@ impl Tool for EditFile {
             .ok_or_else(|| format!("{name} does not exist. Use write_file."))?;
         let text =
             std::str::from_utf8(&before).map_err(|_| format!("{name} is not UTF-8 text."))?;
-        // The person or another agent may have changed another place. That does not matter if the text
-        // is there exactly once.
-        let has_other_changes = context.was_seen(&path, &before) == Some(false)
-            && !input.old_text.is_empty()
-            && text
-                .matches(&adapted(text, &input, &input.old_text))
-                .count()
-                == 1;
-        if !has_other_changes {
+        let seen = context.was_seen(&path, &before);
+        if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
         }
         let after = replace(text, &input)?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
-        change.has_other_changes = has_other_changes;
+        change.seen = seen;
         Ok(prepared(context, change))
     }
 }
@@ -143,7 +142,13 @@ impl Tool for WriteFile {
         if let Some(before) = &before {
             check_seen(context, &path, before, &input.path)?;
         }
-        let change = Change::new(path, before, input.content.into_bytes());
+        let windows = before
+            .as_deref()
+            .and_then(|b| windows_line_ends(b, &input.content));
+        let kept_line_ends = windows.is_some();
+        let after = windows.unwrap_or(input.content).into_bytes();
+        let mut change = Change::new(path, before, after);
+        change.kept_line_ends = kept_line_ends;
         Ok(prepared(context, change))
     }
 }
@@ -169,6 +174,34 @@ fn check_seen(ctx: &ToolContext, path: &Path, bytes: &[u8], name: &str) -> Resul
             "Nothing was written: read {name} before you change it, then repeat this."
         )),
     }
+}
+
+/// Whether the model must have seen the place that it wants to change, for example in a search: the text
+/// is there exactly, and it is clear which place is meant. Then it does not matter that the model has not
+/// read the file, or that somebody changed another place in it.
+fn knows_place(text: &str, input: &EditInput, has_read: bool) -> bool {
+    /// In a file that was never read, a shorter text can be right by accident.
+    const MIN_LETTERS: usize = 4;
+    let old = adapted(text, input, &input.old_text);
+    let letters = old.chars().filter(|c| c.is_alphanumeric()).count();
+    if old.is_empty() || (!has_read && letters < MIN_LETTERS) {
+        return false;
+    }
+    match text.matches(&old).count() {
+        0 => false,
+        1 => true,
+        _ => input.replace_all,
+    }
+}
+
+/// New content for a file that has Windows line ends everywhere, if the model wrote others. `None` if the
+/// content can stay as it is.
+fn windows_line_ends(before: &[u8], content: &str) -> Option<String> {
+    let before = std::str::from_utf8(before).ok()?;
+    let windows = before.matches("\r\n").count();
+    let is_windows = windows > 0 && windows == before.matches('\n').count();
+    let differs = content.contains('\n') && !content.contains('\r');
+    (is_windows && differs).then(|| content.replace('\n', "\r\n"))
 }
 
 /// A part of the input with the line ends of the file. The model writes \n. In a file with Windows line
@@ -242,13 +275,21 @@ impl Action for Change {
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
         }
-        if self.has_other_changes {
-            result.push_str(
+        if let Some(errors) = syntax::new_errors(&self.path, self.before.as_deref(), &self.after) {
+            result.push('\n');
+            result.push_str(&errors);
+        }
+        if self.kept_line_ends {
+            result.push_str(" It keeps its Windows line ends.");
+        }
+        match self.seen {
+            Some(true) => context.mark_written(&self.path, self.after, self.before.is_none()),
+            Some(false) => result.push_str(
                 "[Somebody else also changed this file since you read it. Read it again if the rest \
                  matters for what you do.]\n",
-            );
-        } else {
-            context.mark_written(&self.path, self.after, self.before.is_none());
+            ),
+            // The rest of the file is still unknown to the model, so it cannot replace all of it.
+            None => {}
         }
         ToolOutput::ok(result)
     }
@@ -323,6 +364,64 @@ mod tests {
     async fn edit(project: &Project, old: &str, new: &str) -> ToolOutput {
         let input = json!({"path": "a.txt", "old_text": old, "new_text": new});
         project.call(&EditFile, input).await
+    }
+
+    #[tokio::test]
+    async fn a_place_that_the_model_knows_can_be_changed_without_reading_the_file() {
+        let project = Project::new(&[("a.txt", "user = getUser()\nprint(getUser)\n")]);
+        assert!(edit(&project, "getUser", "findUser").await.is_error);
+        let input = json!({"path": "a.txt", "old_text": "getUser", "new_text": "findUser", "replace_all": true});
+        assert!(!project.call(&EditFile, input).await.is_error);
+        assert!(
+            !edit(&project, "user = findUser()", "user = 1")
+                .await
+                .is_error
+        );
+        assert_eq!(project.text("a.txt"), "user = 1\nprint(findUser)\n");
+        // What is not exactly there shows that the model only guesses.
+        assert!(
+            edit(&project, "print( findUser )", "x")
+                .await
+                .text
+                .contains("read a.txt")
+        );
+        let input = json!({"path": "a.txt", "content": "new"});
+        assert!(project.call(&WriteFile, input).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_replaced_keeps_its_windows_line_ends() {
+        for (before, content, after) in [
+            ("a\r\nb\r\n", "a\nc\n", "a\r\nc\r\n"),
+            ("a\r\nb\r\n", "a\r\nc\r\n", "a\r\nc\r\n"),
+            ("a\nb\n", "a\nc\n", "a\nc\n"),
+            // Nobody can say which ones a mixed file should have.
+            ("a\r\nb\n", "a\nc\n", "a\nc\n"),
+        ] {
+            let project = Project::new(&[("a.txt", before)]);
+            project.call(&ReadFile, json!({"path": "a.txt"})).await;
+            let input = json!({"path": "a.txt", "content": content});
+            let result = project.call(&WriteFile, input).await;
+            assert_eq!(project.text("a.txt"), after);
+            assert_eq!(
+                result.text.contains("Windows"),
+                before != content && after.contains('\r') && !content.contains('\r')
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_result_names_a_new_syntax_error() {
+        let project = Project::new(&[]);
+        let write = async |text: &str| {
+            let input = json!({"path": "a.py", "content": text});
+            project.call(&WriteFile, input).await
+        };
+        let broken = write("def f(:\n    pass\n").await;
+        assert!(!broken.is_error);
+        assert!(broken.text.contains("syntax error"), "{}", broken.text);
+        assert!(broken.text.contains("line 1:"), "{}", broken.text);
+        assert!(!write("def f():\n    pass\n").await.text.contains("syntax"));
     }
 
     #[tokio::test]

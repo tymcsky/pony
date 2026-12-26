@@ -64,6 +64,7 @@ struct File {
     memory: Option<bool>,
     suggestions: Option<bool>,
     finish_check: Option<bool>,
+    advisor: Option<String>,
     parallel_requests: Option<usize>,
     #[serde(default)]
     agents: FileAgents,
@@ -352,6 +353,8 @@ pub struct Settings {
     pub suggestions: bool,
     /// Whether the model compares the result with the request before a turn ends.
     pub finish_check: bool,
+    /// The model that makes this comparison. `None` for the one of the session.
+    pub advisor: Option<String>,
     /// How many requests the model's server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
     pub agents: AgentSettings,
@@ -383,6 +386,7 @@ impl Default for Settings {
             memory: true,
             suggestions: true,
             finish_check: true,
+            advisor: None,
             parallel_requests: None,
             agents: AgentSettings::default(),
             auto: AutoSettings::default(),
@@ -531,6 +535,7 @@ impl Settings {
             self.memory = file.memory.unwrap_or(self.memory);
             self.suggestions = file.suggestions.unwrap_or(self.suggestions);
             self.finish_check = file.finish_check.unwrap_or(self.finish_check);
+            self.advisor = file.advisor.or(self.advisor.take());
             self.parallel_requests = file.parallel_requests.or(self.parallel_requests);
             let agents = &mut self.agents;
             agents.enabled = file.agents.enabled.unwrap_or(agents.enabled);
@@ -557,6 +562,7 @@ impl Settings {
         }
         if file.model.is_some()
             || file.effort.is_some()
+            || file.advisor.is_some()
             || file.context_tokens.is_some()
             || !file.models.is_empty()
         {

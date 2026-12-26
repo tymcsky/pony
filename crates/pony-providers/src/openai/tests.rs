@@ -19,7 +19,16 @@ fn read(chunks: &[Value]) -> (Result<ModelReply, ProviderError>, Vec<StreamPart>
     while let Ok(part) = parts.try_recv() {
         seen.push(part);
     }
-    (reply.finish("asked", NAME), seen)
+    let request = ModelRequest {
+        model: "asked",
+        effort: Effort::Max,
+        system: "",
+        tools: &[],
+        messages: &[],
+        max_output: None,
+        tuning: Tuning::default(),
+    };
+    (reply.finish(&request, NAME), seen)
 }
 
 fn delta(delta: Value) -> Value {
@@ -217,4 +226,69 @@ fn a_list_can_say_what_a_model_takes() {
     assert_eq!(sees(takes(json!(["text", "image"]))), Some(true));
     assert_eq!(sees(takes(json!(["text"]))), Some(false));
     assert_eq!(sees(json!({"id": "m"})), None);
+}
+
+/// A server that refuses each request with an effort above low. Returns its address and the efforts that
+/// it was asked for.
+async fn strict_server() -> (String, std::sync::Arc<Mutex<Vec<Value>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let body = loop {
+                socket.read_buf(&mut request).await.unwrap();
+                let text = String::from_utf8_lossy(&request);
+                let body = text.split_once("\r\n\r\n").map(|(_, body)| body);
+                if let Some(body) = body.and_then(|body| serde_json::from_str::<Value>(body).ok()) {
+                    break body;
+                }
+            };
+            let effort = body["reasoning_effort"].clone();
+            let (status, text) = match effort.is_null() || effort == "low" {
+                true => (
+                    "200 OK",
+                    format!("data: {}\n\ndata: [DONE]\n\n", end("stop")),
+                ),
+                false => ("400 Bad Request", "{\"error\": \"no thinking\"}".into()),
+            };
+            seen.lock().unwrap().push(effort);
+            let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+            let answer = format!("{head}Content-Length: {}\r\n\r\n{text}", text.len());
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    (url, asked)
+}
+
+#[tokio::test]
+async fn a_server_gets_the_effort_unless_it_refuses_it() {
+    let (url, asked) = strict_server().await;
+    let provider = OpenAi::new(&url, None).unwrap();
+    let ask = async |effort| {
+        let request = ModelRequest {
+            model: "m",
+            effort,
+            system: "",
+            tools: &[],
+            messages: &[],
+            max_output: None,
+            tuning: Tuning::default(),
+        };
+        let (sender, _parts) = unbounded_channel();
+        provider.send(request, &sender).await.unwrap();
+        std::mem::take(&mut *asked.lock().unwrap())
+    };
+    assert_eq!(ask(Effort::Low).await, ["low"]);
+    assert_eq!(
+        ask(Effort::Max).await,
+        [json!("max"), json!("high"), Value::Null]
+    );
+    // The next request does not try again.
+    assert_eq!(ask(Effort::Max).await, [Value::Null]);
+    assert_eq!(ask(Effort::Low).await, ["low"]);
 }

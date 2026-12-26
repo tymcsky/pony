@@ -405,6 +405,7 @@ impl Session {
             auto: self.settings.auto.clone(),
             suggestions: self.settings.suggestions,
             finish_check: self.settings.finish_check,
+            advisor: self.settings.advisor.clone(),
             cost_limits: self.settings.cost_limits,
             agents: agents
                 .enabled

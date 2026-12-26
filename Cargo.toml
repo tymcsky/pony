@@ -76,6 +76,16 @@ tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.30"
 tokio-util = "0.7"
 toml = "1"
+tree-sitter-gdscript = "6.1"
+tree-sitter-json = "0.24"
+tree-sitter-c-sharp = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-go = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter = "0.27"
 toml_edit = "0.25"
 unicode-segmentation = "1"
 unicode-width = "0.2"
@@ -118,9 +128,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Rpc",
     "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
