@@ -34,7 +34,13 @@ pub struct Correction {
 }
 
 /// The content of a file with the right imports. `None` if there is nothing to correct, or it is not clear how.
-pub fn correct(root: &Path, path: &Path, content: &[u8]) -> Option<Correction> {
+/// `is_sure` says whether a file is the one that the model means.
+pub fn correct(
+    root: &Path,
+    path: &Path,
+    content: &[u8],
+    is_sure: &dyn Fn(&Path) -> bool,
+) -> Option<Correction> {
     let find = match () {
         () if script::is_script(path) => script::wrong,
         () if python::is_python(path) => python::wrong,
@@ -47,7 +53,7 @@ pub fn correct(root: &Path, path: &Path, content: &[u8]) -> Option<Correction> {
         if tree.root_node().has_error() {
             break;
         }
-        let Some(wrong) = find(root, path, tree.root_node(), code) else {
+        let Some(wrong) = find(root, path, is_sure, (tree.root_node(), code)) else {
             break;
         };
         content = wrong.corrected(code).into_bytes();
@@ -56,7 +62,7 @@ pub fn correct(root: &Path, path: &Path, content: &[u8]) -> Option<Correction> {
     (!moved.is_empty()).then(|| Correction {
         content,
         note: format!(
-            "[You wrote an import again that leads nowhere. It is corrected now, and takes {}. Leave it \
+            "[The import that you wrote led nowhere, so it was corrected for you. Now it takes {}. Leave it \
              like this, and go on.]\n",
             moved.join(" and ")
         ),
@@ -120,11 +126,18 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let correction = correct(dir.path(), &dir.path().join(name), text.as_bytes())?;
+        let correction = correct(dir.path(), &dir.path().join(name), text.as_bytes(), &|_| {
+            true
+        })?;
         Some(String::from_utf8(correction.content).unwrap())
     }
 
-    const SCRIPTS: [(&str, &str); 3] = [
+    const SCRIPTS: [(&str, &str); 4] = [
+        // A mistake of the same kind, which must not count as a second place.
+        (
+            "src/index.js",
+            "export { mean, median } from './src/mean.js';\n",
+        ),
         ("src/mean.js", "export function mean() {}\n"),
         ("src/median.js", "export const median = 1;\n"),
         ("src/mode.js", "export const mode = 1, extra = 2;\n"),
@@ -177,7 +190,7 @@ mod tests {
     #[test]
     fn what_is_not_clear_stays() {
         let second = ("lib/median.js", "export const median = 2;\n");
-        let files = [SCRIPTS[0], SCRIPTS[1], second];
+        let files = [SCRIPTS[1], SCRIPTS[2], second];
         for text in [
             "import { median } from './src/mean.js';",
             "import { mean } from './src/mean.js';",

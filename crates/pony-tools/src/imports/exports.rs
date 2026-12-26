@@ -12,7 +12,11 @@ use crate::syntax;
 
 /// The names that a file exports. The default export is called "default".
 #[derive(Default)]
-pub struct Exports(BTreeSet<String>);
+pub struct Exports {
+    names: BTreeSet<String>,
+    /// Those that it does not only pass on from another file.
+    own: BTreeSet<String>,
+}
 
 impl Exports {
     /// `None` if that cannot be known without running it.
@@ -25,37 +29,48 @@ impl Exports {
         if tree.root_node().has_error() {
             return None;
         }
-        let mut names = BTreeSet::new();
+        let mut all = Self::default();
         let mut is_module = false;
         for statement in children(tree.root_node()) {
             match statement.kind() {
                 "export_statement" => {
                     is_module = true;
-                    names.extend(exported(statement, code)?);
+                    let names = exported(statement, code)?;
+                    if statement.child_by_field_name("source").is_none() {
+                        all.own.extend(names.iter().cloned());
+                    }
+                    all.names.extend(names);
                 }
                 "import_statement" => is_module = true,
                 _ => {}
             }
         }
         // Older code hands out its parts while it runs.
-        is_module.then_some(Self(names))
+        is_module.then_some(all)
     }
 
     /// What several files export together. `None` if that is not known of one of them, or if there is none.
     pub fn of_any(paths: &[PathBuf]) -> Option<Self> {
         let mut all = Self::default();
         for path in paths {
-            all.0.extend(Self::of(path)?.0);
+            let one = Self::of(path)?;
+            all.names.extend(one.names);
+            all.own.extend(one.own);
         }
         (!paths.is_empty()).then_some(all)
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.0.contains(name)
+        self.names.contains(name)
+    }
+
+    /// Whether the name is made in this file. One that is only passed on may be so by mistake.
+    pub fn makes(&self, name: &str) -> bool {
+        self.own.contains(name)
     }
 
     pub fn list(&self) -> Option<String> {
-        listed(self.0.iter())
+        listed(self.names.iter())
     }
 }
 

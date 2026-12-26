@@ -216,8 +216,14 @@ fn defines(path: &Path, name: &str) -> bool {
     Names::of(path).is_some_and(|names| names.defined.contains(name))
 }
 
-/// The first name in a file that comes from the wrong place, if it is clear where it is.
-pub fn wrong(root: &Path, path: &Path, tree: Node, code: &str) -> Option<Wrong> {
+/// The first name in a file that comes from the wrong place, if it is clear where it is. `is_sure` says so of the
+/// file that has it.
+pub fn wrong(
+    root: &Path,
+    path: &Path,
+    is_sure: &dyn Fn(&Path) -> bool,
+    (tree, code): (Node, &str),
+) -> Option<Wrong> {
     children(tree).into_iter().find_map(|statement| {
         if statement.kind() != "import_from_statement" {
             return None;
@@ -234,7 +240,8 @@ pub fn wrong(root: &Path, path: &Path, tree: Node, code: &str) -> Option<Wrong> 
             if name.starts_with("__") || known.mentioned.contains(*name) {
                 return None;
             }
-            let other = only_file(root, path, &file, name, |file| defines(file, name))?;
+            let other = only_file(root, path, &file, name, |file| defines(file, name))
+                .filter(|file| is_sure(file))?;
             let source = import.beside(&file, &other)?;
             Some(Wrong {
                 name: (*name).into(),
