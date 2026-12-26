@@ -276,6 +276,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_name_that_the_file_had_is_not_taken_from_there() {
+        let project = Project::new(&[]);
+        let write = async |content: &str| {
+            let input = json!({"path": "price.js", "content": content});
+            project.call(&WriteFile, input).await.text
+        };
+        write("export function price(net) {\n  return net;\n}\n").await;
+        let less = "export function less(net) {\n  return price(net) / 2;\n}\n";
+        let written = write(less).await;
+        assert!(!written.contains("./price.js"), "{written}");
+        assert_eq!(project.text("price.js"), less);
+    }
+
+    #[tokio::test]
     async fn a_copy_gets_its_lost_signs_back() {
         let shop = "class Cart {\n  get total() {\n    return 1;\n  }\n}\n";
         let project = Project::new(&[("shop.js", shop)]);
