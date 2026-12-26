@@ -23,6 +23,9 @@ NOT_SHOWN = (
     types.BuiltinFunctionType,
 )
 MISSING = object()
+# None of their methods change anything.
+FIXED = (str, bytes, int, float, bool, tuple)
+SIMPLE_FUNCTIONS = {f.__name__: f for f in (abs, float, int, len, max, min, round, str, sum)}
 
 
 def statements_in(path):
@@ -52,10 +55,59 @@ def add_values(node, frame, values):
             return
     if isinstance(node, ast.AugAssign):
         node.target.ctx = ast.Load()
+    if isinstance(node, ast.Call):
+        add_call(node, frame, values)
+        return
     for child in ast.iter_child_nodes(node):
         # The statements inside of this one run in steps of their own.
         if not isinstance(child, ast.stmt):
             add_values(child, frame, values)
+
+
+def add_call(node, frame, values):
+    """Adds what a call gives after what it reads, if it is one that `call` can make."""
+    for child in ast.iter_child_nodes(node):
+        # The name of a method alone says nothing.
+        is_method = child is node.func and isinstance(child, ast.Attribute)
+        add_values(child.value if is_method else child, frame, values)
+    value = call(node, frame)
+    if value is not MISSING:
+        name = ast.unparse(node)
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
+            name = name.removeprefix(ast.unparse(node.func.value))
+        values[name if len(name) <= MAX_CHARS else name[:MAX_CHARS] + "…"] = shown(value)
+
+
+def call(node, frame):
+    """What a call of Python itself gives, if it cannot change anything."""
+    if isinstance(node.func, ast.Attribute):
+        owner = value_of(node.func.value, frame)
+        function = getattr(owner, node.func.attr, None) if type(owner) in FIXED else None
+    elif isinstance(node.func, ast.Name):
+        function = SIMPLE_FUNCTIONS.get(node.func.id)
+        if value_of(node.func, frame) is not MISSING:
+            function = None
+    else:
+        function = None
+    given = [value_of(arg, frame) for arg in node.args]
+    named = {arg.arg: value_of(arg.value, frame) for arg in node.keywords}
+    all_given = [*given, *named.values()]
+    if function is None or None in named or not all(is_simple(value) for value in all_given):
+        return MISSING
+    # The width of a text can fill the memory with one number.
+    is_method = isinstance(node.func, ast.Attribute)
+    if is_method and any(type(value) is int and abs(value) > MAX_STEPS for value in all_given):
+        return MISSING
+    try:
+        return function(*given, **named)
+    except Exception:
+        return MISSING
+
+
+def is_simple(value):
+    if type(value) is list:
+        return all(type(part) in FIXED for part in value)
+    return value is None or type(value) in FIXED
 
 
 def value_of(node, frame):
@@ -74,6 +126,8 @@ def value_of(node, frame):
                 return owner[index]
             except (LookupError, TypeError):
                 pass
+    if isinstance(node, ast.Call):
+        return call(node, frame)
     return MISSING
 
 
