@@ -3,7 +3,7 @@
 
 use std::{collections::HashSet, path::Path};
 
-use super::merge::merge;
+use super::{merge::merge, own_function};
 use crate::syntax;
 
 /// With more than this, a whole part is gone, and single words say little.
@@ -71,26 +71,31 @@ impl Replaced {
     /// file broken.
     pub fn instead(
         &mut self,
+        path: &Path,
         now: &str,
-        old: &str,
+        (old, new): (&str, &str),
         is_broken: bool,
         edit: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<String, &'static str> {
         let before = std::str::from_utf8(&self.before).map_err(|_| "")?;
-        // The edit does not fit the text from before either, so its own error is the right one.
-        let wanted = edit(before).map_err(|_| "")?;
+        let Ok(wanted) = edit(before) else {
+            // Without this either, its own error is the right one.
+            return own_function::replace(path, before, now, old, new).ok_or("");
+        };
         let merged = merge(before, now, &wanted);
         if merged.text == now {
             return Err("");
         }
         let is_again = self.missed.replace(old.to_owned()).as_deref() == Some(old);
-        match !merged.has_conflict || is_again || is_broken {
-            true => Ok(merged.text),
-            false => Err(
-                "\nIt was there until your last change of this file took it out. If that was a mistake, \
-                 put it back together with what you want to add.",
-            ),
+        // What was broken before is not what it wants back.
+        let was_broken = || syntax::count_errors(path, before).is_some_and(|errors| errors > 0);
+        if !merged.has_conflict || is_again || is_broken || was_broken() {
+            return Ok(merged.text);
         }
+        own_function::replace(path, before, now, old, new).ok_or(
+            "\nIt was there until your last change of this file took it out. If that was a mistake, \
+             put it back together with what you want to add.",
+        )
     }
 }
 
@@ -152,14 +157,17 @@ mod tests {
         };
         let first = edit("const a = '$1,'$2';").await;
         assert!(first.text.contains("syntax error"), "{}", first.text);
-        let second = edit("const a = '$1,$2';").await;
-        assert!(!second.is_error, "{}", second.text);
-        assert_eq!(project.text("a.js"), "const a = '$1,$2';\nconst b = 2;\n");
+        for new in ["const a = '$1,$2';", "const a = '$2';"] {
+            let next = edit(new).await;
+            assert!(!next.is_error, "{}", next.text);
+            assert_eq!(project.text("a.js"), format!("{new}\nconst b = 2;\n"));
+        }
     }
 
     #[test]
     fn an_edit_of_the_text_from_before_is_put_together_with_the_last_one() {
         let mut replaced = Replaced::new(b"a\n- Add mean\nb\nc\nd\n".to_vec());
+        let path = Path::new("a.md");
         let now = "a\n- Add median\nb\nc\nd\n";
         let change = |from: &'static str, to: &'static str| {
             move |text: &str| match text.contains(from) {
@@ -169,17 +177,27 @@ mod tests {
         };
         // Both are about the same line, so it takes two tries.
         let both = change("- Add mean\n", "- Add median\n- Add mean\n");
-        assert!(replaced.instead(now, "- Add mean", false, both).is_err());
-        let again = replaced.instead(now, "- Add mean", false, both);
+        assert!(
+            replaced
+                .instead(path, now, ("- Add mean", ""), false, both)
+                .is_err()
+        );
+        let again = replaced.instead(path, now, ("- Add mean", ""), false, both);
         assert_eq!(
             again.as_deref(),
             Ok("a\n- Add median\n- Add mean\nb\nc\nd\n")
         );
         // This one is about another line.
-        let other = replaced.instead(now, "- Add mean\nb\nc\nd", false, change("d\n", "D\n"));
+        let other = replaced.instead(
+            path,
+            now,
+            ("- Add mean\nb\nc\nd", ""),
+            false,
+            change("d\n", "D\n"),
+        );
         assert_eq!(other.as_deref(), Ok("a\n- Add median\nb\nc\nD\n"));
         assert_eq!(
-            replaced.instead(now, "mode", false, change("mode", "x")),
+            replaced.instead(path, now, ("mode", ""), false, change("mode", "x")),
             Err("")
         );
     }

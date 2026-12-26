@@ -20,6 +20,7 @@ pub struct Piece {
     /// Whether it is only a type, which is gone when the program runs.
     pub is_type: bool,
     statement: usize,
+    end: usize,
     /// With the comments right above it, and up to the end of its line.
     whole: Range<usize>,
 }
@@ -28,6 +29,15 @@ impl Piece {
     /// The line in which it starts, without the comments above it.
     pub fn first_line<'a>(&self, code: &'a str) -> &'a str {
         code[self.statement..].lines().next().unwrap_or_default()
+    }
+
+    /// Where it stands, without the comments above it and the end of its line.
+    pub fn range(&self) -> Range<usize> {
+        self.statement..self.end
+    }
+
+    pub fn code<'a>(&self, code: &'a str) -> &'a str {
+        &code[self.range()]
     }
 
     /// Whether a part of another text is a copy of this one, apart from spaces, comments above it and the export.
@@ -69,6 +79,7 @@ pub fn of(path: &Path, code: &str) -> Option<Vec<Piece>> {
                 "interface_declaration" | "type_alias_declaration"
             ),
             statement: statement.start_byte(),
+            end: statement.end_byte(),
             whole: start(statement, code)..end(statement, code),
         })
     });
