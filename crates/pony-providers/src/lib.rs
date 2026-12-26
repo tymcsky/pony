@@ -34,6 +34,15 @@ pub struct ModelRequest<'a> {
     pub tuning: Tuning,
 }
 
+impl ModelRequest<'_> {
+    /// Puts `choice` into the body if the reply has to be a call. It is what the API calls that.
+    fn demand_call(&self, body: &mut Value, choice: Value) {
+        if self.tuning.must_call && !self.tools.is_empty() {
+            body["tool_choice"] = choice;
+        }
+    }
+}
+
 /// How a model writes. What is not set is left to the server.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tuning {
@@ -50,6 +59,9 @@ pub struct Tuning {
     pub max_thinking_tokens: Option<u64>,
     /// What the server then puts at the end of the thoughts, if the usual text does not fit.
     pub last_thought: Option<&'static str>,
+    /// Whether the reply has to be a tool call. Only llama-server gets it, because others refuse it for some
+    /// models.
+    pub must_call: bool,
 }
 
 /// What ends the thoughts of a model that thought for too long. llama-server puts it there. It names
