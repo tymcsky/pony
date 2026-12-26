@@ -13,6 +13,7 @@ mod edit;
 mod foreground;
 mod github;
 mod hang;
+mod imports;
 mod input;
 mod kept;
 mod missing;

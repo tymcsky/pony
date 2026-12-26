@@ -1,0 +1,285 @@
+//! The imports of Python. Those of packages are left alone, because nobody knows here what is installed.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+use tree_sitter::Node;
+
+use super::{
+    exports::{children, text},
+    listed, neighbour,
+};
+use crate::syntax;
+
+/// A module that has one of these can get names while it runs.
+const MAKES_NAMES: [&str; 8] = [
+    "__getattr__",
+    "globals()",
+    "global ",
+    "exec(",
+    "setattr(",
+    "sys.modules",
+    "meta_path",
+    "global_enum",
+];
+
+struct Import<'a> {
+    /// The number of dots in front.
+    dots: usize,
+    parts: Vec<&'a str>,
+    names: Vec<&'a str>,
+}
+
+/// The names in a module outside of its functions and classes.
+#[derive(Default)]
+struct Names {
+    /// Every word. One of them may get a value in a way that is not worth following.
+    mentioned: BTreeSet<String>,
+    /// Those that surely are something to import.
+    defined: BTreeSet<String>,
+}
+
+pub fn is_python(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ending| ending.eq_ignore_ascii_case("py"))
+}
+
+pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
+    let (Some(folder), Some((tree, code))) = (path.parent(), syntax::parse(path, content)) else {
+        return Vec::new();
+    };
+    let imports = children(tree.root_node()).into_iter();
+    imports
+        .filter(|statement| statement.kind() == "import_from_statement")
+        .filter_map(|statement| read(statement, code))
+        .flat_map(|import| import.errors(root, folder))
+        .collect()
+}
+
+fn read<'a>(statement: Node, code: &'a str) -> Option<Import<'a>> {
+    let module = statement.child_by_field_name("module_name")?;
+    let written = text(module, code);
+    let name = written.trim_start_matches('.');
+    let mut cursor = statement.walk();
+    let names = statement.children_by_field_name("name", &mut cursor);
+    Some(Import {
+        dots: written.len() - name.len(),
+        parts: name
+            .split('.')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect(),
+        names: names
+            .map(|name| text(name.child_by_field_name("name").unwrap_or(name), code))
+            .collect(),
+    })
+}
+
+impl Import<'_> {
+    fn errors(&self, root: &Path, folder: &Path) -> Vec<String> {
+        let written = format!("{}{}", ".".repeat(self.dots), self.parts.join("."));
+        let Some(target) = self.target(root, folder) else {
+            return Vec::new();
+        };
+        let Some(file) = module_file(&target) else {
+            // It can also be a folder, or made in another language.
+            let is_missing = self.dots > 0 && !self.parts.is_empty() && !has_any(&target);
+            return match is_missing {
+                true => vec![format!("There is no module \"{written}\".")],
+                false => Vec::new(),
+            };
+        };
+        let Some(names) = Names::of(&file) else {
+            return Vec::new();
+        };
+        let is_package = file.parent() == Some(target.as_path());
+        let is_there = |name: &str| {
+            name.starts_with("__")
+                || names.mentioned.contains(name)
+                || (is_package && has_any(&target.join(name)))
+        };
+        let missing = self.names.iter().filter(|name| !is_there(name));
+        missing
+            .map(|name| {
+                format!(
+                    "\"{written}\" does not define {name}.{}",
+                    hint(&file, name, &names)
+                )
+            })
+            .collect()
+    }
+
+    /// Where the module is, without an ending. `None` if it is outside of the project, or in a package.
+    fn target(&self, root: &Path, folder: &Path) -> Option<PathBuf> {
+        let below = |base: &Path| base.join(self.parts.iter().collect::<PathBuf>());
+        if self.dots > 0 {
+            let base = folder.ancestors().nth(self.dots - 1)?;
+            return base.starts_with(root).then(|| below(base));
+        }
+        // Inside of a package, a name without dots does not mean the file next to it.
+        let beside = (!folder.join("__init__.py").exists()).then(|| folder.to_owned());
+        let bases = beside
+            .into_iter()
+            .chain([root.to_owned(), root.join("src")]);
+        let mut targets = bases.map(|base| below(&base));
+        targets.find(|target| module_file(target).is_some())
+    }
+}
+
+fn module_file(target: &Path) -> Option<PathBuf> {
+    let files = [
+        target.with_added_extension("py"),
+        target.join("__init__.py"),
+    ];
+    files.into_iter().find(|file| file.is_file())
+}
+
+/// Whether there is a folder or a file with this name and any ending.
+fn has_any(target: &Path) -> bool {
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return true;
+    };
+    let name = name.to_string_lossy();
+    let Ok(entries) = folder.read_dir() else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let entry = entry.file_name();
+        let entry = entry.to_string_lossy();
+        entry
+            .strip_prefix(&*name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
+impl Names {
+    /// `None` if they cannot be known without running the module.
+    fn of(file: &Path) -> Option<Self> {
+        if file.metadata().ok()?.len() > syntax::MAX_BYTES as u64 {
+            return None;
+        }
+        let content = std::fs::read(file).ok()?;
+        let (tree, code) = syntax::parse(file, &content)?;
+        if tree.root_node().has_error() || MAKES_NAMES.iter().any(|sign| code.contains(sign)) {
+            return None;
+        }
+        let mut names = Self::default();
+        let mut left = vec![tree.root_node()];
+        while let Some(node) = left.pop() {
+            match node.kind() {
+                "wildcard_import" => return None,
+                "function_definition" | "class_definition" => {
+                    let name = text(node.child_by_field_name("name")?, code);
+                    names.defined.insert(name.to_owned());
+                    names.mentioned.insert(name.to_owned());
+                }
+                "identifier" => {
+                    names.mentioned.insert(text(node, code).to_owned());
+                }
+                _ => left.extend(children(node)),
+            }
+        }
+        Some(names)
+    }
+}
+
+/// Says where the name is, or which ones there are.
+fn hint(file: &Path, name: &str, names: &Names) -> String {
+    let has_name = |path: &Path| Names::of(path).is_some_and(|names| names.defined.contains(name));
+    if let Some(neighbour) = neighbour(file, has_name) {
+        return format!(" {neighbour} next to it does.");
+    }
+    match listed(names.defined.iter()) {
+        Some(names) => format!(" It defines {names}."),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::check;
+
+    const FILES: [(&str, &str); 6] = [
+        (
+            "stats.py",
+            "import os\nLIMIT, _x = 1, 2\ndef mean(numbers):\n    inner = 1\n",
+        ),
+        (
+            "median.py",
+            "try:\n    from fast import median\nexcept ImportError:\n    def median(): pass\n",
+        ),
+        ("shop/__init__.py", ""),
+        ("shop/types.py", "class Cart: pass\n"),
+        ("shop/late.py", "def __getattr__(name): return 1\n"),
+        ("src/tools/__init__.py", "from .text import *\n"),
+    ];
+
+    #[test]
+    fn names_that_nobody_defines_are_found() {
+        for (name, code, expected) in [
+            (
+                "a.py",
+                "from stats import mean, median\n",
+                "\"stats\" does not define median. median.py next to it does.",
+            ),
+            (
+                "a.py",
+                "from stats import (avg as mean)\n",
+                "does not define avg. It defines mean.",
+            ),
+            (
+                "tests/test_a.py",
+                "from shop.types import Basket\n",
+                "\"shop.types\" does not define Basket. It defines Cart.",
+            ),
+            (
+                "shop/a.py",
+                "from .typs import Cart\n",
+                "There is no module \".typs\".",
+            ),
+            (
+                "shop/a.py",
+                "from . import typs\n",
+                "\".\" does not define typs.",
+            ),
+        ] {
+            let error = check(&FILES, name, code).unwrap_or_default();
+            assert!(error.contains(expected), "{code}{error}");
+        }
+    }
+
+    #[test]
+    fn right_imports_are_left_alone() {
+        for (name, code) in [
+            (
+                "a.py",
+                "from stats import mean, LIMIT, os, __name__\nfrom median import median\n",
+            ),
+            (
+                "a.py",
+                "from numpy import array\nfrom os.path import join\nimport nowhere\n",
+            ),
+            (
+                "a.py",
+                "from shop import types, late\nfrom shop.late import anything\n",
+            ),
+            ("a.py", "from tools import whatever\nfrom stats import *\n"),
+            (
+                "shop/a.py",
+                "from types import SimpleNamespace\nfrom .types import Cart\nfrom . import types\n",
+            ),
+            (
+                "shop/a.py",
+                "from ..stats import mean\nfrom ....outside import a\n",
+            ),
+            (
+                "a.py",
+                "try:\n    from stats import median\nexcept ImportError:\n    pass\n",
+            ),
+        ] {
+            assert_eq!(check(&FILES, name, code), None, "{code}");
+        }
+    }
+}
