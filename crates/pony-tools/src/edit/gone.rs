@@ -32,18 +32,41 @@ pub fn note(before: &[u8], after: &[u8]) -> Option<String> {
     })
 }
 
-/// What to add for a text that was not found, but was there before the last edit.
-pub fn was_there(before: Option<&[u8]>, old_text: &str) -> &'static str {
-    let plain = |text: &str| text.replace("\r\n", "\n");
-    let is_known = before
-        .and_then(|before| std::str::from_utf8(before).ok())
-        .is_some_and(|before| plain(before).contains(&plain(old_text)));
-    match is_known {
-        true => {
-            "\nIt was there until your last change of this file took it out. If that was a mistake, put \
-             it back together with what you want to add."
+/// What a file had in it before its last change.
+pub struct Replaced {
+    before: Vec<u8>,
+    /// A text that the model looked for, although that change took it out.
+    missed: Option<String>,
+}
+
+impl Replaced {
+    pub fn new(before: Vec<u8>) -> Self {
+        Self {
+            before,
+            missed: None,
         }
-        false => "",
+    }
+
+    /// Makes an edit of a text that the last change took out. The first time, this only gives what to add
+    /// to the error. A model that then tries it again still has the old file in mind, and would do so
+    /// for ever. It wants this edit in place of its last one, so it gets that.
+    pub fn instead(&mut self, now: &str, old: &str, new: &str) -> Result<String, &'static str> {
+        let before = std::str::from_utf8(&self.before).map_err(|_| "")?;
+        let mut parts = before.split(old);
+        let (Some(start), Some(end), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err("");
+        };
+        // Nothing else may be lost, so the last change must have been in this place only.
+        let is_same_place =
+            now.len() >= start.len() + end.len() && now.starts_with(start) && now.ends_with(end);
+        let is_again = self.missed.replace(old.to_owned()).as_deref() == Some(old);
+        match is_same_place && is_again {
+            true => Ok(format!("{start}{new}{end}")),
+            false => Err(
+                "\nIt was there until your last change of this file took it out. If that was a mistake, \
+                 put it back together with what you want to add.",
+            ),
+        }
     }
 }
 
@@ -83,7 +106,26 @@ mod tests {
         assert!(first.contains("any more: mean"), "{first}");
         let second = edit("- Add mean", "- Add median\n- Add mean").await;
         assert!(second.contains("until your last change"), "{second}");
+        assert!(second.contains("not found"), "{second}");
         let other = edit("- Add mode", "- Add x").await;
         assert!(!other.contains("until your last change"), "{other}");
+    }
+
+    #[test]
+    fn a_second_try_takes_the_place_of_the_last_edit() {
+        let now = "a\n- Add median\nb\n";
+        let mut replaced = Replaced::new(b"a\n- Add mean\nb\n".to_vec());
+        let both = "- Add median\n- Add mean";
+        assert!(replaced.instead(now, "- Add mean", both).is_err());
+        let again = replaced.instead(now, "- Add mean", both);
+        assert_eq!(again.as_deref(), Ok("a\n- Add median\n- Add mean\nb\n"));
+
+        // The last edit changed more than this place.
+        let now = "x\n- Add median\nb\n";
+        for _ in 0..2 {
+            assert!(replaced.instead(now, "- Add mean", both).is_err());
+        }
+        assert_eq!(replaced.instead(now, "- Add mode", both), Err(""));
+        assert_eq!(replaced.instead(now, "", both), Err(""));
     }
 }
