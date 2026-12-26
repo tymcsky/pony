@@ -21,6 +21,7 @@ pub use taken_out::Former;
 pub mod copied;
 mod gone;
 mod heading;
+mod ignored;
 mod last_brackets;
 mod left;
 mod line_breaks;
@@ -394,8 +395,9 @@ impl Action for Change {
             let note = copied::note(context, &self.path, &self.after).await;
             result.push_str(&note.unwrap_or_default());
         }
-        result.push_str(self.corrected.as_deref().unwrap_or_default());
         let before = self.before.as_deref();
+        result.push_str(&ignored::note(&self.path, before, &self.after).unwrap_or_default());
+        result.push_str(self.corrected.as_deref().unwrap_or_default());
         if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');
             result.push_str(&errors);
