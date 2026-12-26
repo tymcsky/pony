@@ -2,7 +2,7 @@
 
 use std::{borrow::Cow, time::Duration};
 
-use pony_protocol::{Event, Item, ItemKind, NoticeLevel, model::Message, new_id};
+use pony_protocol::{Event, Item, ItemKind, NoticeLevel, Usage, model::Message, new_id};
 use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuning, model_info};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::sync::CancellationToken;
@@ -139,6 +139,17 @@ impl Worker {
                 }
                 Some(Err(error)) => error,
             };
+            if rut == Some(Rut::Text)
+                && purpose == Purpose::Turn
+                && let Some(message) = watch.answer_before_repeats()
+            {
+                return Ok(Some(ModelReply {
+                    message,
+                    stop: Stop::EndTurn,
+                    usage: Usage::default(),
+                    model: model.clone(),
+                }));
+            }
             ruts += u32::from(rut.is_some());
             if !error.retryable || retries == MAX_RETRIES || ruts > MAX_RUTS {
                 return Err(Failure {
