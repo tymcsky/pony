@@ -85,9 +85,11 @@ impl Worker {
             ToolStatus::Failed => "They did not pass",
             _ => return None,
         };
+        let before = self.compare_with_before(cancel).await;
+        let before = before.map_or_else(String::new, |before| format!("{before}\n\n"));
         Some(format!(
             "You changed code, but the tests of the project did not run since, so Pony ran them: {command}\n\
-             {what}:\n\n{text}\n\n{advice}If your change is the reason, or the person asked for passing tests, correct \
+             {what}:\n\n{text}\n\n{before}{advice}If your change is the reason, or the person asked for passing tests, correct \
              it now. Pony then runs them again. Otherwise tell the person which tests fail and why."
         ))
     }

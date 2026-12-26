@@ -1,6 +1,7 @@
 //! The agent loop. The modules below hold the parts that it is made of.
 
 mod answer;
+mod before;
 pub(super) mod calls;
 mod compile;
 mod examples;
@@ -49,6 +50,7 @@ use crate::{
     projects::news::News,
     prompt,
 };
+pub use before::Before;
 pub use examples::Examples;
 pub use room::Why;
 
@@ -91,6 +93,7 @@ pub struct Worker {
     pub looks: Looks,
     pub compiler: Compiler,
     pub examples: Examples,
+    pub before: Before,
     /// Whether the advisor has seen the plan for this request.
     pub was_advised: bool,
     pub asker: Arc<Asker>,
@@ -273,6 +276,8 @@ impl Worker {
                     self.compile(cancel).await;
                     let examples = self.try_examples(cancel).await;
                     self.notes.extend(examples);
+                    let before = self.compare_with_before(cancel).await;
+                    self.notes.extend(before);
                     if let Some(agents) = &self.config.agents
                         && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
                     {
@@ -661,6 +666,7 @@ impl Worker {
                 self.looks.begin_request(self.messages.len(), turn_id);
                 self.compiler = Compiler::default();
                 self.examples = Examples::of(&asked);
+                self.before = Before::default();
                 self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {

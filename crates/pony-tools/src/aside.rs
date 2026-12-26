@@ -1,12 +1,13 @@
 //! Commands that Pony runs beside the work of the model, such as a compiler. They have the same limits as a
 //! command of the model.
 
-use std::time::Duration;
+use std::{ffi::OsString, time::Duration};
 
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     ToolContext,
+    former_run::Ended,
     process::{self, End},
     shell::{self, without_colors},
 };
@@ -22,8 +23,22 @@ pub async fn run_aside(
     timeout: Duration,
     cancel: CancellationToken,
 ) -> Result<impl Future<Output = Option<String>> + Send + 'static, String> {
+    let running = run(context, script, input, &[], timeout, cancel).await?;
+    Ok(async move { Some(running.await?.output) })
+}
+
+/// Like [`run_aside`], with more variables in the environment, and says how the command ended.
+pub(crate) async fn run(
+    context: &ToolContext,
+    script: &str,
+    input: Option<String>,
+    env: &[(&str, OsString)],
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Result<impl Future<Output = Option<Ended>> + Send + 'static, String> {
     let input = input.map(String::into_bytes);
-    let (command, guard) = shell::command(context, script, false).await?;
+    let (mut command, guard) = shell::command(context, script, false).await?;
+    command.envs(env.iter().map(|(name, value)| (name, value)));
     Ok(async move {
         // The sandbox has to be there for as long as the command.
         let _guard = guard;
@@ -37,9 +52,13 @@ pub async fn run_aside(
         let end = process::run_with_input(command, input, timeout, &cancel, add)
             .await
             .ok()?;
-        matches!(end, End::Exited(_)).then(|| {
-            let text = String::from_utf8_lossy(&output).replace("\r\n", "\n");
-            without_colors(&text)
+        let End::Exited(status) = end else {
+            return None;
+        };
+        let text = String::from_utf8_lossy(&output).replace("\r\n", "\n");
+        Some(Ended {
+            succeeded: status.success(),
+            output: without_colors(&text),
         })
     })
 }
