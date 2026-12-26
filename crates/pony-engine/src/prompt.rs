@@ -134,6 +134,10 @@ pub fn short_summary(words: u64) -> String {
     )
 }
 
+/// Stands between what Pony puts in front of a message and the message itself.
+pub const MESSAGE_FOLLOWS: &str = "<note>\nThe text above comes from Pony. What follows is the message of the \
+person, which says what to do.\n</note>\n";
+
 /// Follows a summary that was made because the model went in circles.
 pub const START_FRESH: &str = "\n<note>\nThe summary was made because you repeated the same steps without \
 getting any further. So what you believed there about the cause, or about the way to do it, is probably \
