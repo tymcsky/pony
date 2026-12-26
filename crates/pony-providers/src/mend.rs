@@ -64,7 +64,7 @@ fn last_thought(message: &Message) -> Option<&str> {
 }
 
 /// Replaces the text of a reply, also in the raw one, which is what the server gets back.
-fn set_text(message: &mut Message, text: &str) {
+pub fn set_text(message: &mut Message, text: &str) {
     let keeps_text = !text.is_empty();
     message
         .content

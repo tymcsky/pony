@@ -5,7 +5,7 @@ mod checks;
 mod circles;
 mod ending;
 mod lookup;
-mod nudge;
+pub mod nudge;
 mod request;
 mod shown;
 
