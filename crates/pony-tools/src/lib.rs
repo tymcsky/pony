@@ -179,6 +179,11 @@ impl ToolContext {
         edit::mistakes::all_open(self)
     }
 
+    /// Code that the model copied into a new file, and that is still in the old one.
+    pub fn copies(&self) -> Option<String> {
+        edit::copied::left(self)
+    }
+
     /// The files that are still as the model last saw them.
     fn unchanged_files(&self) -> Vec<PathBuf> {
         let seen = self.seen.lock().unwrap();

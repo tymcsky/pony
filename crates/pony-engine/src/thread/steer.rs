@@ -91,6 +91,8 @@ pub struct Steer {
     pub tests_run: TestsRun,
     /// Whether the model heard in this request that it leaves a mistake in a file.
     pub asked_about_mistakes: bool,
+    /// The same for code that is in the project twice.
+    pub asked_about_copies: bool,
     nudges: u32,
     /// Whether the next reply has to be a call, because the model only wrote about one.
     pub must_call: bool,
@@ -219,7 +221,7 @@ impl Steer {
             self.lookup.start();
             self.checks = Checks::default();
             self.tests_run = TestsRun::default();
-            self.asked_about_mistakes = false;
+            (self.asked_about_mistakes, self.asked_about_copies) = (false, false);
         }
         self.listed = false;
         // More about the same request does not end the review.

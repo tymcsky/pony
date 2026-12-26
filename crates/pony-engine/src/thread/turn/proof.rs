@@ -8,7 +8,9 @@ impl Worker {
         if !self.config.finish_check || asks_person(answer) {
             return None;
         }
-        self.mistakes().or_else(|| self.untested(answer))
+        self.mistakes()
+            .or_else(|| self.copies())
+            .or_else(|| self.untested(answer))
     }
 
     /// A small model that did not understand such a note after its edit goes on, and says that all is done.
@@ -22,6 +24,19 @@ impl Worker {
         Some(format!(
             "The work is not done yet, because this is still wrong:\n\n{open}\nCorrect it, and then answer the \
              person again. If it is right as it is, only say why."
+        ))
+    }
+
+    /// A model that moves code by hand often forgets to take it out of the old file.
+    fn copies(&mut self) -> Option<String> {
+        if self.steer.asked_about_copies || !self.steer.has_acted() {
+            return None;
+        }
+        let left = self.config.context.copies()?;
+        self.steer.asked_about_copies = true;
+        Some(format!(
+            "This code is in the project twice now:\n\n{left}\n\nIf the request was to move or to split it, do \
+             that now, and then answer the person again. If both files need their own, only say so."
         ))
     }
 
