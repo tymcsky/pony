@@ -2,6 +2,7 @@
 
 mod answer;
 pub(super) mod calls;
+mod compile;
 mod inside;
 mod named;
 mod news;
@@ -33,6 +34,7 @@ use super::{
     Approvals, History, Input, Shared, ThreadConfig, Totals,
     advice::Moment,
     asker::Asker,
+    compiler::Compiler,
     finish::{Finish, Looks},
     offer::Offers,
     own_turns::OwnTurns,
@@ -85,6 +87,7 @@ pub struct Worker {
     pub last_input: String,
     pub steer: Steer,
     pub looks: Looks,
+    pub compiler: Compiler,
     /// Whether the advisor has seen the plan for this request.
     pub was_advised: bool,
     pub asker: Arc<Asker>,
@@ -253,8 +256,10 @@ impl Worker {
                     self.push(reply.message)?;
                     cut_off = 0;
                     let statuses;
+                    self.make_way(&calls);
                     (results, statuses) = self.run_calls(&calls, cancel).await;
                     let course = self.steer(&calls, &mut results, &statuses);
+                    self.compile(cancel).await;
                     if let Some(agents) = &self.config.agents
                         && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
                     {
@@ -641,6 +646,7 @@ impl Worker {
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;
                 self.looks.begin_request(self.messages.len(), turn_id);
+                self.compiler = Compiler::default();
                 self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {

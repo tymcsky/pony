@@ -35,6 +35,9 @@ impl Worker {
         {
             return Some(note);
         }
+        if let Some(note) = self.compiler_errors(cancel).await {
+            return Some(note);
+        }
         match self.failing_tests(cancel).await {
             None => self.untested(answer),
             note => note,
@@ -82,7 +85,7 @@ impl Worker {
     }
 
     /// Whether nobody has to be asked. What the person would have to allow is for the model to ask for.
-    fn runs_without_asking(&self, command: &str) -> bool {
+    pub(super) fn runs_without_asking(&self, command: &str) -> bool {
         let gate = &self.shared.gate;
         let input = json!({ "command": command });
         let tool = self.tools.get("shell");
@@ -144,7 +147,7 @@ impl Worker {
     }
 
     /// Agents have only their part, and others may be in the middle of theirs.
-    fn can_test(&self) -> bool {
+    pub(super) fn can_test(&self) -> bool {
         self.tools.contains_key("shell") && self.config.parent.is_none()
     }
 

@@ -5,6 +5,7 @@ mod aside;
 mod asker;
 mod auto;
 mod bring;
+mod compiler;
 mod context;
 mod finish;
 mod hub;
@@ -54,6 +55,7 @@ use crate::{
 };
 use aside::SideChat;
 use asker::Asker;
+use compiler::Compiler;
 use finish::Looks;
 use hub::Hub;
 use offer::{Offers, describe_again};
@@ -530,6 +532,7 @@ impl Thread {
             config,
             steer: Steer::resume(&messages),
             looks: Looks::default(),
+            compiler: Compiler::default(),
             was_advised: false,
             messages,
             opening,
@@ -972,6 +975,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
         if !compact {
             worker.end_work(completed).await;
         }
+        worker.compiler.pause();
         if !completed {
             worker.own_turns.pause();
         }
@@ -995,6 +999,8 @@ mod allowed_tests;
 mod auto_agent_tests;
 #[cfg(test)]
 mod auto_tests;
+#[cfg(test)]
+mod compiler_tests;
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
