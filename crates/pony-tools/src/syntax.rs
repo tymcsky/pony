@@ -1,14 +1,20 @@
 //! Finds syntax errors in a file right after a change. The model then hears about them in the result of
 //! its edit, and not only when it runs the program, if it does that at all.
 
+pub mod brackets;
+
 use std::path::Path;
 
 use tree_sitter::{Language, Node, Parser, Tree};
+
+use self::brackets::Brackets;
 
 /// Larger files are often generated, and take a while.
 pub const MAX_BYTES: usize = 500_000;
 const MAX_SHOWN: usize = 3;
 const MAX_LINE: usize = 160;
+/// An error with more lines says nothing about its place.
+const MAX_LINES: usize = 3;
 /// Real code is not nested deeper, and a text made of brackets must not use up the stack.
 const MAX_DEPTH: usize = 500;
 
@@ -75,7 +81,35 @@ fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
     let (tree, text) = parse_as(language, text)?;
     let mut found = Vec::new();
     collect(tree.root_node(), text, 0, &mut found);
-    Some(found)
+    if found.is_empty() {
+        return Some(Vec::new());
+    }
+    let brackets = Brackets::below(tree.root_node(), text).described(text);
+    let mut places: Vec<String> = found
+        .iter()
+        .filter(|error| brackets.is_none() || error.is_clear)
+        .map(|error| error.text.clone())
+        .collect();
+    // The parser noticed it itself.
+    let is_known = found.iter().any(|error| error.is_missing);
+    if let Some(brackets) = brackets.filter(|_| !is_known) {
+        places.insert(0, brackets);
+    }
+    Some(places)
+}
+
+/// The brackets of a file that are not closed or close nothing. `None` if it cannot be read as code.
+pub fn brackets(path: &Path, text: &str) -> Option<Brackets> {
+    let (tree, text) = parse(path, text.as_bytes())?;
+    Some(Brackets::below(tree.root_node(), text))
+}
+
+struct SyntaxError {
+    text: String,
+    /// Whether it is about a sign that is missing.
+    is_missing: bool,
+    /// Whether it is only about a few lines.
+    is_clear: bool,
 }
 
 /// How many syntax errors a text has. `None` if it cannot be checked.
@@ -121,18 +155,18 @@ pub fn definitions(path: &Path, text: &[u8]) -> Vec<String> {
     names.collect()
 }
 
-fn collect(node: Node, text: &str, depth: usize, found: &mut Vec<String>) {
+fn collect(node: Node, text: &str, depth: usize, found: &mut Vec<SyntaxError>) {
     if !node.has_error() || found.len() == MAX_SHOWN || depth == MAX_DEPTH {
         return;
     }
     if node.is_missing() {
         // The parser notices it at the next word, which can be some lines further down.
         let end = text[..node.start_byte()].trim_end().len();
-        found.push(described(
-            text,
-            end,
-            &format!("\"{}\" is missing", node.kind()),
-        ));
+        found.push(SyntaxError {
+            text: described(text, end, &format!("\"{}\" is missing", node.kind())),
+            is_missing: true,
+            is_clear: true,
+        });
         return;
     }
     let before = found.len();
@@ -142,15 +176,25 @@ fn collect(node: Node, text: &str, depth: usize, found: &mut Vec<String>) {
     }
     // An error inside says more than the part around it.
     if node.is_error() && found.len() == before {
-        found.push(described(text, node.start_byte(), "unexpected text"));
+        let lines = node.end_position().row - node.start_position().row;
+        found.push(SyntaxError {
+            text: described(text, node.start_byte(), "unexpected text"),
+            is_missing: false,
+            is_clear: lines < MAX_LINES,
+        });
     }
 }
 
 fn described(text: &str, at: usize, what: &str) -> String {
+    let (number, line) = line_at(text, at);
+    format!("line {number}: {what}: {line}")
+}
+
+/// The number of a line and its text.
+fn line_at(text: &str, at: usize) -> (usize, String) {
     let number = text[..at].matches('\n').count() + 1;
     let line = text.lines().nth(number - 1).unwrap_or_default();
-    let line: String = line.trim().chars().take(MAX_LINE).collect();
-    format!("line {number}: {what}: {line}")
+    (number, line.trim().chars().take(MAX_LINE).collect())
 }
 
 #[cfg(test)]
@@ -225,6 +269,30 @@ mod tests {
             error.contains("line 3: \")\" is missing: return (a;"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn brackets_that_do_not_fit_are_named() {
+        let start = "describe('a', () => {\n  it('b', () => {\n    f(1);\n";
+        for (end, expected) in [
+            (
+                "\n  it('c', () => {\n    f(2);\n  });\n",
+                "Nothing closes the \"{\" in line 2: it('b', () => {",
+            ),
+            // The end was meant for the first line.
+            (
+                "});\n",
+                "Nothing closes the \"{\" in line 2: it('b', () => {",
+            ),
+            (
+                "  });\n});\n});\n",
+                "line 6: \"}\" closes nothing, because all is closed before it: });",
+            ),
+        ] {
+            let error = check("a.js", None, &format!("{start}{end}")).unwrap();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("line 1: unexpected"), "{error}");
+        }
     }
 
     #[test]
