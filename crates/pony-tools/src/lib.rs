@@ -103,6 +103,8 @@ pub struct ToolContext {
     apps: Apps,
     /// Whether the model can see pictures.
     sees: AtomicBool,
+    /// Whether somebody runs the changed code with other values, and tells the model what they change.
+    tries_values: AtomicBool,
     /// How many bytes a result can have, if the model has little room.
     max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
@@ -163,6 +165,7 @@ impl ToolContext {
             background: Arc::default(),
             apps: Apps::default(),
             sees: AtomicBool::new(false),
+            tries_values: AtomicBool::new(false),
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
             replaced: Mutex::default(),
@@ -198,6 +201,15 @@ impl ToolContext {
     /// Says whether the model can see pictures. Without that, apps are only described in text.
     pub fn show_images(&self, sees: bool) {
         self.sees.store(sees, Ordering::Relaxed);
+    }
+
+    /// Says whether the engine runs the changed code with other values. Edits then need not guess what these change.
+    pub fn values_are_tried(&self, tried: bool) {
+        self.tries_values.store(tried, Ordering::Relaxed);
+    }
+
+    fn tries_values(&self) -> bool {
+        self.tries_values.load(Ordering::Relaxed)
     }
 
     /// The model has finished its work, so the person may use what it left open.

@@ -201,6 +201,7 @@ impl Worker {
         }
         let both = self.run_both(&all, &examples::others(&all), cancel).await;
         let (tried, others) = both.unwrap_or_default();
+        self.config.context.values_are_tried(!others.is_empty());
         self.examples.others = others;
         let root = &self.config.context.root;
         self.examples.former = Former::of(root, &all);
