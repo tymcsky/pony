@@ -1,4 +1,4 @@
-//! Tests that still fail after a change are run step by step, with a scripted model and the real shell.
+//! Tests that fail are run step by step, with a scripted model and the real shell.
 
 use serde_json::json;
 
@@ -16,7 +16,7 @@ fn code(tax: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_test_that_fails_again_shows_the_values_of_its_code() {
+async fn a_test_that_fails_shows_the_values_of_its_code() {
     let write = json!({"path": "code.mjs", "content": code("0.12")});
     let run = || Step::Call(vec![("shell", json!({"command": "node --test"}))]);
     let f = Fixture::new(vec![
@@ -42,6 +42,6 @@ async fn a_test_that_fails_again_shows_the_values_of_its_code() {
     let requests = f.requests();
     let told = |request: usize| texts(requests[request].last().unwrap()).concat();
     let (first, second) = (told(3), told(5));
-    assert!(first.contains("not ok") && !first.contains("step by step"));
+    assert!(first.contains("-> net = 200, TAX = 0.2\n"), "{first}");
     assert!(second.contains("-> net = 200, TAX = 0.12"), "{second}");
 }
