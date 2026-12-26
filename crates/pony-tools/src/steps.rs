@@ -48,6 +48,8 @@ struct Place {
     line: usize,
     /// Where the statement starts in the line, counted from 0.
     column: usize,
+    /// The line itself.
+    text: String,
 }
 
 /// Follows a command that failed with this output, from the lines of the project that the output names. `None` if
@@ -65,6 +67,7 @@ pub async fn follow(
             path: named.path.to_str()?.to_owned(),
             line: named.number,
             column: start_of_statement(&named),
+            text: named.text.trim().to_owned(),
         };
         if is_followed(&named.path) && !places.contains(&place) {
             places.push(place);
@@ -143,7 +146,12 @@ fn described(root: &Path, places: &[Place], steps: &[Step]) -> Option<String> {
         }
         room -= lines.len();
         let name = paths::display(root, Path::new(&place.path));
-        sections.push(format!("From {name}:{}:\n{}", place.line, lines.join("\n")));
+        let text = clip(&place.text, LINE_BYTES);
+        sections.push(format!(
+            "{name}:{}: {text}\n{}",
+            place.line,
+            lines.join("\n")
+        ));
     }
     (!sections.is_empty()).then(|| {
         format!(
@@ -218,7 +226,7 @@ mod tests {
         let output = "location: 'code.test.mjs:4:1'\n at (code.test.mjs:6:10)";
         let text = followed("node --test", output).await.unwrap();
         let expected = "Pony ran this again, step by step. These lines ran, with the real values that they \
-            read:\n\nFrom code.test.mjs:6:\n\
+            read:\n\ncode.test.mjs:6: assert.equal(seconds('1h30m'), 5400);\n\
             code.mjs\n\
             4: for (const [, count, unit] of text.matchAll(/(\\d+)([mh])/g)) {  -> text = \"1h30m\"\n\
             5: total += Number(count) * UNITS[unit];  -> total = 0, count = \"1\", unit = \"h\", UNITS[unit] = 360\n\
@@ -273,6 +281,7 @@ mod tests {
             path: "/p/a.test.js".into(),
             line: 1,
             column: 0,
+            text: "assert(f())".into(),
         };
         let steps: Vec<Step> = (0..100)
             .map(|i| Step {

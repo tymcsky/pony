@@ -45,3 +45,22 @@ async fn a_test_that_fails_shows_the_values_of_its_code() {
     assert!(first.contains("-> net = 200, TAX = 0.2\n"), "{first}");
     assert!(second.contains("-> net = 200, TAX = 0.12"), "{second}");
 }
+
+#[tokio::test]
+async fn tests_that_pony_runs_first_show_them_at_once() {
+    let f = Fixture::new(vec![
+        // The check of auto mode.
+        Step::Say("ALLOW"),
+        Step::Say("The test fails because TAX is wrong."),
+    ]);
+    std::fs::write(f.root.join("code.mjs"), code("0.2")).unwrap();
+    std::fs::write(f.root.join("code.test.mjs"), TESTS).unwrap();
+    let mut config = f.config();
+    config.finish_check = true;
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Run `node --test`. Why do the tests fail?");
+    client.turn().await;
+    let told = texts(f.requests()[1].last().unwrap()).concat();
+    assert!(told.contains("-> net = 200, TAX = 0.2\n"), "{told}");
+}

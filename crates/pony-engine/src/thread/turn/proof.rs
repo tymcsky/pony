@@ -133,6 +133,8 @@ impl Worker {
         let (mut results, statuses) = self.run_calls(&calls, cancel).await;
         // The first step cannot be one too many.
         let _ = self.steer(&calls, &mut results, &statuses);
+        let more = self.about_failed_tests(cancel).await;
+        self.notes.extend(more);
         Ok(Some(results))
     }
 
