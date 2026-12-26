@@ -143,6 +143,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn errors_of_node_can_be_read() {
+        let code = "export const price = (v) => v.toLocaleString('de', { style: 'currency', currency: '€' });\n";
+        let wrong = wrong(&[("price.mjs", code)], "price(1) is \"1 €\"").await;
+        let error = wrong[0].as_deref().unwrap();
+        assert!(
+            error.starts_with("fails with RangeError") && error.contains('€'),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn functions_of_python_are_called() {
         let code = "from .unit import UNIT\n\ndef price(value, unit=None):\n    return [value, unit or UNIT]\n";
         let files = [

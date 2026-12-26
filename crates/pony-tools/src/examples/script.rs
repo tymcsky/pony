@@ -11,6 +11,15 @@ import { inspect, isDeepStrictEqual } from 'node:util';
 // Such spaces look like any other.
 const show = (value) => inspect(value, { depth: 5, breakLength: Infinity })
   .replace(/[\u00a0\u2009\u202f]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+// Node puts names from the program into some errors byte by byte, so that a euro sign becomes three odd signs.
+const readable = (text) => {
+  if (/[^\u0000-\u00ff]/.test(text)) return text;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(text, 'latin1'));
+  } catch {
+    return text;
+  }
+};
 const isNear = (a, b) => typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) < 1e-9 * Math.abs(b);
 for (const [index, [file, name, given, wanted]] of tries.entries()) {
   let f;
@@ -24,7 +33,7 @@ for (const [index, [file, name, given, wanted]] of tries.entries()) {
     const got = await f(...given());
     text = isDeepStrictEqual(got, wanted()) || isNear(got, wanted()) ? 'ok' : 'gives ' + show(got);
   } catch (error) {
-    text = 'fails with ' + String(error).split('\n')[0];
+    text = 'fails with ' + readable(String(error).split('\n')[0]);
   }
   writeSync(1, `\n${mark} ${index} ${text}\n`);
 }
