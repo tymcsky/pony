@@ -106,6 +106,26 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
+    /// The path of a file that the model names, with its links resolved. In the sandbox `/tmp` can be a folder of
+    /// this session, and the file is then in there, unless there is one with this name outside.
+    pub(crate) fn resolve(&self, name: &str) -> Result<PathBuf, String> {
+        let path = paths::resolve(&self.root, name)?;
+        if path.starts_with(&self.root) || path.exists() {
+            return Ok(path);
+        }
+        let behind = self.sandbox.as_ref().and_then(|sandbox| {
+            // In another folder that is there, the file is meant for that one.
+            let folder = path.ancestors().skip(1).find(|folder| folder.exists())?;
+            let is_temp = sandbox.behind(folder)? == sandbox.temp();
+            sandbox.behind(&path).filter(|_| is_temp)
+        });
+        match behind {
+            // A command could have made a link there that leads out.
+            Some(behind) => paths::resolve(&self.root, &behind.to_string_lossy()),
+            None => Ok(path),
+        }
+    }
+
     pub fn new(root: PathBuf, shell: Shell, hidden_env: Vec<String>) -> Self {
         ToolContext {
             root,
@@ -466,6 +486,39 @@ mod testing {
                 Err(message) => ToolOutput::error(message),
             }
         }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn commands_and_tools_mean_the_same_temporary_folder() {
+        let mut project = Project::new(&[]);
+        let sandbox = Sandbox::new(pony_sandbox::Options {
+            root: project.context.root.clone(),
+            home: project.context.root.join("home"),
+            ..Default::default()
+        });
+        // Not every computer has one.
+        let Ok(sandbox) = sandbox else { return };
+        let temp = sandbox.temp().to_owned();
+        let shell = RunCommand::new(&project.context.shell, Some(&sandbox));
+        project.context.sandbox = Some(Arc::new(sandbox));
+        let name = format!("/tmp/try-{}.txt", std::process::id());
+        let input = serde_json::json!({"path": name, "content": "from the tool"});
+        let written = project.call(&edit::WriteFile, input).await;
+        assert!(!written.is_error, "{}", written.text);
+        assert!(!Path::new(&name).exists());
+        let input = serde_json::json!({"command": format!("cat {name}")});
+        let output = project.call(&shell, input).await;
+        assert!(output.text.contains("from the tool"), "{}", output.text);
+
+        // What is there outside is what the person means.
+        let outside = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let new = outside.path().join("new.txt");
+        assert_eq!(project.context.resolve(new.to_str().unwrap()), Ok(new));
+        // A link must not lead out without a check of where it goes.
+        std::os::unix::fs::symlink(outside.path(), temp.join("link")).unwrap();
+        let linked = project.context.resolve("/tmp/link/new.txt");
+        assert_eq!(linked, Ok(outside.path().join("new.txt")));
     }
 
     #[test]

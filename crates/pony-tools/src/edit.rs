@@ -110,7 +110,7 @@ impl Tool for EditFile {
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: EditInput = parse(input)?;
         let (path, name) = match &input.path {
-            Some(name) => (paths::resolve(&context.root, name)?, name.clone()),
+            Some(name) => (context.resolve(name)?, name.clone()),
             None => {
                 let found = (!input.old_text.trim().is_empty())
                     .then(|| context.only_file_with(&input.old_text))
@@ -214,7 +214,7 @@ impl Tool for WriteFile {
             return EditFile.prepare(edit, context);
         }
         let input: WriteInput = parse(input)?;
-        let path = paths::resolve(&context.root, &input.path)?;
+        let path = context.resolve(&input.path)?;
         let before = existing(&path, &input.path)?;
         if let Some(before) = &before {
             check_seen(context, &path, before, &input.path)?;

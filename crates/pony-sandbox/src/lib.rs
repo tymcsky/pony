@@ -70,6 +70,12 @@ pub struct Options {
 /// The variables that name the temporary folder.
 const TEMP: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 
+/// The folder that is the temporary one for commands, whatever else is there outside.
+const SHOWN_TEMP: Option<&str> = match cfg!(target_os = "linux") {
+    true => Some("/tmp"),
+    false => None,
+};
+
 #[derive(Debug)]
 pub struct Sandbox {
     options: Options,
@@ -151,6 +157,12 @@ impl Sandbox {
     /// The temporary folder of the commands.
     pub fn temp(&self) -> &Path {
         &self.own.temp
+    }
+
+    /// Where a file is that commands know by this path, if they see another folder there.
+    pub fn behind(&self, path: &Path) -> Option<PathBuf> {
+        let rest = path.strip_prefix(SHOWN_TEMP?).ok()?;
+        Some(self.own.temp.join(rest))
     }
 
     /// The folder for downloaded tools.
