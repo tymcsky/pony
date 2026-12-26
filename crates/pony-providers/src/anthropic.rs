@@ -26,7 +26,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots,
+    mend, model_info,
+    notes::arrange,
+    server_context, server_file, server_slots,
     silence::{Piece, Silence},
 };
 
@@ -232,10 +234,17 @@ fn read_event(event: &Unvalidated<StreamEvent>) -> Result<StreamEvent, ParseJson
 }
 
 fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {
-    let messages = request.messages.iter();
-    let messages: Vec<_> = messages
-        .map(|message| message_json(message, name))
-        .collect();
+    let messages: Vec<_> = if first_party {
+        let messages = request.messages.iter();
+        messages
+            .map(|message| message_json(message, name))
+            .collect()
+    } else {
+        let messages = request.messages.iter().flat_map(arrange);
+        messages
+            .map(|message| message_json(&message, name))
+            .collect()
+    };
     let info = model_info(request.model);
     let tools: Vec<_> = request
         .tools

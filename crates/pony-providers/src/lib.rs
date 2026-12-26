@@ -7,6 +7,7 @@ pub mod anthropic;
 mod catalog;
 mod describe;
 mod mend;
+mod notes;
 pub mod openai;
 mod silence;
 
