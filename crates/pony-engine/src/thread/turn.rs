@@ -12,6 +12,7 @@ mod news;
 mod proof;
 mod request;
 mod room;
+mod steps;
 mod undo;
 
 use std::{
@@ -54,6 +55,7 @@ use crate::{
 pub use before::Before;
 pub use examples::Examples;
 pub use room::Why;
+pub use steps::Steps;
 
 /// How often in a row a tool call may be cut off by the output limit.
 const MAX_CUT_OFF: u32 = 3;
@@ -95,6 +97,7 @@ pub struct Worker {
     pub compiler: Compiler,
     pub examples: Examples,
     pub before: Before,
+    pub steps: Steps,
     /// Whether the advisor has seen the plan for this request.
     pub was_advised: bool,
     pub asker: Arc<Asker>,
@@ -276,13 +279,13 @@ impl Worker {
                     self.follow(&calls, &mut results, &statuses);
                     self.compile(cancel).await;
                     let examples = self.try_examples(cancel).await;
-                    let before = self.compare_with_before(cancel).await;
+                    let tests = self.about_failed_tests(cancel).await;
                     self.steer.is_wrong = examples.is_some() && self.examples.are_wrong()
                         || statuses.contains(&ToolStatus::Failed)
                         || self.config.context.mistakes().is_some();
                     let course = self.steer.after_calls();
                     self.notes.extend(examples);
-                    self.notes.extend(before);
+                    self.notes.extend(tests);
                     if let Some(agents) = &self.config.agents
                         && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
                     {

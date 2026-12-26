@@ -45,6 +45,7 @@ mod script;
 mod search;
 mod shell;
 mod sign_in;
+mod steps;
 mod syntax;
 mod tasks;
 mod web;
@@ -82,6 +83,7 @@ pub use pony_sandbox::{Keeps, Sandbox, check_host};
 pub use read::Attached;
 pub use script::{Finished, run_script};
 pub use shell::{GOES_ON, RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
+pub use steps::follow as follow_steps;
 pub use web_search::{SearchService, WebSearch};
 
 /// What the tools of one session share.
@@ -136,6 +138,17 @@ impl ToolContext {
             // A command could have made a link there that leads out.
             Some(behind) => paths::resolve(&self.root, &behind.to_string_lossy()),
             None => Ok(path),
+        }
+    }
+
+    /// A folder for files that Pony shares with a command, until it is dropped.
+    pub fn shared_folder(&self, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+        let mut folder = tempfile::Builder::new();
+        folder.prefix(prefix);
+        match &self.sandbox {
+            // Commands in the sandbox can write only in their own one.
+            Some(sandbox) => folder.tempdir_in(sandbox.temp()),
+            None => folder.tempdir(),
         }
     }
 

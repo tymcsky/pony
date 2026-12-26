@@ -91,15 +91,8 @@ impl Worker {
         let message = "Running the tests on the files from before the request".to_owned();
         self.shared.hub.emit(Event::Activity { message });
         let context = &self.config.context;
-        let mut folder = tempfile::Builder::new();
-        folder.prefix("before-");
-        // Commands in the sandbox can write only in their own one.
-        let folder = match &context.sandbox {
-            Some(sandbox) => folder.tempdir_in(sandbox.temp()),
-            None => folder.tempdir(),
-        };
         // Without a copy, the model only does not hear this.
-        let folder = folder.ok()?;
+        let folder = context.shared_folder("before-").ok()?;
         let copy = checkpoints.at(folder.path());
         let filled = tokio::time::timeout(MAX_COPY_TIME, copy.fill(files)).await;
         filled.ok()?.ok()?;

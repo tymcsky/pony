@@ -116,6 +116,7 @@ impl Worker {
             self.steer.checks.follow(&done);
             self.steer.tests_run.follow(&done);
             self.before.follow(&done);
+            self.steps.follow(&done);
             if let Some(file) = changed_code(&done) {
                 self.compiler.changed(file);
                 self.examples.code_changed();

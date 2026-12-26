@@ -62,7 +62,7 @@ use offer::{Offers, describe_again};
 use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
-use turn::{Before, Examples, Why, Worker};
+use turn::{Before, Examples, Steps, Why, Worker};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -535,6 +535,7 @@ impl Thread {
             compiler: Compiler::default(),
             examples: Examples::default(),
             before: Before::default(),
+            steps: Steps::default(),
             was_advised: false,
             messages,
             opening,
@@ -1025,6 +1026,8 @@ mod own_run_tests;
 mod own_turns_tests;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod steps_tests;
 #[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]
