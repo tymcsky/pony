@@ -39,6 +39,7 @@ mod rename;
 mod requote;
 mod retyped;
 mod review;
+mod runner_lines;
 mod screen;
 mod script;
 mod search;
