@@ -147,7 +147,7 @@ impl Action for Moving {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Project;
+    use crate::{edit::WriteFile, testing::Project};
 
     const SHOP: &str = "\
 import { log } from './log.js';
@@ -286,11 +286,6 @@ export class Cart {
         ]);
         for (names, from, expected) in [
             (
-                vec!["discounted"],
-                "shop.js",
-                "changes discounts, so discounts has to move",
-            ),
-            (
                 vec!["discounts"],
                 "shop.js",
                 "discounts is changed by discounted, which stays",
@@ -313,6 +308,52 @@ export class Cart {
             );
         }
         assert_eq!(project.text("shop.js"), SHOP);
+
+        let output = relocate(&project, &["discounted"], "shop.js", "less.js").await;
+        assert!(
+            output.text.contains("[discounts moved too"),
+            "{}",
+            output.text
+        );
+        assert!(project.text("less.js").starts_with(
+            "import { log } from './log.js';\nimport { price } from './shop.js';\n\nexport let discounts = 0;\n"
+        ));
+        assert!(
+            project
+                .text("shop.js")
+                .contains("\nimport { discounts } from './less.js';\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_the_model_wrote_gives_way() {
+        let project = Project::new(&[
+            ("shop.js", SHOP),
+            ("log.js", "export const log = () => {};\n"),
+        ]);
+        let copy = "function round(value) {\n\treturn Math.round(value * 100) / 100;\n}\n";
+        let input = json!({"path": "round.js", "content": copy});
+        let written = project.call(&WriteFile, input).await.text;
+        let call = r#"{"from":"shop.js","names":["round"],"to":"round.js"}"#;
+        assert!(written.contains(call), "{written}");
+        let output = project
+            .call(&MoveCode, serde_json::from_str(call).unwrap())
+            .await;
+        assert!(!output.is_error, "{}", output.text);
+        assert_eq!(
+            project.text("round.js").matches("function round").count(),
+            1
+        );
+        assert!(
+            project
+                .text("round.js")
+                .starts_with("export function round")
+        );
+        assert!(!project.text("shop.js").contains("function round"));
+
+        let own = json!({"path": "own.js", "content": "export function price() {}\n"});
+        let written = project.call(&WriteFile, own).await.text;
+        assert!(!written.contains("move_code"), "{written}");
     }
 
     #[tokio::test]

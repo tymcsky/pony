@@ -38,18 +38,25 @@ pub fn plan(root: &Path, from: &Path, to: &Path, names: &[String]) -> Result<Pla
         true => Some(read(to).ok_or_else(|| format!("Cannot read {}.", shown(to)))?),
         false => None,
     };
+    let source = before.replace("\r\n", "\n");
+    let mut notes = Vec::new();
+    let mut names: BTreeSet<String> = names.iter().cloned().collect();
+    while let Some(name) = changed_too(from, &source, &names) {
+        notes.push(format!(
+            "{name} moved too, because this code changes it, which it cannot do with an import."
+        ));
+        names.insert(name);
+    }
     let this = Move {
         root,
         from,
         to,
-        names: names.iter().cloned().collect(),
+        names,
     };
-    let source = before.replace("\r\n", "\n");
     let target = old_target.as_deref().unwrap_or_default();
     let target = target.replace("\r\n", "\n");
     let was_exported = this.exported_in(&source);
     let mut texts = this.cut(&source, target)?;
-    let mut notes = Vec::new();
     this.link(&mut texts, &source);
     let mut changes = this.follow(&mut notes);
     if !was_exported.is_empty() {
@@ -99,7 +106,7 @@ impl Move<'_> {
             )
         })?;
         let has = |piece: &&Piece| piece.names.iter().any(|name| self.names.contains(name));
-        let (wanted, left): (Vec<&Piece>, Vec<&Piece>) = all.iter().partition(has);
+        let wanted: Vec<&Piece> = all.iter().filter(has).collect();
         let found = names_of(&wanted);
         let missing: Vec<&String> = self.names.difference(&found).collect();
         if let Some(name) = missing.first() {
@@ -122,15 +129,18 @@ impl Move<'_> {
         }
         let there = pieces::of(self.to, &target)
             .ok_or_else(|| format!("Nothing was moved: {} has a syntax error.", shown(self.to)))?;
-        if let Some(name) = names_of(&there.iter().collect::<Vec<_>>())
-            .intersection(&found)
-            .next()
-        {
+        // A model may have written a copy before it moves the code. That one gives way.
+        let is_double = |piece: &&Piece| piece.names.iter().any(|name| found.contains(name));
+        let doubles: Vec<&Piece> = there.iter().filter(is_double).collect();
+        let is_copy = |piece: &&Piece| wanted.iter().any(|own| own.is_same(source, piece, &target));
+        if let Some(other) = doubles.iter().find(|piece| !is_copy(piece)) {
             return Err(format!(
-                "Nothing was moved: {} already has its own {name}.",
-                shown(self.to)
+                "Nothing was moved: {} already has its own {}.",
+                shown(self.to),
+                list(&names_of(&[other]))
             ));
         }
+        let (target, _) = pieces::cut(&target, &doubles, "");
         let listed = pieces::listed(self.from, source);
         let renamed = |(name, other): &&(String, String)| found.contains(name) && name != other;
         if let Some((name, other)) = listed.iter().find(renamed) {
@@ -139,24 +149,13 @@ impl Move<'_> {
             ));
         }
         let (rest, moved) = pieces::cut(source, &wanted, gap(self.from));
-        let left = names_of(&left);
-        // What a file imports, it cannot change.
-        let split = |code: &str, others: &BTreeSet<String>| {
-            let changed = pieces::assigned(self.from, code);
-            changed.intersection(others).next().cloned()
-        };
-        if let Some(name) = split(&moved, &left) {
-            return Err(format!(
-                "Nothing was moved: this code changes {name}, so {name} has to move with it. Add it to names, \
-                 with what else uses it."
-            ));
-        }
-        if let Some(name) = split(&rest, &found) {
+        let changed = pieces::assigned(self.from, &rest);
+        if let Some(name) = changed.intersection(&found).next() {
             let users = names_of(
                 &all.iter()
                     .filter(|piece| {
                         let (_, code) = pieces::cut(source, &[piece], "");
-                        !has(piece) && pieces::assigned(self.from, &code).contains(&name)
+                        !has(piece) && pieces::assigned(self.from, &code).contains(name)
                     })
                     .collect::<Vec<_>>(),
             );
@@ -342,6 +341,16 @@ impl Move<'_> {
         }
         code
     }
+}
+
+/// A name that stays in the file although the code that moves gives it another value.
+fn changed_too(from: &Path, source: &str, names: &BTreeSet<String>) -> Option<String> {
+    let all = pieces::of(from, source)?;
+    let moves = |piece: &&Piece| piece.names.iter().any(|name| names.contains(name));
+    let (wanted, left): (Vec<&Piece>, Vec<&Piece>) = all.iter().partition(moves);
+    let (_, moved) = pieces::cut(source, &wanted, "");
+    let changed = pieces::assigned(from, &moved);
+    changed.intersection(&names_of(&left)).next().cloned()
 }
 
 fn read(path: &Path) -> Option<String> {

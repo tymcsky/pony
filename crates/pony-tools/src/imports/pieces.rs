@@ -23,6 +23,18 @@ pub struct Piece {
     whole: Range<usize>,
 }
 
+impl Piece {
+    /// Whether a part of another text is a copy of this one, apart from spaces, comments above it and the export.
+    pub fn is_same(&self, code: &str, other: &Piece, other_code: &str) -> bool {
+        let words = |piece: &Piece, code: &str| {
+            let text = &code[piece.statement..piece.whole.end];
+            let text = text.strip_prefix("export ").unwrap_or(text);
+            text.split_whitespace().collect::<String>()
+        };
+        self.names == other.names && words(self, code) == words(other, other_code)
+    }
+}
+
 /// The parts that define something. `None` if the file cannot be read as code.
 pub fn of(path: &Path, code: &str) -> Option<Vec<Piece>> {
     let (tree, _) = syntax::parse(path, code.as_bytes())?;

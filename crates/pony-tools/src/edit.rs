@@ -16,6 +16,7 @@ use crate::{
 
 pub use gone::Replaced;
 
+mod copied;
 mod gone;
 mod left;
 mod merge;
@@ -321,6 +322,9 @@ impl Action for Change {
                 None => gone::note(&self.path, before, &self.after),
                 left => left,
             };
+            result.push_str(&note.unwrap_or_default());
+        } else {
+            let note = copied::note(context, &self.path, &self.after).await;
             result.push_str(&note.unwrap_or_default());
         }
         result.push_str(self.corrected.as_deref().unwrap_or_default());
