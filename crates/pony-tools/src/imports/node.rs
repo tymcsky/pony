@@ -1,6 +1,8 @@
 //! Code that Node cannot run in this project, because the model wrote it for another one: `require` in a project
 //! of modules, and tests for Jest where there is no Jest. Small models do both out of habit.
 
+mod expect;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -11,11 +13,11 @@ use tree_sitter::Node;
 
 use super::{
     Correction,
-    bindings::{self, Binding},
+    bindings::{self, Binding, DEFAULT},
     exports::{Exports, children, quoted, text},
     script, unimported,
 };
-use crate::syntax;
+use crate::{syntax, word};
 
 /// What `node:test` has under the same names as other test programs.
 const IN_NODE_TEST: [&str; 7] = [
@@ -84,15 +86,21 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     let Some((runs, true)) = expects() else {
         return Vec::new();
     };
-    let import = match runs.has_modules {
-        true => "import assert from \"node:assert/strict\";",
-        false => "const assert = require(\"node:assert/strict\");",
-    };
+    let import = assert_import(runs.has_modules);
     vec![format!(
         "expect is not defined, because this project has no Jest or a similar program. Add this line at the top: \
          {import} Then write assert.equal(a, b) for expect(a).toBe(b), assert.deepEqual(a, b) for \
          expect(a).toEqual(b), and assert.throws(f) for expect(f).toThrow()."
     )]
+}
+
+const ASSERT: &str = "node:assert/strict";
+
+fn assert_import(has_modules: bool) -> String {
+    match has_modules {
+        true => format!("import assert from \"{ASSERT}\";"),
+        false => format!("const assert = require(\"{ASSERT}\");"),
+    }
 }
 
 /// Lets a script take what it needs in the way that Node knows here. `None` if there is nothing to correct.
@@ -123,13 +131,37 @@ pub fn correct(root: &Path, path: &Path, content: &[u8]) -> Option<Correction> {
                 .join(", ")
         ));
     }
+    let is_checked = !runs.has_test_program && runs.is_test && free.contains("expect");
+    if is_checked
+        && (!word::has(&code, "assert") || code.contains("node:assert"))
+        && let Some(new) = expect::replaced(path, &code)
+    {
+        code = match new.contains("node:assert") {
+            true => new,
+            false => with_assert(path, &new, runs.has_modules),
+        };
+        done.push(
+            "expect is not defined for the same reason, so the checks use assert.".to_owned(),
+        );
+    }
     (!done.is_empty()).then(|| Correction {
         content: code.into_bytes(),
         note: format!(
-            "[Something was corrected for you. {} Leave it like this, and go on.]\n",
+            "[The file is written, and Pony has already corrected this in it: {} Leave it like this, and go \
+             on.]\n",
             done.join(" ")
         ),
     })
+}
+
+fn with_assert(path: &Path, code: &str, has_modules: bool) -> String {
+    if has_modules {
+        let mut assert = Binding::new("assert", ASSERT.into(), "import");
+        assert.remote = DEFAULT.into();
+        return bindings::with(path, code, &assert, code);
+    }
+    let at = bindings::top(path, code);
+    format!("{}{}\n{}", &code[..at], assert_import(false), &code[at..])
 }
 
 fn test_imports(free: &BTreeSet<&str>) -> Vec<Binding> {
@@ -209,15 +241,22 @@ fn import_for(root: &Path, path: &Path, statement: Node, code: &str) -> Option<S
         "object_pattern" => names_in(name, code)?,
         _ => Vec::new(),
     };
-    let first = wanted.first().map(|(remote, _)| remote.as_str());
-    let (source, file) = source(root, path, &written, first);
+    let first = match wanted.first() {
+        Some((remote, _)) => remote.as_str(),
+        None => text(name, code),
+    };
+    let (source, file) = source(root, path, &written, Some(first));
     let what = match name.kind() {
         "identifier" => {
-            let has_default = file
-                .and_then(|file| Exports::of(&file))
-                .is_none_or(|exports| exports.has("default"));
-            let all = if has_default { "" } else { "* as " };
-            format!("{all}{}", text(name, code))
+            let name = text(name, code);
+            match file.and_then(|file| Exports::of(&file)) {
+                // `const slug = require("./slug")` means the function, and not all that the file has.
+                Some(exports) if !exports.has("default") && exports.has(name) => {
+                    format!("{{ {name} }}")
+                }
+                Some(exports) if !exports.has("default") => format!("* as {name}"),
+                _ => name.to_owned(),
+            }
         }
         "object_pattern" => {
             let names = wanted.iter().map(|(remote, local)| match remote == local {
@@ -315,6 +354,16 @@ mod tests {
     }
 
     #[test]
+    fn checks_are_corrected_with_the_rest() {
+        let code = "const slug = require('./src/slug');\nit('a', () => { expect(slug('A')).toBe('a'); });\n";
+        assert_eq!(
+            corrected(&[SLUG, MODULES], code).unwrap(),
+            "import { slug } from '../src/slug.js';\nimport { it } from 'node:test';\nimport assert from \
+             'node:assert/strict';\nit('a', () => { assert.equal(slug('A'), 'a'); });\n"
+        );
+    }
+
+    #[test]
     fn requires_become_imports() {
         let code = "const fs = require(\"fs\"), a = 1;\nconst path = require(\"node:path\");\nconst { a: b } = \
                     require('x').y;\nconst all = require('../src/slug.js');\nconst { c: d, e } = require('x');\n";
@@ -338,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_test_program_is_left_alone() {
-        let code = "test('a', () => { expect(1).toBe(1); });\n";
+        let code = "test('a', () => { expect(1).toHaveBeenCalled(); });\n";
         let jest = (
             "package.json",
             "{ \"devDependencies\": { \"jest\": \"1\" } }",

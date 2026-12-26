@@ -287,8 +287,13 @@ fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
         change.before.as_deref(),
         &change.after,
     ) {
+        // The result of a change shows it anyway.
+        let shown = change.before.is_none().then(|| {
+            let lines = changed_lines(&change.after, &correction.content);
+            format!("The corrected lines:\n{lines}")
+        });
         change.after = correction.content;
-        change.corrected = Some(correction.note);
+        change.corrected = Some(correction.note + &shown.unwrap_or_default());
     }
     let name = paths::display(&context.root, &change.path);
     let is_new = change.before.is_none();
