@@ -183,7 +183,7 @@ fn is_only_seen(path: &str) -> bool {
 
 /// Whether a command does nothing but run tests, so that it can run again without a thought, and its end says
 /// whether they passed.
-fn only_tests(command: &str) -> bool {
+pub fn only_tests(command: &str) -> bool {
     let mut parts = command.split(['&', ';', '\n']).map(str::trim);
     !command.contains(['|', '>', '`', '$'])
         && parts.all(|part| part.is_empty() || part.starts_with("cd ") || runs_tests(part))

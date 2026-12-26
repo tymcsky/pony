@@ -78,6 +78,10 @@ conversation, but the work goes on without hearing of it. In the app, Ctrl+; ope
 If your request is about tests that fail, or begins with a command for tests, such as "Run `npm test`", Pony runs
 them before the model says anything, if that needs no permission from you.
 
+If tests of a project in JavaScript, TypeScript, Python, Ruby, PHP or Go fail after a change, Pony runs them once
+more on a copy of the files as they were before your request, and tells the model which of them failed there too. It
+leaves this out if it takes longer than a minute, or if it would need a permission from you.
+
 If code changed and the tests of the project did not run after that, Pony runs them itself before the end, if
 that needs no permission from you, and sends the model back if they fail. Otherwise it asks the model once to run
 them. It also sends the model back if tests failed and the answer does not say so. This works for projects in JavaScript,

@@ -159,6 +159,12 @@ impl Sandbox {
         &self.own.temp
     }
 
+    /// How commands know this path. It is another one if it is in their temporary folder.
+    pub fn shown(&self, path: &Path) -> PathBuf {
+        let inside = SHOWN_TEMP.zip(path.strip_prefix(&self.own.temp).ok());
+        inside.map_or_else(|| path.into(), |(temp, rest)| Path::new(temp).join(rest))
+    }
+
     /// Where a file is that commands know by this path, if they see another folder there.
     pub fn behind(&self, path: &Path) -> Option<PathBuf> {
         let rest = path.strip_prefix(SHOWN_TEMP?).ok()?;

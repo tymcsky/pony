@@ -234,15 +234,19 @@ impl Worker {
         Finish::Open(prompt::keep_going(words, open))
     }
 
+    /// The copy of the files from before the request, if there is one.
+    pub fn files_before(&self) -> Option<&String> {
+        let turn = self.history.find(&self.looks.turn_id)?;
+        self.history.turns[turn].files.as_ref()
+    }
+
     /// What changed in the files since the request. Empty if that is not known, because nobody kept a
     /// copy from before. The calls have to do then.
     async fn patch(&self) -> String {
         let Some(checkpoints) = &self.config.checkpoints else {
             return String::new();
         };
-        let turn = self.history.find(&self.looks.turn_id);
-        let before = turn.and_then(|turn| self.history.turns[turn].files.as_ref());
-        let Some(before) = before else {
+        let Some(before) = self.files_before() else {
             return String::new();
         };
         let Ok(after) = checkpoints.save().await else {
