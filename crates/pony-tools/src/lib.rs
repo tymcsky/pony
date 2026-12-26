@@ -166,6 +166,11 @@ impl ToolContext {
         }
     }
 
+    /// The mistakes that the model has left in files, if any, for the model.
+    pub fn mistakes(&self) -> Option<String> {
+        edit::mistakes::all_open(self)
+    }
+
     /// The files that are still as the model last saw them.
     fn unchanged_files(&self) -> Vec<PathBuf> {
         let seen = self.seen.lock().unwrap();
