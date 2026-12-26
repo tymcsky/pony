@@ -171,3 +171,21 @@ async fn a_change_that_is_there_already_is_not_enough() {
         told[2]
     );
 }
+
+#[tokio::test]
+async fn a_change_that_makes_no_difference_is_named() {
+    let steps = vec![
+        write("export const double = (x) => x + 1;\n"),
+        write("export const double = (x) => 1 + x;\n"),
+        write("export const double = (x) => x * 2;\n"),
+        Step::Say("Done."),
+        // Work with several steps is compared with the request.
+        Step::Say("Nothing is open."),
+    ];
+    let told = told(Mode::Auto, steps, None).await;
+    assert!(
+        told[2].contains("made no difference to this, which is still wrong:\n- double(2) gives 3"),
+        "{}",
+        told[2]
+    );
+}

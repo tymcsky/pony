@@ -4,7 +4,7 @@ use pony_protocol::NoticeLevel;
 use pony_tools::examples::{Example, Program, Tried, in_request};
 use tokio_util::sync::CancellationToken;
 
-use super::Worker;
+use super::{Worker, difference};
 
 /// After how many steps without a change the model hears again what is wrong.
 const REMIND_AFTER: u32 = 3;
@@ -76,8 +76,12 @@ impl Worker {
         self.examples.steps = 0;
         let tried = self.run_examples(&self.examples.all, cancel).await?;
         if tried == self.examples.tried {
-            let wrong = described(&self.examples.wrong());
-            return (!is_due).then(|| format!("This is still wrong in the project:\n{wrong}"));
+            let wrong = self.examples.wrong();
+            let start = match is_due {
+                true => "Your last change made no difference to this, which is still wrong",
+                false => "This is still wrong in the project",
+            };
+            return (!wrong.is_empty()).then(|| format!("{start}:\n{}", described(&wrong)));
         }
         self.examples.tried = tried;
         let tried = &self.examples.tried;
@@ -159,7 +163,15 @@ fn described(tried: &[Tried]) -> String {
         let (call, wanted) = (tried.example.call(), &tried.example.wanted);
         match &tried.wrong {
             None => format!("- {call} is right."),
-            Some(wrong) => format!("- {call} {wrong}, but it has to give {wanted}."),
+            Some(wrong) => {
+                // A special space looks the same, and is named below.
+                let given = wrong
+                    .strip_prefix(GIVES)
+                    .filter(|_| special_space(tried).is_none());
+                let difference = given.and_then(|given| difference::between(given, wanted));
+                let difference = difference.map_or(String::new(), |what| format!(" So {what}."));
+                format!("- {call} {wrong}, but it has to give {wanted}.{difference}")
+            }
         }
     });
     let mut text = lines.collect::<Vec<_>>().join("\n");
@@ -179,6 +191,8 @@ fn described(tried: &[Tried]) -> String {
     text
 }
 
+/// How `Tried::wrong` starts if there was a value.
+const GIVES: &str = "gives ";
 const SPECIAL_SPACES: [&str; 3] = ["\\u00a0", "\\u202f", "\\u2009"];
 
 fn special_space(tried: &Tried) -> Option<&'static str> {
@@ -194,7 +208,7 @@ fn is_only_the_space(tried: &Tried) -> bool {
     let (Some(space), Some(wrong)) = (special_space(tried), &tried.wrong) else {
         return false;
     };
-    let given = wrong.strip_prefix("gives ").unwrap_or(wrong);
+    let given = wrong.strip_prefix(GIVES).unwrap_or(wrong);
     let given = given.replacen(space, " ", 1);
     given.trim_matches(quotes) == tried.example.wanted.trim_matches(quotes)
 }

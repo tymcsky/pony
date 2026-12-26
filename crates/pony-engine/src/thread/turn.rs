@@ -4,6 +4,7 @@ mod answer;
 mod before;
 pub(super) mod calls;
 mod compile;
+mod difference;
 mod examples;
 mod garbled;
 mod inside;
