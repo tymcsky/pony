@@ -229,7 +229,10 @@ impl Worker {
                 }
                 Err(error) => return Err(error.message),
             };
-            self.used = reply.usage.context() + reply.usage.output;
+            // An answer that Pony cut off comes without a count.
+            if reply.usage.context() > 0 {
+                self.used = reply.usage.context() + reply.usage.output;
+            }
             rescued = false;
             let calls: Vec<Call> = reply
                 .message
