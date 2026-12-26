@@ -75,6 +75,7 @@ fn new_errors(
         .or_else(|| imports::new_errors(&context.root, path, before, after))
         .or_else(|| imports::new_unimported(&context.root, path, before, after))
         .or_else(|| imports::new_undefined(&context.root, path, before, after))
+        .or_else(|| syntax::slips::new_slips(path, before, after))
 }
 
 /// The mistake that the model has left in a file, for a change that could not be made.

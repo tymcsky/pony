@@ -2,6 +2,7 @@
 //! its edit, and not only when it runs the program, if it does that at all.
 
 pub mod brackets;
+pub mod slips;
 
 use std::path::Path;
 
