@@ -668,7 +668,7 @@ impl Action for Run {
             text.push_str(&format!("\n[{} more bytes were dropped]", printed.dropped));
         }
         let changes = context.report_changes(&known).unwrap_or_default()
-            + &retyped::hint(&context.root, &self.command).unwrap_or_default()
+            + &retyped::hint(context, &self.command).unwrap_or_default()
             + if self.is_requoted { requote::NOTE } else { "" };
         let hint = |text: &str| {
             let hint = failure_hint(context, self.outside, text);

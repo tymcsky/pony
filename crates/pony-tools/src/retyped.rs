@@ -1,9 +1,10 @@
 //! Notices a command that tries its own copy of a function instead of the one in the project. A small model likes
 //! to type its function again behind `node -e`, and takes the result for a proof that the file is right.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{
+    ToolContext,
     imports::{is_python, is_script, only_file_with},
     paths,
 };
@@ -13,17 +14,68 @@ const INTERPRETERS: [&str; 5] = ["bun", "deno", "node", "python", "python3"];
 /// What stands before such code.
 const CODE_FOLLOWS: [&str; 6] = ["-e", "-c", "-p", "--eval", "--print", "-pe"];
 
-/// What to say about a command that made a function of the project itself, and does not use the file.
-pub fn hint(root: &Path, command: &str) -> Option<String> {
-    if !has_code(command) {
+/// Longer files are no quick tries.
+const MAX_BYTES: u64 = 100_000;
+
+/// What to say about a command that tries a copy of a function of the project, in the command itself or in a file
+/// that the model wrote for the try.
+pub fn hint(context: &ToolContext, command: &str) -> Option<String> {
+    if has_code(command) {
+        return hint_for_code(&context.root, command);
+    }
+    let script = script_of(command)?;
+    let path = context.resolve(script).ok()?;
+    let is_small = path.metadata().is_ok_and(|file| file.len() <= MAX_BYTES);
+    // A file of the project can have a function of its own with the same name.
+    if !is_small || path.starts_with(&context.root) {
         return None;
     }
-    let (name, file) = made_in(command).into_iter().find_map(|name| {
+    let code = std::fs::read_to_string(&path).ok()?;
+    let (name, file) = copy_in(&context.root, &code)?;
+    let shown = paths::display(&context.root, &file);
+    let import = match is_python(&file) {
+        true => format!(
+            "Add the folder of {} to sys.path there, and import it",
+            file.display()
+        ),
+        false => {
+            let path = file.display().to_string().replace('\\', "/");
+            // With only its letter, a drive would look like the start of an address.
+            let start = if cfg!(windows) { "file:///" } else { "" };
+            format!("Import it there: import {{ {name} }} from '{start}{path}'")
+        }
+    };
+    Some(format!(
+        "\n[{script} has its own {name}, so its result says nothing about the one in {shown}. {import}]"
+    ))
+}
+
+/// The file that a command runs with one of the interpreters.
+fn script_of(command: &str) -> Option<&str> {
+    let mut parts = command.split_whitespace();
+    parts.find(|word| INTERPRETERS.contains(word))?;
+    let script = parts.find(|word| !word.starts_with('-'))?;
+    let script = script.trim_matches(['\'', '"', ';']);
+    let endings = [".js", ".mjs", ".cjs", ".ts", ".mts", ".py"];
+    endings
+        .iter()
+        .any(|ending| script.ends_with(ending))
+        .then_some(script)
+}
+
+/// A function that this code defines although the project has it, and the file there. `None` if the code names that
+/// file, because it could load it, or write it.
+fn copy_in<'a>(root: &Path, code: &'a str) -> Option<(&'a str, PathBuf)> {
+    made_in(code).into_iter().find_map(|name| {
         let file = only_file_with(root, name)?;
         let stem = file.file_stem()?.to_str()?;
-        // The command could load the file, or write it.
-        (!words(command).any(|word| word == stem)).then(|| (name, file.clone()))
-    })?;
+        let is_named = words(code).any(|word| word == stem);
+        (!is_named).then(|| (name, file.clone()))
+    })
+}
+
+fn hint_for_code(root: &Path, command: &str) -> Option<String> {
+    let (name, file) = copy_in(root, command)?;
     let shown = paths::display(root, &file).replace('\\', "/");
     let example = how_to_call(name, &file, &shown);
     Some(format!(
@@ -120,7 +172,7 @@ mod tests {
             ),
             ("tools.py", "def total(a):\n    return a\n"),
         ]);
-        let hint = |command: &str| hint(&project.context.root, command);
+        let hint = |command: &str| hint(&project.context, command);
         for command in [
             "node -e \"const price = (v, l) => v.toFixed(2); console.log(price(1, 'de'))\"",
             "cd /tmp/x && node -e 'const price = async v => v; price(1)'",
@@ -149,6 +201,31 @@ mod tests {
             "echo 'function price() {}'",
         ] {
             assert_eq!(hint(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn a_copy_in_a_file_for_the_try_is_no_test_either() {
+        let project = Project::new(&[("cart.js", "export function price(a) { return a; }\n")]);
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("try.mjs");
+        let command = format!("node --test-only {}", file.display());
+        for (code, is_copy) in [
+            (
+                "function price(a) { return a; }\nconsole.log(price(1));\n",
+                true,
+            ),
+            (
+                "import { price } from '/x/cart.js';\nconst total = (a) => price(a);\n",
+                false,
+            ),
+        ] {
+            std::fs::write(&file, code).unwrap();
+            let hint = hint(&project.context, &command);
+            assert_eq!(hint.is_some(), is_copy, "{hint:?}");
+            if let Some(hint) = hint {
+                assert!(hint.contains("import { price } from '"), "{hint}");
+            }
         }
     }
 }
