@@ -19,6 +19,10 @@ const CALLS: [&str; 5] = [
 /// for real calls.
 pub fn is_written_call(text: &str) -> bool {
     let text = text.trim();
+    // Nobody writes to a person like that, whatever is in it. In a block it can be a file that they wanted to see.
+    if text.starts_with('{') && text.contains(':') {
+        return true;
+    }
     let inner = text
         .strip_prefix("```")
         .and_then(|text| text.strip_suffix("```"))
@@ -169,13 +173,14 @@ mod tests {
             r#"{"plan": "First, look around.", "tasks": [{"title": "Look", "status": "pending"}]}"#,
             "```json\n{\"commands\": [{\"action\": \"ls\"}]}\n```",
             r#"[{"name": "shell", "arguments": {"command": "ls"}}]"#,
+            r#"{"index.js": "We need to see it", "tests": likely there}"#,
             // The end is missing.
             r#"{"note": "We begin", "update_tasks": [{"title": "Look""#,
         ] {
             assert!(is_written_call(text), "{text}");
         }
         for text in [
-            r#"{"name": "pony", "version": "1.0"}"#,
+            "```\n{\"name\": \"pony\", \"version\": \"1.0\"}\n```",
             "The file has these settings:\n```json\n{\"command\": \"ls\"}\n```",
             "[1, 2]",
             "Done.",
