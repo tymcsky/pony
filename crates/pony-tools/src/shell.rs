@@ -19,7 +19,7 @@ use crate::{
     hang::{self, Watch},
     imports, missing, named_lines, outcome, parse, pipes,
     process::End,
-    requote, retyped, screen, sign_in,
+    requote, retyped, runner_lines, screen, sign_in,
 };
 
 /// In the result of a command that is not done yet.
@@ -659,11 +659,11 @@ impl Action for Run {
             Ok(waited) => waited,
             Err(error) => return ToolOutput::error(format!("Cannot run the command: {error}")),
         };
-        let mut text = clip_and_keep(
-            context,
-            &without_colors(&String::from_utf8_lossy(&printed.kept)),
-            context.result_limit(MAX_OUTPUT_BYTES),
-        );
+        let mut text = without_colors(&String::from_utf8_lossy(&printed.kept));
+        if matches!(&waited, Waited::Ended(End::Exited(status)) if !status.success()) {
+            text = runner_lines::left_out(&text);
+        }
+        let mut text = clip_and_keep(context, &text, context.result_limit(MAX_OUTPUT_BYTES));
         if printed.dropped > 0 {
             text.push_str(&format!("\n[{} more bytes were dropped]", printed.dropped));
         }
