@@ -158,14 +158,38 @@ fn described(tried: &[Tried]) -> String {
         }
     });
     let mut text = lines.collect::<Vec<_>>().join("\n");
-    let has_space = |tried: &Tried| {
-        let wrong = tried.wrong.as_deref().unwrap_or_default();
-        ["\\u00a0", "\\u202f", "\\u2009"]
+    if let Some(space) = tried.iter().find_map(special_space) {
+        text.push_str(&format!(
+            "\n{space} is a special space, which is not equal to a normal one."
+        ));
+        if tried
             .iter()
-            .any(|space| wrong.contains(space))
-    };
-    if tried.iter().any(has_space) {
-        text.push_str("\n\\u00a0, \\u202f and \\u2009 are special spaces, which are not equal to a normal one.");
+            .all(|tried| tried.wrong.is_none() || is_only_the_space(tried))
+        {
+            text.push_str(&format!(
+                " All else is right. So only add this to what the function gives back: .replace(\"{space}\", \" \")"
+            ));
+        }
     }
     text
+}
+
+const SPECIAL_SPACES: [&str; 3] = ["\\u00a0", "\\u202f", "\\u2009"];
+
+fn special_space(tried: &Tried) -> Option<&'static str> {
+    let wrong = tried.wrong.as_deref()?;
+    SPECIAL_SPACES
+        .into_iter()
+        .find(|space| wrong.contains(space))
+}
+
+/// Whether the function gives the right text but for one such space.
+fn is_only_the_space(tried: &Tried) -> bool {
+    let quotes = ['"', '\'', '`'];
+    let (Some(space), Some(wrong)) = (special_space(tried), &tried.wrong) else {
+        return false;
+    };
+    let given = wrong.strip_prefix("gives ").unwrap_or(wrong);
+    let given = given.replacen(space, " ", 1);
+    given.trim_matches(quotes) == tried.example.wanted.trim_matches(quotes)
 }

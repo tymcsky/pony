@@ -126,3 +126,24 @@ async fn general_advice_waits_until_the_example_is_right() {
     assert!(!heard(1).contains("several points"), "{}", heard(1));
     assert!(heard(2).contains("several points"), "{}", heard(2));
 }
+
+#[tokio::test]
+async fn a_special_space_comes_with_the_way_to_replace_it() {
+    let heard = async |code: &str| {
+        let f = Fixture::new(vec![write(code), Step::Say("Done."), Step::Say("Done.")]);
+        let mut config = f.config();
+        config.finish_check = true;
+        config.gate.set_mode(Mode::Auto);
+        let mut client = Client::new(Thread::start(config).unwrap());
+        client.say("Write double.mjs, so that price(2) has to give \"2 €\"");
+        client.turn().await;
+        texts(f.requests()[1].last().unwrap()).concat()
+    };
+    let only = heard("export const price = (x) => x + '\\u00a0€';\n").await;
+    assert!(only.contains(r#".replace("\u00a0", " ")"#), "{only}");
+    let more = heard("export const price = (x) => x + 1 + '\\u00a0€';\n").await;
+    assert!(
+        more.contains("special space") && !more.contains(".replace("),
+        "{more}"
+    );
+}
