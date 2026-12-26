@@ -23,6 +23,7 @@ mod lost_signs;
 mod merge;
 pub mod mistakes;
 mod nearly;
+mod no_old_text;
 pub mod several;
 
 /// How many lines around a change its result shows, and how many in all.
@@ -126,6 +127,14 @@ impl Tool for EditFile {
         })?;
         let text =
             std::str::from_utf8(&before).map_err(|_| format!("{name} is not UTF-8 text."))?;
+        if input.old_text.is_empty() {
+            return match no_old_text::meaning(text, &input.new_text, &name) {
+                no_old_text::Meaning::WholeFile => {
+                    WriteFile.prepare(json!({"path": path, "content": input.new_text}), context)
+                }
+                no_old_text::Meaning::Unclear(why) => Err(why),
+            };
+        }
         let seen = context.was_seen(&path, &before);
         if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
@@ -261,9 +270,6 @@ fn adapted(text: &str, input: &EditInput, part: &str) -> String {
 }
 
 fn replace(text: &str, input: &EditInput) -> Result<String, String> {
-    if input.old_text.is_empty() {
-        return Err("old_text is empty.".into());
-    }
     let old = adapted(text, input, &input.old_text);
     let new = adapted(text, input, &input.new_text);
     if old == new {
@@ -623,7 +629,7 @@ mod tests {
         }
         let output = project.call(&WriteFile, new("c.txt")).await;
         assert!(!output.is_error, "{}", output.text);
-        // This never replaces all of a file that has something in it.
+        // The new text may belong next to what is there, so nothing of it may get lost.
         project.call(&ReadFile, json!({"path": "a.txt"})).await;
         assert!(project.call(&WriteFile, new("a.txt")).await.is_error);
         let edit = json!({"path": "a.txt", "old_text": "one", "new_text": "three"});
