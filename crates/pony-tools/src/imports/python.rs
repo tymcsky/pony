@@ -185,10 +185,15 @@ impl Names {
     }
 }
 
+/// The file of the project that defines a name. One next to `file` comes first.
+pub fn file_with(root: &Path, file: &Path, name: &str) -> Option<String> {
+    let has_name = |path: &Path| Names::of(path).is_some_and(|names| names.defined.contains(name));
+    other_file(root, file, name, has_name)
+}
+
 /// Says where the name is, or which ones there are.
 fn hint(root: &Path, file: &Path, name: &str, names: &Names) -> String {
-    let has_name = |path: &Path| Names::of(path).is_some_and(|names| names.defined.contains(name));
-    if let Some(other) = other_file(root, file, name, has_name) {
+    if let Some(other) = file_with(root, file, name) {
         return format!(" {other} does. Take it from there.");
     }
     match listed(names.defined.iter()) {
