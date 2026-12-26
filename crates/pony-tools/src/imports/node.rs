@@ -228,7 +228,17 @@ fn import_for(root: &Path, path: &Path, statement: Node, code: &str) -> Option<S
         }
         _ => return None,
     };
-    Some(format!("import {what} from {quote}{source}{quote};"))
+    // Node wants to hear that it is data, and gives it only as a whole.
+    let is_data = source.ends_with(".json");
+    if is_data && name.kind() != "identifier" {
+        return None;
+    }
+    let end = if is_data {
+        " with { type: \"json\" }"
+    } else {
+        ""
+    };
+    Some(format!("import {what} from {quote}{source}{quote}{end};"))
 }
 
 /// The names in `{ a, b: c }`, each with the one that the file uses. `None` if there is more in it.
@@ -315,6 +325,15 @@ mod tests {
         );
         assert_eq!(corrected(&[SLUG, ("package.json", "{}")], code), None);
         assert_eq!(corrected(&[SLUG], code), None);
+    }
+
+    #[test]
+    fn data_is_imported_as_data() {
+        let code = "const a = require('./a.json');\nconst { b } = require('./a.json');\n";
+        assert_eq!(
+            corrected(&[("test/a.json", "{}"), MODULES], code).unwrap(),
+            "import a from './a.json' with { type: \"json\" };\nconst { b } = require('./a.json');\n"
+        );
     }
 
     #[test]
