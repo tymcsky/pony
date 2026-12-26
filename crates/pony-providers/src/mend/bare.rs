@@ -5,9 +5,10 @@
 //! - `{"action": "read_file", "path": "a"}`
 //! - `{"plan": "I look at it", "steps": [{"tool": "read_file", "path": "a"}]}`
 //! - `{"plan": "I look at it", "commands": [{"keystrokes": "ls -la\n"}, {"command": "cat a"}]}`
+//! - `{"plan": "I write it", "commands": [{"path": "a", "content": "text"}]}`
 //!
-//! It has to name one of the tools and have all fields that the tool needs, or be a list of commands for the
-//! shell, so that nothing else is taken for a call.
+//! It has to name one of the tools and have all fields that the tool needs, have the very fields of one tool, or
+//! be a list of commands for the shell, so that nothing else is taken for a call.
 
 use pony_protocol::model::ToolSpec;
 use serde_json::{Map, Value, json};
@@ -41,7 +42,26 @@ pub fn call(text: &str, tools: &[ToolSpec]) -> Option<(String, Value)> {
     }
     let reply = object(text).or_else(|| first_object(text))?;
     let first = LISTS.iter().find_map(|list| reply.get(*list)?.get(0));
-    read(first.unwrap_or(&reply).as_object()?, tools).or_else(|| shell(&reply, tools))
+    read(first.unwrap_or(&reply).as_object()?, tools)
+        .or_else(|| by_fields(first?.as_object()?, tools))
+        .or_else(|| shell(&reply, tools))
+}
+
+/// The call of a step that does not say which tool it is for, if only one tool has all of its fields. One field
+/// alone says too little.
+fn by_fields(step: &Map<String, Value>, tools: &[ToolSpec]) -> Option<(String, Value)> {
+    let fits = |tool: &&ToolSpec| {
+        let needed = tool.input_schema["required"].as_array();
+        let needed = needed.into_iter().flatten().filter_map(Value::as_str);
+        let needed: Vec<&str> = needed.collect();
+        let known = &tool.input_schema["properties"];
+        needed.len() > 1
+            && needed.iter().all(|name| step.contains_key(*name))
+            && step.keys().all(|key| known.get(key).is_some())
+    };
+    let mut fitting = tools.iter().filter(fits);
+    let tool = fitting.next().filter(|_| fitting.next().is_none())?;
+    Some((tool.name.clone(), Value::Object(step.clone())))
 }
 
 /// The object at the start of a text that goes on with a tag, or with the same again. Small models miss the end
@@ -167,6 +187,34 @@ mod tests {
         ] {
             assert_eq!(found(text), Some(json!({"path": "a"})), "{text}");
         }
+    }
+
+    #[test]
+    fn a_step_without_a_name_is_for_the_tool_with_its_fields() {
+        let two = |name: &str, fields: [&str; 2]| {
+            let mut tool = tool(name, json!({}), "");
+            tool.input_schema = json!({
+                "properties": {fields[0]: {"type": "string"}, fields[1]: {"type": "string"}},
+                "required": fields,
+            });
+            tool
+        };
+        let mut tools = vec![
+            two("write_file", ["path", "content"]),
+            two("message", ["to", "text"]),
+        ];
+        let text = r#"{"plan": "I write it.", "commands": [{"path": "a", "content": "b"}, {"path": "c"}]}"#;
+        let expected = json!({"path": "a", "content": "b"});
+        assert_eq!(call(text, &tools), Some(("write_file".into(), expected)));
+        for text in [
+            r#"{"path": "a", "content": "b"}"#,
+            r#"{"steps": [{"path": "a"}]}"#,
+            r#"{"steps": [{"path": "a", "content": "b", "price": 1}]}"#,
+        ] {
+            assert_eq!(call(text, &tools), None, "{text}");
+        }
+        tools.push(two("write_draft", ["path", "content"]));
+        assert_eq!(call(text, &tools), None);
     }
 
     #[test]
