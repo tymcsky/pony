@@ -28,15 +28,42 @@ pub fn replace(text: &str, old: &str, new: &str) -> Result<String, String> {
     by_line(text, old, new)
 }
 
-/// Takes away the numbers that read_file puts in front of each line.
+/// Takes away the numbers that read_file puts in front of each line. Small models leave out one of them, or
+/// the tab behind it, so it is enough that most lines have one and that they count up.
 fn without_numbers(text: &str) -> Option<String> {
     let mut plain = String::new();
+    let mut last = None;
+    let (mut numbered, mut others) = (0, 0);
     for line in text.split_inclusive('\n') {
-        let (number, rest) = line.split_once('\t')?;
-        number.trim().parse::<usize>().ok()?;
+        let Some((number, rest)) = number(line) else {
+            others += usize::from(!line.trim().is_empty());
+            plain.push_str(line);
+            continue;
+        };
+        if last.is_some_and(|last| number <= last) {
+            return None;
+        }
+        last = Some(number);
+        numbered += 1;
         plain.push_str(rest);
     }
-    (!plain.trim().is_empty()).then_some(plain)
+    let is_meant = numbered > others && !plain.trim().is_empty();
+    is_meant.then_some(plain)
+}
+
+/// The number in front of a line, and what comes behind it.
+fn number(line: &str) -> Option<(usize, &str)> {
+    let line = line.trim_start_matches(' ');
+    let end = line.find(|c: char| !c.is_ascii_digit())?;
+    let number = line[..end].parse().ok()?;
+    let rest = &line[end..];
+    let is_empty = rest.trim().is_empty();
+    let rest = if is_empty {
+        rest.trim_start_matches([' ', '\t'])
+    } else {
+        rest.strip_prefix('\t')?
+    };
+    Some((number, rest))
 }
 
 /// Compares whole lines without the spaces around them.
@@ -165,6 +192,17 @@ mod tests {
         let old = "3\t        start();\n4\t    }";
         let new = replace(FILE, old, "3\t        stop();\n4\t    }").unwrap();
         assert!(new.contains("    if ready {\n        stop();\n    }\n}\n"));
+
+        // Without the tab of an empty line, and without one number.
+        let old = "5\t}\n6\nfn start() {\n8\t    println!(\"started\");";
+        let new = replace(FILE, old, "5\t}\n6\nfn begin() {\n8\t    ready();").unwrap();
+        assert!(
+            new.ends_with("    }\n}\n\nfn begin() {\n    ready();\n}\n"),
+            "{new}"
+        );
+
+        assert_eq!(without_numbers("2\tb\n1\ta\n"), None);
+        assert_eq!(without_numbers("1\ta\nb\nc\n"), None);
     }
 
     #[test]
