@@ -101,14 +101,6 @@ fn imports(path: &Path, content: &[u8]) -> Option<Vec<Import>> {
         if !source.starts_with('.') || source.contains(['?', '#', '\\', '!']) {
             continue;
         }
-        let mut names = Vec::new();
-        for part in children(statement) {
-            match part.kind() {
-                "import_clause" => names.extend(imported(part, code)),
-                "export_clause" => names.extend(specified(part, code)),
-                _ => {}
-            }
-        }
         let verb = match statement.kind() {
             "export_statement" => "export",
             _ => "import",
@@ -116,10 +108,21 @@ fn imports(path: &Path, content: &[u8]) -> Option<Vec<Import>> {
         imports.push(Import {
             source,
             verb,
-            names,
+            names: names(statement, code),
         });
     }
     Some(imports)
+}
+
+/// The names that an import or an export takes from another file.
+pub fn names(statement: Node, code: &str) -> Vec<String> {
+    let parts = children(statement).into_iter();
+    let names = parts.flat_map(|part| match part.kind() {
+        "import_clause" => imported(part, code),
+        "export_clause" => specified(part, code),
+        _ => Vec::new(),
+    });
+    names.collect()
 }
 
 fn imported(clause: Node, code: &str) -> Vec<String> {
@@ -144,7 +147,7 @@ fn specified(list: Node, code: &str) -> Vec<String> {
 }
 
 /// The path that an import names, without `..` in it. `None` if it leaves the project.
-fn below(root: &Path, folder: &Path, source: &str) -> Option<PathBuf> {
+pub fn below(root: &Path, folder: &Path, source: &str) -> Option<PathBuf> {
     let mut path = folder.to_owned();
     for part in Path::new(source).components() {
         match part {
@@ -161,7 +164,7 @@ fn below(root: &Path, folder: &Path, source: &str) -> Option<PathBuf> {
 
 /// Whether something is there that the import could mean. Tools have endings of their own, such as
 /// `button.native.tsx`, so any will do.
-fn leads_somewhere(target: &Path) -> bool {
+pub fn leads_somewhere(target: &Path) -> bool {
     if target.exists() {
         return true;
     }
@@ -187,7 +190,7 @@ fn leads_somewhere(target: &Path) -> bool {
 }
 
 /// The files that an import can mean. More than one can be there, such as code and its types.
-fn candidates(target: &Path) -> Vec<PathBuf> {
+pub fn candidates(target: &Path) -> Vec<PathBuf> {
     let mut found = vec![target.to_owned()];
     for ending in ENDINGS {
         let mut name = target.as_os_str().to_owned();
@@ -322,7 +325,7 @@ pub fn file_of(root: &Path, folder: &Path, source: &str) -> Option<PathBuf> {
 }
 
 /// The way from a folder to a file, as an import writes it. The ending is there if the import of `like` had one.
-fn source_of(folder: &Path, file: &Path, like: &Path) -> Option<String> {
+pub fn source_of(folder: &Path, file: &Path, like: &Path) -> Option<String> {
     let shared = folder
         .components()
         .zip(file.components())

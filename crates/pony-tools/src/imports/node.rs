@@ -123,7 +123,8 @@ pub fn correct(root: &Path, path: &Path, content: &[u8]) -> Option<Correction> {
     if !runs.has_test_program && runs.is_test && !imports.is_empty() {
         code = with_test_imports(path, &code, &imports, runs.has_modules);
         done.push(format!(
-            "This project has no Jest or a similar program, so {} now comes from node:test.",
+            "This project has no Jest or a similar program, so {} now comes from node:test, which \
+             is a part of Node and needs no installation.",
             imports
                 .iter()
                 .map(|binding| binding.local.as_str())
