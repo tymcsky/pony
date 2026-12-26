@@ -20,6 +20,7 @@ pub use taken_out::Former;
 
 pub mod copied;
 mod gone;
+mod heading;
 mod last_brackets;
 mod left;
 mod line_breaks;
@@ -381,6 +382,7 @@ impl Action for Change {
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
+            result.push_str(&heading::note(&self.path, &self.after, &shown).unwrap_or_default());
             // All would say that a name is gone, and the first ones know if that is a problem.
             let note = left::note(context, &self.path, before, &self.after)
                 .await
