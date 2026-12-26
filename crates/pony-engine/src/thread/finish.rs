@@ -17,7 +17,7 @@ use pony_tools::clip;
 use tokio_util::sync::CancellationToken;
 
 use super::{Shared, advice::Aside, question::asks_person, transcript::whole, turn::Worker};
-use crate::prompt;
+use crate::{instructions, prompt};
 use patch::Patch;
 
 /// The turn ends without the check if there is no answer after this time.
@@ -36,6 +36,8 @@ const MIN_WORK_BYTES: usize = 6_000;
 const MESSAGES: usize = 12;
 const MESSAGE_BYTES: usize = 2_000;
 const MIN_MESSAGE_BYTES: usize = 200;
+/// How much of the project's rules it reads at most.
+const RULES_BYTES: usize = 8_000;
 const MAX_POINTS: usize = 8;
 const POINT_BYTES: usize = 400;
 
@@ -260,6 +262,10 @@ impl Worker {
         });
         let from = self.looks.from.min(self.messages.len());
         let room = room.clamp(MIN_WORK_BYTES, WORK_BYTES);
+        // They may have changed since the session began.
+        let rules = instructions::load(&self.config.home, &self.config.context.root);
+        let rules = prompt::rules(&rules, (room / 4).min(RULES_BYTES));
+        let room = room - rules.len().min(room / 4);
         let patch = self.patch().await;
         let patch = Patch::new(&patch);
         let changes = match patch.is_empty() {
@@ -274,7 +280,7 @@ impl Worker {
         let text = format!(
             "What the person wrote in this session, the oldest first:\n<person>\n{}\n</person>\n\n\
              This is the request to check:\n<request>\n{}\n</request>\n\n\
-             {}{changes}The work on it:\n<work>\n{work}\n</work>\n\n{}",
+             {}{rules}{changes}The work on it:\n<work>\n{work}\n</work>\n\n{}",
             said(&self.shared, room / 3),
             self.steer.request_text(),
             prompt::left_open(&self.looks.left),

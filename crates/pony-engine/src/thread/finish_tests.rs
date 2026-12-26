@@ -301,3 +301,20 @@ async fn small_things_and_questions_are_not_checked() {
     assert_eq!(client.turn().await.0, TurnStatus::Completed);
     assert_eq!(f.requests().len(), 4);
 }
+
+#[tokio::test]
+async fn the_rules_of_the_project_are_checked_too() {
+    let f = fixture(vec![
+        Step::Say("All done."),
+        Step::Say("OK: c.txt | it was written"),
+    ]);
+    std::fs::write(f.root.join("AGENTS.md"), "Name each new file in LIST.md.").unwrap();
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt");
+    client.turn().await;
+    let check = last(&f, 4);
+    assert!(
+        check.contains("<rules>\nName each new file in LIST.md.\n</rules>"),
+        "{check}"
+    );
+}
