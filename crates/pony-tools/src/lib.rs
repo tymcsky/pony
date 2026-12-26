@@ -83,6 +83,8 @@ pub struct ToolContext {
     max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// The content of each file before a tool changed it the last time.
+    replaced: Mutex<HashMap<PathBuf, Vec<u8>>>,
     /// The files that were not there before a tool wrote them.
     made: Mutex<HashSet<PathBuf>>,
 }
@@ -100,6 +102,7 @@ impl ToolContext {
             sees: AtomicBool::new(false),
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
+            replaced: Mutex::default(),
             made: Mutex::default(),
         }
     }
@@ -148,7 +151,16 @@ impl ToolContext {
         if is_new {
             self.made.lock().unwrap().insert(path.into());
         }
-        self.seen.lock().unwrap().insert(path.into(), bytes);
+        let before = self.seen.lock().unwrap().insert(path.into(), bytes);
+        if let Some(before) = before {
+            self.replaced.lock().unwrap().insert(path.into(), before);
+        }
+    }
+
+    /// Whether the last change that a tool made to a file took this text out, as an addition to a message.
+    fn was_there(&self, path: &Path, text: &str) -> &'static str {
+        let replaced = self.replaced.lock().unwrap();
+        edit::was_there(replaced.get(path).map(Vec::as_slice), text)
     }
 
     /// The files that are still as the model last saw them.
