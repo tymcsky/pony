@@ -1,13 +1,16 @@
 //! Edits whose old text is not quite what the file has. Small models often get the indentation
-//! wrong, copy the line numbers, or type a plain quote where the file has a curly one. If it is clear what they mean, the edit is made anyway, and
-//! otherwise they see the place that comes closest.
+//! wrong, copy the line numbers, type a plain quote where the file has a curly one, or lose signs. If it is
+//! clear what they mean, the edit is made anyway, and otherwise they see the place that comes closest.
 
+mod replay;
 mod signs;
 
 use super::numbered;
 
 /// An old text with fewer letters than this could match by accident.
 const MIN_LETTERS: usize = 8;
+/// A line has to have so many words of the old text to be shown for it, and four of five of them.
+const MIN_WORDS: usize = 3;
 
 /// Replaces `old`, which does not occur in `text` exactly. The error is a message for the model.
 pub fn replace(text: &str, old: &str, new: &str) -> Result<String, String> {
@@ -59,11 +62,13 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         return Ok(format!("{before}{new}{after}"));
     }
 
-    // Lines such as `}` are everywhere and say nothing about the place.
-    let score = |start: usize| {
+    if let Some(changed) = replay::replace(text, old, new) {
+        return Ok(changed);
+    }
+
+    let score = |start: usize| -> usize {
         let pairs = lines[start..].iter().zip(&wanted);
-        let same = pairs.filter(|(line, old)| line.trim() == old.trim() && old.trim().len() > 3);
-        same.count()
+        pairs.map(|(line, old)| likeness(line, old)).sum()
     };
     let mut best = (0, 0);
     for start in 0..lines.len() {
@@ -85,12 +90,35 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         ));
     }
     let shown: Vec<&str> = text.lines().collect();
-    let end = (best.1 + wanted.len()).min(shown.len());
+    // The model may have left out a line.
+    let end = (best.1 + wanted.len() + 1).min(shown.len());
     Err(format!(
         "{advice}. This part of the file comes closest. Copy the text from here, without the line \
          numbers:\n{}",
         numbered(&shown, best.1, end)
     ))
+}
+
+/// How much a line is like the one that the model wrote. Lines such as `}` are everywhere and say nothing
+/// about the place.
+fn likeness(line: &str, old: &str) -> usize {
+    let (line, old) = (line.trim(), old.trim());
+    if old.len() <= 3 {
+        return 0;
+    }
+    if line == old {
+        return 3;
+    }
+    // Small models leave out signs, such as a semicolon or the quotes around a text.
+    let (has, wants) = (words(line), words(old));
+    let same = wants.iter().filter(|word| has.contains(word)).count();
+    let is_like = same >= MIN_WORDS && same * 5 >= has.len().max(wants.len()) * 4;
+    usize::from(is_like)
+}
+
+fn words(text: &str) -> Vec<&str> {
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.filter(|word| !word.is_empty()).collect()
 }
 
 fn letters_in(text: &str) -> usize {
@@ -171,6 +199,20 @@ mod tests {
         let old = "3\t        start();\n4\t    }";
         let new = replace(FILE, old, "3\t        stop();\n4\t    }").unwrap();
         assert!(new.contains("    if ready {\n        stop();\n    }\n}\n"));
+    }
+
+    #[test]
+    fn a_line_with_other_signs_is_shown() {
+        let file =
+            "import x from \"./x.js\";\n\nexport const line = (id) => `${x.get(id).name}`;\n";
+        let old = "export const line = (id) => ${x.get(id).name};";
+        let error = replace(file, old, "gone").unwrap_err();
+        assert!(
+            error.contains("3\texport const line = (id) => `$"),
+            "{error}"
+        );
+        let error = replace(file, "export const other = 5;", "gone").unwrap_err();
+        assert!(error.contains("Find the place with grep"), "{error}");
     }
 
     #[test]
