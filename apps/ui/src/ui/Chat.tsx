@@ -18,8 +18,8 @@ import {
   Undo2,
   Wrench,
 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { countLines } from "../diff";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { countLines, splitFiles } from "../diff";
 import { type Entry, groupRows, type Row, type SessionView, splitGithub, summarize, type ToolEntry } from "../session";
 import { openProjects } from "../projectStore";
 import { copy, type Detail, openAgent, useOwnProject, useStore } from "../store";
@@ -340,7 +340,7 @@ function Work({ steps, detail, last }: { steps: Entry[]; detail: Detail; last: b
 function StepIcon({ tool }: { tool: string }) {
   if (tool === "shell") return <SquareTerminal size={15} />;
   if (tool === "agent") return <Bot size={15} />;
-  if (["edit_file", "write_file"].includes(tool)) return <FilePenLine size={15} />;
+  if (["edit_file", "write_file", "rename"].includes(tool)) return <FilePenLine size={15} />;
   if (tool === "read_file") return <FileText size={15} />;
   if (["glob", "grep"].includes(tool)) return <Search size={15} />;
   if (["open_app", "use_app"].includes(tool)) return <AppWindow size={15} />;
@@ -378,7 +378,14 @@ function OpenAgent({ name }: { name: string }) {
 
 function StepBody({ step }: { step: ToolEntry }) {
   const path = String(step.input?.path ?? "");
-  if (step.diff && step.status !== "failed") return <Diff patch={step.diff} path={path} />;
+  if (step.diff && step.status !== "failed") {
+    return splitFiles(step.diff, path).map((file, index, all) => (
+      <Fragment key={index}>
+        {all.length > 1 && <div className="detail-title">{file.path}</div>}
+        <Diff patch={file.patch} path={file.path} />
+      </Fragment>
+    ));
+  }
   const command = step.tool === "shell" ? String(step.input?.command ?? "") : "";
   const { output } = step;
   const agent = ["agent", "message_agent"].includes(step.tool) ? String(step.input?.name ?? "") : "";

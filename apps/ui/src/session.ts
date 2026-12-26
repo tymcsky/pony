@@ -467,6 +467,7 @@ export function namedFile(text: string): { path: string; line?: number } | null 
 const KINDS: [string[], string, string, string][] = [
   [["edit_file", "write_file"], "Edited", "file", "files"],
   [["read_file"], "Read", "file", "files"],
+  [["rename"], "Renamed", "name", "names"],
   [["glob", "grep"], "Searched", "time", "times"],
   [["shell"], "Ran", "command", "commands"],
   [["open_app"], "Opened", "app", "apps"],
