@@ -1246,27 +1246,24 @@ mod tests {
         assert_eq!(f.check("shell", "make"), "deny");
     }
 
+    #[cfg(unix)]
     #[test]
     fn auto_mode_trusts_a_sandbox_that_only_lets_commands_read() {
         let mut f = fixture(&[], &["shell(npm publish *)"], &[]);
         f.gate.keeps = Keeps::Changes;
         fs::write(f.gate.root.join(".env"), "").unwrap();
-        fs::create_dir_all(&f.gate.home).unwrap();
-        let private = f.gate.home.join("notes.txt");
-        fs::write(&private, "").unwrap();
-        let private = private.display();
         let harmless = "sed -n '5,9p' a.log; python3 -c 'print(1)' > out.txt";
         f.gate.set_mode(Mode::AcceptEdits);
         assert_eq!(f.check("shell", harmless), "ask");
         f.gate.set_mode(Mode::Auto);
         assert_eq!(f.check("shell", harmless), "allow");
         for command in [
-            format!("cat {private}"),
-            "cat .env".into(),
-            "git commit -m x".into(),
-            "npm publish".into(),
+            "sort /etc/hosts",
+            "sort .env",
+            "git commit -m x",
+            "npm publish",
         ] {
-            assert_eq!(f.check("shell", &command), "ask", "{command}");
+            assert_eq!(f.check("shell", command), "ask", "{command}");
         }
         assert_eq!(f.check("outside", harmless), "ask");
     }
