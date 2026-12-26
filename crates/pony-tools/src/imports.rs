@@ -7,6 +7,7 @@ mod correct;
 mod exports;
 pub mod loose;
 pub mod mentioned;
+pub mod moved_out;
 pub mod nested;
 pub mod node;
 pub mod pieces;
