@@ -3,8 +3,8 @@
 
 mod bare;
 mod json;
+mod no_wait;
 mod python;
-mod same_again;
 mod written;
 
 use pony_protocol::{
@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 
 use crate::{ModelReply, Stop, openai};
 
-pub use same_again::before_same_call;
+pub use no_wait::calls_without_wait;
+
+/// The name of a tool and its input.
+type Call = (String, Value);
 
 /// The field that holds arguments which nobody could read. The tool explains it to the model.
 const INVALID: &str = "INVALID_JSON";
