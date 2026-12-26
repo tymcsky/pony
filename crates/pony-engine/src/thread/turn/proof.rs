@@ -7,7 +7,7 @@ impl Worker {
     pub fn untested(&mut self, answer: &str) -> Option<String> {
         // Agents have only their part, and others may be in the middle of theirs.
         let can_run = self.tools.contains_key("shell") && self.config.parent.is_none();
-        if !can_run || asks_person(answer) {
+        if !self.config.finish_check || !can_run || asks_person(answer) {
             return None;
         }
         let root = &self.config.context.root;
