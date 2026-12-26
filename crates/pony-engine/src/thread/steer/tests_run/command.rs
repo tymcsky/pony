@@ -1,14 +1,39 @@
 //! Finds the command that runs the tests which belong to a file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 /// How many files of a folder are looked at to find a test.
 const MAX_FILES: usize = 100;
 
-/// Says how to run the tests for a file. `None` if the project has none, or nothing tells how they run.
-pub fn find(root: &Path, file: &str) -> Option<String> {
+/// How to run the tests that belong to a file.
+pub struct Found {
+    /// Where, if that is not the folder of the project.
+    folder: Option<PathBuf>,
+    command: &'static str,
+}
+
+impl Found {
+    /// For the model.
+    pub fn in_words(&self) -> String {
+        match &self.folder {
+            None => format!("Run them now: {}", self.command),
+            Some(folder) => format!("Run them now in {}: {}", folder.display(), self.command),
+        }
+    }
+
+    /// For any shell.
+    pub fn line(&self) -> String {
+        match &self.folder {
+            None => self.command.into(),
+            Some(folder) => format!("cd '{}'; {}", folder.display(), self.command),
+        }
+    }
+}
+
+/// `None` if the project has no tests, or nothing tells how they run.
+pub fn find(root: &Path, file: &str) -> Option<Found> {
     let of_folder: fn(&Path) -> Option<&'static str> = match file.rsplit_once('.')?.1 {
         "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" | "vue" | "svelte" => node,
         "py" => python,
@@ -21,9 +46,9 @@ pub fn find(root: &Path, file: &str) -> Option<String> {
     let mut inside = folders.take_while(|folder| folder.starts_with(root));
     let (folder, command) =
         inside.find_map(|folder| of_folder(folder).map(|command| (folder, command)))?;
-    Some(match folder == root {
-        true => format!("Run them now: {command}"),
-        false => format!("Run them now in {}: {command}", folder.display()),
+    Some(Found {
+        folder: (folder != root).then(|| folder.to_owned()),
+        command,
     })
 }
 
@@ -82,13 +107,21 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        let command = |file: &str| find(dir.path(), file).unwrap_or_default();
+        let found = |file: &str| find(dir.path(), file);
+        let command = |file: &str| found(file).map_or(String::new(), |found| found.in_words());
         write("package.json", r#"{"type": "module"}"#);
         assert_eq!(command("src/a.js"), "");
         write("test/a.test.js", "import test from 'node:test';");
         assert_eq!(command("src/a.js"), "Run them now: node --test");
         write("ui/package.json", r#"{"scripts": {"test": "vitest"}}"#);
         assert!(command("ui/src/a.ts").ends_with("ui: npm test"));
+        assert!(
+            found("ui/src/a.ts")
+                .unwrap()
+                .line()
+                .ends_with("ui'; npm test")
+        );
+        assert_eq!(found("src/a.js").unwrap().line(), "node --test");
 
         assert_eq!(command("a.rs"), "");
         write("Cargo.toml", "");

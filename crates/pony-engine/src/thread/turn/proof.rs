@@ -1,16 +1,84 @@
-//! Sends a model back that wants to end with a broken file, or without a run of the tests.
+//! Sends a model back that wants to end with a broken file, or without a run of the tests. If it can, Pony runs
+//! them itself.
 
-use super::{super::question::asks_person, Worker};
+use pony_protocol::{Mode, ToolStatus, model::Block, new_id};
+use pony_tools::GOES_ON;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use super::{super::question::asks_person, Call, Worker};
+use crate::permissions::Verdict;
+
+/// What a person writes who does not want a run of the tests. The model then decides what is meant.
+const NO_TESTS: [&str; 6] = [
+    "not run",
+    "n't run",
+    "without running",
+    "not test",
+    "n't test",
+    "no test",
+];
 
 impl Worker {
     /// What to tell a model that wants to end with this answer, if something shows that the work is not done.
-    pub fn unproven(&mut self, answer: &str) -> Option<String> {
+    pub async fn unproven(&mut self, answer: &str, cancel: &CancellationToken) -> Option<String> {
         if !self.config.finish_check || asks_person(answer) {
             return None;
         }
-        self.mistakes()
-            .or_else(|| self.copies())
-            .or_else(|| self.untested(answer))
+        if let Some(note) = self.mistakes().or_else(|| self.copies()) {
+            return Some(note);
+        }
+        match self.failing_tests(cancel).await {
+            None => self.untested(answer),
+            note => note,
+        }
+    }
+
+    /// Runs the tests of the project if the model did not, and says what is wrong with them. Tests that pass
+    /// need no further word from the model.
+    async fn failing_tests(&mut self, cancel: &CancellationToken) -> Option<String> {
+        let request = self.steer.request_text().to_lowercase();
+        if !self.can_test() || NO_TESTS.iter().any(|words| request.contains(words)) {
+            return None;
+        }
+        let command = self
+            .steer
+            .tests_run
+            .take_command(&self.config.context.root)
+            .filter(|command| self.runs_without_asking(command))?;
+        let calls = [Call {
+            id: new_id(),
+            name: "shell".into(),
+            input: json!({ "command": command }),
+        }];
+        let (mut results, statuses) = self.run_calls(&calls, cancel).await;
+        let Some(Block::ToolResult { text, .. }) = results.first() else {
+            return None;
+        };
+        let text = text.clone();
+        // This is no step of the model, so it says nothing about its course.
+        let _ = self.steer(&calls, &mut results, &statuses);
+        let what = match statuses.first()? {
+            ToolStatus::Succeeded if text.contains(GOES_ON) => "They are not done yet",
+            ToolStatus::Failed => "They did not pass",
+            _ => return None,
+        };
+        Some(format!(
+            "You changed code, but the tests of the project did not run since, so Pony ran them: {command}\n\
+             {what}:\n\n{text}\n\nIf your change is the reason, or the person asked for passing tests, correct \
+             it now. Pony then runs them again. Otherwise tell the person which tests fail and why."
+        ))
+    }
+
+    /// Whether nobody has to be asked. What the person would have to allow is for the model to ask for.
+    fn runs_without_asking(&self, command: &str) -> bool {
+        let gate = &self.shared.gate;
+        let input = json!({ "command": command });
+        let tool = self.tools.get("shell");
+        let prepared = tool.and_then(|tool| tool.prepare(input, &self.config.context).ok());
+        prepared.is_some_and(|prepared| {
+            gate.mode() == Mode::Auto || matches!(gate.check(&prepared.access), Verdict::Allow)
+        })
     }
 
     /// A small model that did not understand such a note after its edit goes on, and says that all is done.

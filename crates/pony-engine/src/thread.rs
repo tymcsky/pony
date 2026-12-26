@@ -1008,6 +1008,8 @@ mod loop_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
+mod own_run_tests;
+#[cfg(test)]
 mod own_turns_tests;
 #[cfg(test)]
 mod project_tests;
