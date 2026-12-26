@@ -251,7 +251,7 @@ pub fn wrong(
                 names: ranges.clone(),
                 at,
                 is_alone: true,
-                end: statement.end_byte(),
+                statement: statement.byte_range(),
             })
         })
     })

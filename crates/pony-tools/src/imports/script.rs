@@ -261,7 +261,7 @@ pub fn wrong(
                 names: names.iter().map(Node::byte_range).collect(),
                 at,
                 is_alone,
-                end: statement.end_byte(),
+                statement: statement.byte_range(),
             })
         })
     })

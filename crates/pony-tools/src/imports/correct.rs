@@ -6,7 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{MAX_SHOWN, files_with, python, script};
+use super::{
+    MAX_SHOWN,
+    exports::{children, text},
+    files_with, python, script,
+};
 use crate::syntax;
 
 /// A name that an import takes from the wrong file. The ranges are bytes in the text.
@@ -23,8 +27,8 @@ pub struct Wrong {
     pub at: usize,
     /// Whether the import takes nothing beside these names.
     pub is_alone: bool,
-    /// Where the import ends.
-    pub end: usize,
+    /// The whole import.
+    pub statement: Range<usize>,
 }
 
 pub struct Correction {
@@ -56,7 +60,11 @@ pub fn correct(
         let Some(wrong) = find(root, path, is_sure, (tree.root_node(), code)) else {
             break;
         };
-        content = wrong.corrected(code).into_bytes();
+        // The model may have added the right line, and left the wrong one as it was.
+        let is_there = children(tree.root_node())
+            .into_iter()
+            .any(|other| other.byte_range() != wrong.statement && takes(text(other, code), &wrong));
+        content = wrong.corrected(code, is_there).into_bytes();
         moved.push(format!("{} from \"{}\"", wrong.name, wrong.source));
     }
     (!moved.is_empty()).then(|| Correction {
@@ -70,8 +78,15 @@ pub fn correct(
 }
 
 impl Wrong {
-    fn corrected(&self, code: &str) -> String {
-        if self.names.len() == 1 && self.is_alone {
+    fn corrected(&self, code: &str, is_there: bool) -> String {
+        let is_only = self.names.len() == 1 && self.is_alone;
+        if is_only && is_there {
+            let after = &code[self.statement.end..];
+            let after = after.strip_prefix('\r').unwrap_or(after);
+            let after = after.strip_prefix('\n').unwrap_or(after);
+            return format!("{}{after}", &code[..self.statement.start]);
+        }
+        if is_only {
             let (before, after) = (&code[..self.from.start], &code[self.from.end..]);
             return format!("{before}{}{after}", self.source);
         }
@@ -81,16 +96,32 @@ impl Wrong {
             (None, Some(before)) => self.names[before].end..name.end,
             (None, None) => name.clone(),
         };
-        let line_end = if code.contains("\r\n") { "\r\n" } else { "\n" };
+        let (line_end, line) = match (is_there, code.contains("\r\n")) {
+            (true, _) => ("", ""),
+            (false, true) => ("\r\n", &*self.line),
+            (false, false) => ("\n", &*self.line),
+        };
         [
             &code[..taken.start],
-            &code[taken.end..self.end],
+            &code[taken.end..self.statement.end],
             line_end,
-            &self.line,
-            &code[self.end..],
+            line,
+            &code[self.statement.end..],
         ]
         .concat()
     }
+}
+
+/// Whether a statement already takes the name from the right file.
+fn takes(statement: &str, wrong: &Wrong) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || "_$".contains(c);
+    let mut words = statement.split(|c: char| !is_word(c));
+    let mut sources = statement.split(|c: char| c.is_whitespace() || "'\";".contains(c));
+    ["import", "export", "from"]
+        .iter()
+        .any(|word| statement.starts_with(word))
+        && words.any(|word| word == wrong.name)
+        && sources.any(|source| source == wrong.source)
 }
 
 /// The file that has a name, if there is no second one. `path` is the file with the import, which has the name
@@ -164,6 +195,22 @@ mod tests {
                 corrected(&SCRIPTS, "index.js", text).as_deref(),
                 Some(expected)
             );
+        }
+    }
+
+    #[test]
+    fn a_right_line_that_is_there_does_not_come_twice() {
+        let right = "export { median } from './src/median.js';\n";
+        for (wrong, expected) in [
+            (
+                "export { mean, median } from './src/mean.js';\n",
+                "export { mean } from './src/mean.js';\n",
+            ),
+            ("export { median } from './src/mean.js';\n", ""),
+        ] {
+            let text = format!("{wrong}{right}");
+            let expected = format!("{expected}{right}");
+            assert_eq!(corrected(&SCRIPTS, "index.js", &text), Some(expected));
         }
     }
 
