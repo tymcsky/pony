@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Language, Node, Parser, Tree};
 
 /// Larger files are often generated, and take a while.
-const MAX_BYTES: usize = 500_000;
+pub const MAX_BYTES: usize = 500_000;
 const MAX_SHOWN: usize = 3;
 const MAX_LINE: usize = 160;
 /// Real code is not nested deeper, and a text made of brackets must not use up the stack.
@@ -48,18 +48,50 @@ fn language(path: &Path) -> Option<Language> {
     })
 }
 
-/// The first errors. `None` if the text cannot be checked.
-fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
+/// Reads a file as code in the language that its name says. `None` if that is not possible.
+pub fn parse<'a>(path: &Path, text: &'a [u8]) -> Option<(Tree, &'a str)> {
+    parse_as(&language(path)?, text)
+}
+
+fn parse_as<'a>(language: &Language, text: &'a [u8]) -> Option<(Tree, &'a str)> {
     if text.len() > MAX_BYTES {
         return None;
     }
     let text = std::str::from_utf8(text).ok()?;
     let mut parser = Parser::new();
     parser.set_language(language).ok()?;
-    let tree = parser.parse(text, None)?;
+    Some((parser.parse(text, None)?, text))
+}
+
+/// The first errors. `None` if the text cannot be checked.
+fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
+    let (tree, text) = parse_as(language, text)?;
     let mut found = Vec::new();
     collect(tree.root_node(), text, 0, &mut found);
     Some(found)
+}
+
+/// The names of the functions, classes and other parts that a file defines at its top. Empty if it is no
+/// code that can be read.
+pub fn definitions(path: &Path, text: &[u8]) -> Vec<String> {
+    let tree = language(path).and_then(|language| {
+        let mut parser = Parser::new();
+        parser.set_language(&language).ok()?;
+        (text.len() <= MAX_BYTES).then(|| parser.parse(text, None))?
+    });
+    let Some(tree) = tree else {
+        return Vec::new();
+    };
+    let mut cursor = tree.walk();
+    let parts = tree.root_node().named_children(&mut cursor);
+    let names = parts.filter_map(|part| {
+        // `export` and decorators stand around what they are for.
+        let inner = ["declaration", "definition"];
+        let inner = inner.iter().find_map(|name| part.child_by_field_name(name));
+        let name = inner.unwrap_or(part).child_by_field_name("name")?;
+        name.utf8_text(text).ok().map(str::to_owned)
+    });
+    names.collect()
 }
 
 fn collect(node: Node, text: &str, depth: usize, found: &mut Vec<String>) {
@@ -131,6 +163,30 @@ mod tests {
             assert_eq!(check(name, None, good), None, "{name}");
             let error = check(name, Some(good), bad);
             assert!(error.is_some_and(|e| e.contains("line ")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_file_are_known() {
+        for (name, code, expected) in [
+            (
+                "a.js",
+                "export function a() {}\nclass B {}\nlet c = 1;\n",
+                vec!["a", "B"],
+            ),
+            (
+                "a.py",
+                "@x\ndef a():\n    def inner(): pass\nclass B: pass\n",
+                vec!["a", "B"],
+            ),
+            ("a.rs", "pub fn a() {}\nstruct B;\n", vec!["a", "B"]),
+            ("a.txt", "function a() {}", vec![]),
+        ] {
+            assert_eq!(
+                definitions(Path::new(name), code.as_bytes()),
+                expected,
+                "{name}"
+            );
         }
     }
 
