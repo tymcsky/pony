@@ -427,6 +427,9 @@ impl Steer {
     pub fn after_calls(&mut self) -> Course {
         (self.nudges, self.must_call) = (0, false);
         self.steps += 1;
+        if let Some(tasks) = &mut self.tasks {
+            tasks.age += u32::from(tasks.is_current());
+        }
         match self.circles.end_reply() {
             Course::Fine => {}
             course => return course,
@@ -482,15 +485,14 @@ impl Steer {
                  know enough, go on yourself."
             ));
         }
-        if let Some(tasks) = self.tasks.as_mut().filter(|tasks| tasks.is_current()) {
-            tasks.age += 1;
-            if tasks.age.is_multiple_of(TASKS_ARE_STALE) {
-                return Course::Note(format!(
-                    "Your task list has not changed for a while. Update it if it is out of date, \
-                     and go on with the next open task:\n{}",
-                    tasks.left()
-                ));
-            }
+        if let Some(tasks) = self.tasks.as_ref().filter(|tasks| tasks.is_current())
+            && tasks.age.is_multiple_of(TASKS_ARE_STALE)
+        {
+            return Course::Note(format!(
+                "Your task list has not changed for a while. Update it if it is out of date, \
+                 and go on with the next open task:\n{}",
+                tasks.left()
+            ));
         }
         if let Some(note) = self.request_again() {
             return Course::Note(note);

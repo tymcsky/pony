@@ -194,6 +194,15 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_went_wrong_counts_as_work_on_the_tasks() {
+        let mut steer = Steer::default();
+        steer.update_tasks(&json!({"tasks": [{"title": "Fix it", "status": "pending"}]}));
+        steer.is_wrong = true;
+        assert_eq!(steer.after_calls(), Course::Fine);
+        assert!(steer.nudge("I leave it.", false, App::None).is_some());
+    }
+
+    #[test]
     fn tasks_of_an_earlier_request_do_not_interrupt() {
         let mut steer = Steer::default();
         let list = |status| json!({"tasks": [{"title": "Add sound", "status": status}]});
