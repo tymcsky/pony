@@ -15,6 +15,7 @@ use crate::{
 };
 
 pub use gone::Replaced;
+pub use taken_out::Former;
 
 pub mod copied;
 mod gone;
@@ -25,6 +26,7 @@ pub mod mistakes;
 mod nearly;
 mod no_old_text;
 pub mod several;
+mod taken_out;
 
 /// How many lines around a change its result shows, and how many in all.
 const SHOWN_AROUND: usize = 2;

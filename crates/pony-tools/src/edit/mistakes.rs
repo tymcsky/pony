@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::lost_signs;
+use super::{lost_signs, taken_out};
 use crate::{
     ToolContext,
     imports::{self, Correction},
@@ -19,19 +19,36 @@ pub fn note(
     before: Option<&[u8]>,
     after: &[u8],
 ) -> Option<String> {
+    taken_out::remember(context, path, before);
     let mut broken = context.broken.lock().unwrap();
     let was_broken = broken.contains(path);
     let before = before.filter(|_| !was_broken);
-    let errors = errors(context, path, before, after);
-    match &errors {
-        Some(_) => broken.insert(path.into()),
-        None => broken.remove(path),
+    let errors = new_errors(context, path, before, after);
+    let taken_out = match &errors {
+        Some(_) => Vec::new(),
+        None => taken_out::still_used(context, path, after),
     };
+    match errors.is_some() || !taken_out.is_empty() {
+        true => broken.insert(path.into()),
+        false => broken.remove(path),
+    };
+    let errors = errors.or_else(|| {
+        // The lines that use these are in the result already.
+        let named = context.gone.lock().unwrap();
+        let others = taken_out.into_iter();
+        taken_out::note(others.filter(|(name, _)| !named.contains(name)).collect())
+    });
     let again = if was_broken { STILL } else { "" };
     errors.map(|errors| format!("{errors}{again}"))
 }
 
-fn errors(
+/// All that is wrong in a file with this content.
+fn errors(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
+    new_errors(context, path, None, content)
+        .or_else(|| taken_out::note(taken_out::still_used(context, path, content)))
+}
+
+fn new_errors(
     context: &ToolContext,
     path: &Path,
     before: Option<&[u8]>,
@@ -46,7 +63,7 @@ fn errors(
 /// The mistake that the model has left in a file, for a change that could not be made.
 pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
     let is_broken = context.broken.lock().unwrap().contains(path);
-    let errors = is_broken.then(|| errors(context, path, None, content))??;
+    let errors = is_broken.then(|| errors(context, path, content))??;
     let (_, what) = errors.split_once(":]\n")?;
     Some(format!(
         "[This edit changed nothing. The file still has a mistake from before:]\n{what}"
@@ -55,9 +72,10 @@ pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String
 
 /// Looks at the content of a file for one kind of mistake.
 type Step<'a> = dyn Fn(&[u8]) -> Option<Correction> + 'a;
+type FindImports = fn(&Path, &Path, &[u8], &dyn Fn(&Path) -> bool) -> Option<Correction>;
 
 /// Corrects what is surely a mistake: signs that were lost in a copy, code for
-/// another kind of project, and imports that lead nowhere.
+/// another kind of project, and imports that lead nowhere or are missing.
 pub fn correct(
     context: &ToolContext,
     path: &Path,
@@ -65,10 +83,11 @@ pub fn correct(
     after: &[u8],
 ) -> Option<Correction> {
     let mut all: Option<Correction> = None;
-    let steps: [&Step; 3] = [
+    let steps: [&Step; 4] = [
         &|content| correct_signs(context, path, before, content),
         &|content| imports::node::correct(&context.root, path, content),
-        &|content| correct_imports(context, path, content),
+        &|content| correct_imports(context, path, content, imports::correct),
+        &|content| correct_imports(context, path, content, imports::add_missing),
     ];
     for step in steps {
         let content = all.as_ref().map_or(after, |done| &done.content);
@@ -100,14 +119,18 @@ fn correct_signs(
     lost_signs::correct(path, before, after, &sources)
 }
 
-/// Corrects imports that lead nowhere. The first time only if the model made the file itself that has the name,
+/// Corrects imports that lead nowhere, or adds those that are missing. The first time only if the model made the file itself that has the name,
 /// because otherwise it may be about to write what is missing. After that it had its chance.
-fn correct_imports(context: &ToolContext, path: &Path, after: &[u8]) -> Option<Correction> {
+fn correct_imports(
+    context: &ToolContext,
+    path: &Path,
+    after: &[u8],
+    find: FindImports,
+) -> Option<Correction> {
     let was_told = context.broken.lock().unwrap().contains(path);
     let made = context.made.lock().unwrap();
-    imports::correct(&context.root, path, after, &|file| {
-        was_told || made.contains(file)
-    })
+    let is_sure = |file: &Path| was_told || made.contains(file);
+    find(&context.root, path, after, &is_sure)
 }
 
 /// All files that the model has left with a mistake, and what is wrong in them now. One that was corrected in
@@ -117,7 +140,7 @@ pub fn all_open(context: &ToolContext) -> Option<String> {
     paths.sort();
     let open = paths.iter().filter_map(|path| {
         let content = std::fs::read(path).ok()?;
-        let errors = errors(context, path, None, &content)?;
+        let errors = errors(context, path, &content)?;
         Some(format!(
             "{}:\n{errors}",
             paths::display(&context.root, path)

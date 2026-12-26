@@ -277,7 +277,7 @@ pub fn place_of(root: &Path, path: &Path, name: &str) -> Option<Place> {
     let module = module_name(&other)
         .filter(|module| other.parent() == Some(folder) && *module != "__init__");
     Some(Place {
-        line: module.map(|module| format!("from {dot}{module} import {name}")),
+        source: module.map(|module| format!("{dot}{module}")),
         file,
     })
 }

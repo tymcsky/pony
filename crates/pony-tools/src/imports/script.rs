@@ -283,7 +283,7 @@ pub fn place_of(root: &Path, path: &Path, content: &[u8], name: &str) -> Option<
     let like = imports.first().map(|import| import.source.as_str());
     let source = source_like(root, path, &root.join(&file), like)?;
     Some(Place {
-        line: Some(format!("import {{ {name} }} from \"{source}\";")),
+        source: Some(source),
         file,
     })
 }
