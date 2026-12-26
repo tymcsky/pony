@@ -99,3 +99,30 @@ async fn a_model_that_only_looks_hears_again_what_is_wrong() {
         told[4]
     );
 }
+
+#[tokio::test]
+async fn general_advice_waits_until_the_example_is_right() {
+    let list = |tasks: &str| Step::Call(vec![("update_tasks", json!({ "tasks": tasks }))]);
+    let f = Fixture::new(vec![
+        write("export const double = (x) => x + 1;\n"),
+        write("export const double = (x) => x * 2;\n"),
+        list("[]"),
+        Step::Say("Done."),
+        // Work with several steps is compared with the request.
+        Step::Say("Nothing is open."),
+    ]);
+    let mut config = f.config();
+    config.finish_check = true;
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    let more = "Leave everything else in the folder as it is. ".repeat(6);
+    client.say(&format!(
+        "Write double.mjs, so that double(2) has to give 4. {more}"
+    ));
+    client.turn().await;
+    let requests = f.requests();
+    let heard = |index: usize| texts(requests[index].last().unwrap()).concat();
+    assert!(heard(1).contains("double(2) gives 3"), "{}", heard(1));
+    assert!(!heard(1).contains("several points"), "{}", heard(1));
+    assert!(heard(2).contains("several points"), "{}", heard(2));
+}

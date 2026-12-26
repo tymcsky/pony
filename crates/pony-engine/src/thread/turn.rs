@@ -272,11 +272,15 @@ impl Worker {
                     let statuses;
                     self.make_way(&calls);
                     (results, statuses) = self.run_calls(&calls, cancel).await;
-                    let course = self.steer(&calls, &mut results, &statuses);
+                    self.follow(&calls, &mut results, &statuses);
                     self.compile(cancel).await;
                     let examples = self.try_examples(cancel).await;
-                    self.notes.extend(examples);
                     let before = self.compare_with_before(cancel).await;
+                    self.steer.is_wrong = examples.is_some() && self.examples.are_wrong()
+                        || statuses.contains(&ToolStatus::Failed)
+                        || self.config.context.mistakes().is_some();
+                    let course = self.steer.after_calls();
+                    self.notes.extend(examples);
                     self.notes.extend(before);
                     if let Some(agents) = &self.config.agents
                         && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
