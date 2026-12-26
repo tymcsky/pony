@@ -77,7 +77,8 @@ conversation, but the work goes on without hearing of it. In the app, Ctrl+; ope
 If code changed and the tests of the project did not run after that, Pony sends the model back once to run
 them. It does the same if they failed and the answer does not say so. This works for projects in JavaScript,
 TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the model back once if one of its
-changes left a syntax error, an import that leads nowhere, or a name of another file without its import. If an
+changes left a syntax error, an import that leads nowhere, or a name of another file without its import, and once
+if code that it wrote into a new file is still in the old one. If an
 import names the wrong file, only one file of the project has the name, and the model just made that file or
 gets the import wrong a second time, Pony corrects it by itself. It also puts back brackets and other signs that
 the model lost in code copied from another file, if the new file is broken without them. You see both in the

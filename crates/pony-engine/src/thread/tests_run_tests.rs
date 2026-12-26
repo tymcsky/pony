@@ -72,6 +72,39 @@ async fn a_file_with_a_mistake_is_not_done() {
 }
 
 #[tokio::test]
+async fn code_that_was_only_copied_is_not_moved() {
+    let code = "export function price(net) {\n  return net * 1.2;\n}\n";
+    let move_it = json!({"names": ["price"], "from": "shop.js", "to": "price.js"});
+    let f = Fixture::new(vec![
+        Step::Call(vec![(
+            "write_file",
+            json!({"path": "price.js", "content": code}),
+        )]),
+        Step::Say("Moved."),
+        Step::Call(vec![("move_code", move_it)]),
+        Step::Say("Now it is moved."),
+    ]);
+    std::fs::write(f.root.join("shop.js"), code).unwrap();
+    let mut config = f.config();
+    config.finish_check = true;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.thread.send(Command::SetMode {
+        mode: Mode::AcceptEdits,
+    });
+    client.say("Move price to price.js");
+    client.turn().await;
+    let requests = f.requests();
+    let last = |at: usize| texts(requests[at].last().unwrap()).concat();
+    assert!(last(2).contains("twice now"), "{}", last(2));
+    assert!(last(2).contains("price: in price.js, and still in shop.js"));
+    assert!(
+        !std::fs::read_to_string(f.root.join("shop.js"))
+            .unwrap()
+            .contains("price")
+    );
+}
+
+#[tokio::test]
 async fn a_change_of_code_is_not_done_before_the_tests_ran() {
     let notes = after_a_change("a.py", true).await;
     assert_eq!(notes.len(), 1);

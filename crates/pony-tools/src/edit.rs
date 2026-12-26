@@ -16,7 +16,7 @@ use crate::{
 
 pub use gone::Replaced;
 
-mod copied;
+pub mod copied;
 mod gone;
 mod left;
 mod lost_signs;
