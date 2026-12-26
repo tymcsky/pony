@@ -6,15 +6,13 @@ use std::path::Path;
 use super::{command, only_tests};
 
 /// How people say that there are tests that fail.
-const FAILING: [&str; 8] = [
+const FAILING: [&str; 6] = [
     "tests fail",
     "test fails",
     "tests are failing",
     "test is failing",
     "failing test",
     "failed test",
-    "tests pass",
-    "test pass",
 ];
 /// What can stand before the command.
 const BEFORE: [&str; 6] = ["run", "please", "first", "now", "just", "then"];
@@ -74,7 +72,7 @@ mod tests {
         std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
         assert_eq!(command("Some tests fail, fix them"), "cargo test");
         assert_eq!(command("Make the failing test pass"), "cargo test");
-        assert_eq!(command("Write a test for a.rs"), "");
+        assert_eq!(command("Add a.rs, and make sure that the tests pass"), "");
         std::fs::write(dir.path().join("go.mod"), "").unwrap();
         assert_eq!(command("Some tests fail, fix them"), "");
     }
