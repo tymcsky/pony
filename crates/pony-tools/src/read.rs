@@ -1,6 +1,6 @@
 use std::{
     fmt::Write,
-    fs,
+    fs, io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
 };
@@ -17,6 +17,8 @@ use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, pa
 const MAX_LINES: usize = 2000;
 const MAX_LINE_CHARS: usize = 2000;
 const MAX_OUTPUT_BYTES: usize = 100_000;
+/// How many names of a folder come back.
+const MAX_NAMES: usize = 200;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
@@ -98,7 +100,8 @@ impl Read {
         let name = paths::display(&context.root, &self.path);
         let meta = fs::metadata(&self.path).map_err(|e| format!("Cannot read {name}: {e}"))?;
         if meta.is_dir() {
-            return Err(format!("{name} is a folder. Use glob to list its files."));
+            let list = names_in(&self.path).map_err(|e| format!("Cannot read {name}: {e}"))?;
+            return Ok(ToolOutput::ok(format!("{name} is a folder with:\n{list}")));
         }
         // Reading a pipe or a device could block forever.
         if !meta.is_file() {
@@ -138,6 +141,31 @@ impl Read {
         context.mark_seen(&self.path, bytes);
         Ok(ToolOutput::ok(output))
     }
+}
+
+/// What is in a folder, in the order of the names. Folders end with a slash.
+fn names_in(folder: &Path) -> io::Result<String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let end = if entry.path().is_dir() { "/" } else { "" };
+        names.push(format!("{}{end}\n", entry.file_name().to_string_lossy()));
+    }
+    names.sort_unstable();
+    let more = names.len().saturating_sub(MAX_NAMES);
+    names.truncate(MAX_NAMES);
+    let mut list = names.concat();
+    if more > 0 {
+        writeln!(
+            list,
+            "[There are {more} more. Use glob to find some of them.]"
+        )
+        .unwrap();
+    }
+    Ok(match list.is_empty() {
+        true => "(nothing)\n".into(),
+        false => list,
+    })
 }
 
 /// The text of a PDF, page by page.
@@ -329,6 +357,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_is_listed() {
+        let project = Project::new(&[("b.txt", ""), ("a/deep.txt", "")]);
+        let output = project.call(&ReadFile, json!({"path": "."})).await;
+        assert!(!output.is_error);
+        assert!(
+            output.text.ends_with("is a folder with:\na/\nb.txt\n"),
+            "{}",
+            output.text
+        );
+        std::fs::create_dir(project.dir.path().join("empty")).unwrap();
+        let output = project.call(&ReadFile, json!({"path": "empty"})).await;
+        assert_eq!(output.text, "empty is a folder with:\n(nothing)\n");
+    }
+
+    #[tokio::test]
     async fn utf16_is_text() {
         let project = Project::new(&[]);
         let bytes: Vec<u8> = "\u{feff}é\r\nb\r\n"
@@ -418,7 +461,6 @@ mod tests {
                 .await
                 .is_error
         );
-        assert!(project.call(&ReadFile, json!({"path": "."})).await.is_error);
         assert!(
             project
                 .call(&ReadFile, json!({"path": "none"}))
