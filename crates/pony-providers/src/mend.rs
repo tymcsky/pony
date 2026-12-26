@@ -3,6 +3,7 @@
 
 mod bare;
 mod json;
+mod python;
 mod written;
 
 use pony_protocol::{
@@ -45,7 +46,8 @@ pub fn written_calls(reply: &mut ModelReply, tools: &[ToolSpec]) {
         true => last_thought(&reply.message),
         false => Some(text.as_str()),
     };
-    let written = source.and_then(|text| written::calls(text, tools));
+    let written =
+        source.and_then(|text| written::calls(text, tools).or_else(|| python::calls(text, tools)));
     let bare = || Some((String::new(), vec![bare::call(&text, tools)?]));
     let Some((before, calls)) = written.or_else(bare) else {
         return;
