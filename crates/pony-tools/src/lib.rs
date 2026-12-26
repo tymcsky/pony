@@ -40,7 +40,7 @@ mod web;
 mod web_search;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -94,6 +94,8 @@ pub struct ToolContext {
     made: Mutex<HashSet<PathBuf>>,
     /// The files in which the last change of a tool left a mistake.
     broken: Mutex<HashSet<PathBuf>>,
+    /// The names that a change took out of the file that defined them, while others still used them.
+    gone: Mutex<BTreeSet<String>>,
 }
 
 impl ToolContext {
@@ -112,6 +114,7 @@ impl ToolContext {
             replaced: Mutex::default(),
             made: Mutex::default(),
             broken: Mutex::default(),
+            gone: Mutex::default(),
         }
     }
 

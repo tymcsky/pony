@@ -79,7 +79,8 @@ them. It does the same if they failed and the answer does not say so. This works
 TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the model back once if one of its
 changes left a syntax error or an import that leads nowhere. If only one file of the project has
 the name and the model just made that file, or gets the import wrong a second time, Pony corrects it by itself.
-You see that in the diff.
+You see that in the diff. After a change that renames or removes a function, Pony tells the model which
+lines of the project still use the old name.
 
 Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
 `AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also

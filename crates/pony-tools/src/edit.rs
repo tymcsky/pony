@@ -17,6 +17,7 @@ use crate::{
 pub use gone::Replaced;
 
 mod gone;
+mod left;
 mod merge;
 pub mod mistakes;
 mod nearly;
@@ -310,7 +311,12 @@ impl Action for Change {
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
-            result.push_str(&gone::note(&self.path, before, &self.after).unwrap_or_default());
+            // Both would say that a name is gone, and this one knows if that is a problem.
+            let note = match left::note(context, &self.path, before, &self.after).await {
+                None => gone::note(&self.path, before, &self.after),
+                left => left,
+            };
+            result.push_str(&note.unwrap_or_default());
         }
         result.push_str(self.corrected.as_deref().unwrap_or_default());
         let before = self.before.as_deref();
