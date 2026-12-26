@@ -1013,3 +1013,5 @@ mod project_tests;
 mod suggest_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_run_tests;

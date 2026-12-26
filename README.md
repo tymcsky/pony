@@ -74,6 +74,10 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
+If code changed and the tests of the project did not run after that, Pony sends the model back once to run
+them. It does the same if they failed and the answer does not say so. This works for projects in JavaScript,
+TypeScript, Python, Rust and Go whose tests Pony can find.
+
 Before Pony ends work that changed files, it compares the result with your whole request, in a request
 to the model that does not know the conversation. This request also shows all that changed in the files, so
 that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
