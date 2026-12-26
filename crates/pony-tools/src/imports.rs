@@ -38,6 +38,25 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
     ))
 }
 
+/// What to tell the model if the output of a command says that a name cannot be imported. Small models then
+/// doubt the way in which the language does imports, and do not look at the file.
+pub fn hint(root: &Path, output: &str) -> Option<String> {
+    const SCRIPT: &str = "does not provide an export named '";
+    const PYTHON: &str = "cannot import name '";
+    let named = |sign: &str| Some(output.split_once(sign)?.1.split_once('\'')?.0);
+    // It is not known which file the error means, so the search begins at the top of the project.
+    let top = root.join("index");
+    let (name, file) = match (named(SCRIPT), named(PYTHON)) {
+        (Some(name), _) => (name, script::file_with(root, &top, name)?),
+        (None, Some(name)) => (name, python::file_with(root, &top, name)?),
+        (None, None) => return None,
+    };
+    Some(format!(
+        "[{name} is in {file}. The file that the error names does not have it. Take it from {file}, \
+         or pass it on in the other one.]"
+    ))
+}
+
 /// Another file of the project that passes the test, with its path in the project. One in the folder of
 /// `path` is the most likely.
 fn other_file(
@@ -124,6 +143,27 @@ mod tests {
         let error = change(&format!("{old}import {{ b }} from './src/mean.js';\n")).unwrap();
         assert!(error.contains("does not export b"), "{error}");
         assert!(!error.contains("gone.js"), "{error}");
+    }
+
+    #[test]
+    fn an_error_of_a_program_is_explained() {
+        let project = Project::new(&[
+            MEAN,
+            ("index.js", "export { mean as avg } from './src/mean.js';\n"),
+            ("stats.py", "def median(): pass\n"),
+        ]);
+        let hint = |output: &str| super::hint(&project.context.root, output);
+        let script = "SyntaxError: The requested module './index.js' does not provide an export named 'mean'\n";
+        assert!(
+            hint(script)
+                .unwrap()
+                .starts_with("[mean is in src/mean.js.")
+        );
+        let python = "ImportError: cannot import name 'median' from 'calc' (/p/calc.py)";
+        assert!(hint(python).unwrap().starts_with("[median is in stats.py."));
+        let unknown = "ImportError: cannot import name 'mode' from 'calc'";
+        assert_eq!(hint(unknown), None);
+        assert_eq!(hint("SyntaxError: Unexpected token"), None);
     }
 
     #[tokio::test]
