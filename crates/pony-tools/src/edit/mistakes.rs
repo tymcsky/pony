@@ -102,7 +102,7 @@ pub fn correct(
     after: &[u8],
 ) -> Option<Correction> {
     let mut all: Option<Correction> = None;
-    let steps: [&Step; 8] = [
+    let steps: [&Step; 9] = [
         &|content| line_breaks::correct(path, fine_before(context, path, before), content),
         &|content| last_brackets::correct(path, fine_before(context, path, before), content),
         &|content| correct_signs(context, path, before, content),
@@ -111,6 +111,7 @@ pub fn correct(
         &|content| correct_imports(context, path, content, imports::correct_paths),
         &|content| correct_imports(context, path, content, imports::correct),
         &|content| correct_imports(context, path, content, imports::add_missing),
+        &|content| imports::endings::correct(&context.root, path, content),
     ];
     for step in steps {
         let content = all.as_ref().map_or(after, |done| &done.content);
