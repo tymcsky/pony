@@ -7,7 +7,7 @@ use std::{
 };
 
 use pony_protocol::Mode;
-use pony_tools::{Shell, overview};
+use pony_tools::{Shell, clip, overview};
 use time::{OffsetDateTime, macros::format_description};
 
 use crate::{Role, instructions::Instructions, skills::Skills};
@@ -273,6 +273,11 @@ does not belong to the request may not be from the agent.
 - What the person wrote before this request counts only where it still holds. A rule for all the work, \
 such as \"always\" or \"never\", is a point if this work had to keep to it. An earlier request is a point \
 only if this one asks to go on with it. What the person dropped, put off or replaced is no point.
+- <rules>, if it is there, holds the standing rules for work in this project. Go through them too, and take \
+each one that this work had to keep to as a point, for example a test for each new function, where a \
+new file belongs, or a line in a list of changes. A change that keeps to it is enough, but what has to \
+run needs a result. A rule about something that this work did not touch is no point, and neither is general \
+advice. The person's own words win over a rule.
 - You do not see images. If the agent describes what an image after a step shows, that is a result.
 - Do not add wishes of your own. What the person did not ask for is not a point.
 
@@ -312,6 +317,17 @@ pub fn check_result(is_last: bool, in_between: bool) -> String {
 /// Ends the thoughts of a model that thinks for too long about it.
 pub const ANSWER_FINISH: &str =
     "\n\nThat is enough thinking. Now I write one line for each point, with OK or OPEN.\n";
+
+/// The instruction files of the person and the project, for the check of the result.
+pub fn rules(instructions: &Instructions, max_bytes: usize) -> String {
+    let files = instructions.files.iter().map(|(_, text)| text.trim());
+    let text = files.collect::<Vec<_>>().join("\n\n");
+    if text.is_empty() {
+        return String::new();
+    }
+    let text = clip(&text, max_bytes);
+    format!("The standing rules for work in this project:\n<rules>\n{text}\n</rules>\n\n")
+}
 
 /// What was open when the work on the request before ended.
 pub fn left_open(points: &[String]) -> String {

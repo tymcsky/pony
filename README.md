@@ -78,12 +78,12 @@ If code changed and the tests of the project did not run after that, Pony sends 
 them. It does the same if they failed and the answer does not say so. This works for projects in JavaScript,
 TypeScript, Python, Rust and Go whose tests Pony can find.
 
-Before Pony ends work that changed files, it compares the result with your whole request, in a request
-to the model that does not know the conversation. This request also shows all that changed in the files, so
-that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
-it works, you see a list of these points and Pony goes on with them. After the second time it stops and
-says what is still open. It compares also each time that a task list is finished. Small changes are not
-checked.
+Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
+`AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also
+shows all that changed in the files, so that the model can find mistakes in its own code. If something is
+missing or wrong, or if nothing shows that it works, you see a list of these points and Pony goes on with
+them. After the second time it stops and says what is still open. It compares also each time that a task list
+is finished. Small changes are not checked.
 
 If you ask Pony to keep going until you say stop, it begins the next round by itself after each one. A
 small request in between, or pressing stop, does not end that. It ends when you say so, when a round
