@@ -8,12 +8,14 @@ use super::{
     bindings::{self, Binding},
     built_in,
     exports::text,
-    python, script,
+    files_with, pieces, python, script,
 };
-use crate::syntax;
+use crate::{paths, syntax};
 
 /// Each of them can take a search through the project.
 const MAX_NAMES: usize = 10;
+/// How many files with such a name are named.
+const MAX_FILES: usize = 3;
 
 /// Tells the role of a name from the kind of the code around it, and its field in that.
 type RoleOf = fn(&str, Option<&str>) -> Role;
@@ -31,7 +33,9 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     let unknown = unknown(path, content).unwrap_or_default();
     let unknown = unknown.into_iter().take(MAX_NAMES);
     let errors = unknown.filter_map(|name| {
-        let place = place_of(root, path, content, &name)?;
+        let Some(place) = place_of(root, path, content, &name) else {
+            return hidden(root, path, &name);
+        };
         let what = match &place.source {
             Some(source) => format!("Add this line at the top: {}", line(path, &name, source)),
             None => "Import it from there.".into(),
@@ -42,6 +46,42 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
         ))
     });
     errors.collect()
+}
+
+/// Describes a name that another script defines only for itself. After a move, that is often a helper that both
+/// files need.
+fn hidden(root: &Path, path: &Path, name: &str) -> Option<String> {
+    if !script::is_script(path) {
+        return None;
+    }
+    let defines = |other: &Path| {
+        let code = fs::read_to_string(other).unwrap_or_default();
+        let pieces = pieces::of(other, &code).unwrap_or_default();
+        let mut names = pieces.iter().flat_map(|piece| &piece.names);
+        script::is_module(other) && names.any(|other| other == name)
+    };
+    let others = files_with(root, path, name).filter(|other| other != path);
+    let files: BTreeSet<_> = others.filter(|other| defines(other)).collect();
+    let shown = |file: &Path| paths::display(root, file).replace('\\', "/");
+    let start = format!("{name} is used, but neither defined nor imported in this file.");
+    let first = files.first()?;
+    if files.len() > 1 {
+        let files: Vec<String> = files
+            .iter()
+            .take(MAX_FILES)
+            .map(|file| shown(file))
+            .collect();
+        return Some(format!(
+            "{start} {} define it, but do not export it. Export it from the right one, and import it here.",
+            files.join(" and ")
+        ));
+    }
+    let (file, source) = (shown(first), script::source_like(root, path, first, None)?);
+    Some(format!(
+        "{start} {file} defines it, but does not export it. Write export in front of it in {file}, and add \
+         this line at the top of this file: {}",
+        line(path, name, &source)
+    ))
 }
 
 /// The content of a file with the imports that it lacks. `is_sure` says whether a file is the one that the model
@@ -277,6 +317,29 @@ mod tests {
         assert!(errors[0].ends_with("from \"./src/user\";"), "{errors:?}");
         let errors = check(&[USER], "a.jsx", "export const a = () => <Card x={1} />;\n");
         assert!(errors[0].starts_with("Card is used"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_helper_that_another_script_keeps_for_itself_is_named() {
+        let price = "function round(a) {}\nexport const price = round(1);\n";
+        let code =
+            "import { price } from './price.js';\nexport const total = () => round(price);\n";
+        let errors = check(&[("price.js", price)], "cart.js", code);
+        assert!(
+            errors[0].contains("price.js defines it, but does not export"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[0].ends_with("import { round } from \"./price.js\";"),
+            "{errors:?}"
+        );
+        // Which of two is meant is not clear.
+        let files = [("price.js", price), ("tax.js", price)];
+        let errors = check(&files, "cart.js", code);
+        assert!(
+            errors[0].contains("price.js and tax.js define it"),
+            "{errors:?}"
+        );
     }
 
     #[test]
