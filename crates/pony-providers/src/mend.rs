@@ -89,6 +89,34 @@ pub fn set_text(message: &mut Message, text: &str) {
     }
 }
 
+/// Takes the calls of a tool out of a reply, also out of the raw one, and returns what they had as input.
+pub fn take_calls(message: &mut Message, tool: &str) -> Vec<Value> {
+    let mut inputs = Vec::new();
+    message.content.retain_mut(|block| match block {
+        Block::ToolUse { name, input, .. } if name == tool => {
+            inputs.push(input.take());
+            false
+        }
+        _ => true,
+    });
+    match message.raw.as_mut().map(|raw| &mut raw.content) {
+        Some(Value::Array(blocks)) => {
+            blocks.retain(|block| block["type"] != "tool_use" || block["name"] != tool);
+        }
+        Some(Value::Object(reply)) => {
+            if let Some(Value::Array(calls)) = reply.get_mut("tool_calls") {
+                calls.retain(|call| call["function"]["name"] != tool);
+                // Servers do not take an empty list.
+                if calls.is_empty() {
+                    reply.remove("tool_calls");
+                }
+            }
+        }
+        _ => {}
+    }
+    inputs
+}
+
 fn add_call(message: &mut Message, name: String, input: Value) {
     let id = format!("call_{}", new_id());
     match message.raw.as_mut().map(|raw| &mut raw.content) {

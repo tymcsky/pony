@@ -92,6 +92,8 @@ pub struct Steer {
     nudges: u32,
     /// Whether the next reply has to be a call, because the model only wrote about one.
     pub must_call: bool,
+    /// How many calls or plans the model wrote as text in this session.
+    pub written_calls: u32,
     /// How many replies with calls there were for this request.
     steps: u32,
     request: Request,
