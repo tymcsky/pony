@@ -25,6 +25,8 @@ enum Role {
     Uses,
     /// It is the name of something that belongs to an object or a call.
     Other,
+    /// It gives a value to a name that has to be there.
+    Assigns,
     /// It gives the name a meaning, or it is not known whether it does.
     Defines,
 }
@@ -167,56 +169,78 @@ pub fn unknown(path: &Path, content: &[u8]) -> Option<BTreeSet<String>> {
 /// The names that a file uses without a definition, also those that the language has. `None` as above, which is
 /// also so for a script that is no module, unless `is_alone` says that it shares no names with others.
 pub fn free(path: &Path, content: &[u8], is_alone: bool) -> Option<BTreeSet<String>> {
-    let (tree, code) = syntax::parse(path, content)?;
-    let root = tree.root_node();
-    if root.has_error() {
-        return None;
-    }
-    let is_script = script::is_script(path);
-    let role: RoleOf = match is_script {
-        true => role_in_script,
-        false => role_in_python,
-    };
-    let mut is_module = !is_script || is_alone;
-    let (mut used, mut defined) = (BTreeSet::new(), BTreeSet::new());
-    let mut left = vec![root];
-    while let Some(node) = left.pop() {
-        let mut cursor = node.walk();
-        let mut goes_on = cursor.goto_first_child();
-        while goes_on {
-            let child = cursor.node();
-            match child.kind() {
-                "wildcard_import" => return None,
-                // This passes names on, but the file itself does not get them.
-                "export_statement" if child.child_by_field_name("source").is_some() => {
-                    is_module = true
-                }
-                "shorthand_property_identifier" => {
-                    used.insert(text(child, code));
-                }
-                "identifier" | "shorthand_property_identifier_pattern" => {
-                    let name = text(child, code);
-                    match role(node.kind(), cursor.field_name()) {
-                        Role::Uses => used.insert(name),
-                        Role::Defines => defined.insert(name),
-                        Role::Other => false,
-                    };
-                }
-                kind => {
-                    is_module |= matches!(kind, "export_statement" | "import_statement");
-                    left.push(child);
-                }
-            }
-            goes_on = cursor.goto_next_sibling();
+    let names = Names::of(path, content, is_alone)?;
+    let known = names.defined.union(&names.assigned).cloned().collect();
+    Some(names.used.difference(&known).cloned().collect())
+}
+
+/// The names that get a value in a script, but that nothing there defines.
+pub fn only_assigned(path: &Path, content: &[u8]) -> Option<BTreeSet<String>> {
+    let names = Names::of(path, content, false)?;
+    Some(names.assigned.difference(&names.defined).cloned().collect())
+}
+
+/// What a file does with names.
+#[derive(Default)]
+struct Names {
+    used: BTreeSet<String>,
+    assigned: BTreeSet<String>,
+    defined: BTreeSet<String>,
+}
+
+impl Names {
+    fn of(path: &Path, content: &[u8], is_alone: bool) -> Option<Self> {
+        let (tree, code) = syntax::parse(path, content)?;
+        let root = tree.root_node();
+        if root.has_error() {
+            return None;
         }
+        let is_script = script::is_script(path);
+        let role: RoleOf = match is_script {
+            true => role_in_script,
+            false => role_in_python,
+        };
+        let mut is_module = !is_script || is_alone;
+        let mut names = Names::default();
+        let mut left = vec![root];
+        while let Some(node) = left.pop() {
+            let mut cursor = node.walk();
+            let mut goes_on = cursor.goto_first_child();
+            while goes_on {
+                let child = cursor.node();
+                match child.kind() {
+                    "wildcard_import" => return None,
+                    // This passes names on, but the file itself does not get them.
+                    "export_statement" if child.child_by_field_name("source").is_some() => {
+                        is_module = true
+                    }
+                    "shorthand_property_identifier" => {
+                        names.used.insert(text(child, code).to_owned());
+                    }
+                    "identifier" | "shorthand_property_identifier_pattern" => {
+                        let name = text(child, code).to_owned();
+                        match role(node.kind(), cursor.field_name()) {
+                            Role::Uses => names.used.insert(name),
+                            Role::Assigns => names.assigned.insert(name),
+                            Role::Defines => names.defined.insert(name),
+                            Role::Other => false,
+                        };
+                    }
+                    kind => {
+                        is_module |= matches!(kind, "export_statement" | "import_statement");
+                        left.push(child);
+                    }
+                }
+                goes_on = cursor.goto_next_sibling();
+            }
+        }
+        let makes_names = !is_script && python::makes_names(code);
+        // Older scripts in a page share all their names.
+        if !is_module || makes_names {
+            return None;
+        }
+        Some(names)
     }
-    let makes_names = !is_script && python::makes_names(code);
-    // Older scripts in a page share all their names.
-    if !is_module || makes_names {
-        return None;
-    }
-    let free = used.difference(&defined);
-    Some(free.map(|name| (*name).to_owned()).collect())
 }
 
 fn role_in_script(parent: &str, field: Option<&str>) -> Role {
@@ -248,6 +272,7 @@ fn role_in_script(parent: &str, field: Option<&str>) -> Role {
         | ("arrow_function", Some("body"))
         | ("variable_declarator", Some("value"))
         | ("assignment_expression", Some("right")) => Role::Uses,
+        ("assignment_expression", Some("left")) => Role::Assigns,
         _ => Role::Defines,
     }
 }
