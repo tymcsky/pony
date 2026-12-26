@@ -2,6 +2,7 @@
 
 pub(super) mod calls;
 mod news;
+mod proof;
 mod request;
 mod room;
 mod undo;
@@ -360,6 +361,14 @@ impl Worker {
                         continue;
                     }
                     if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
+                        let text = format!("<note>\n{note}\n</note>");
+                        results = vec![Block::Text { text }];
+                        continue;
+                    }
+                    if !waits
+                        && !cut_off
+                        && let Some(note) = self.untested(&text)
+                    {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
                         continue;

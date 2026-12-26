@@ -13,6 +13,7 @@ mod edit;
 mod foreground;
 mod github;
 mod hang;
+mod imports;
 mod input;
 mod kept;
 mod missing;
@@ -86,6 +87,8 @@ pub struct ToolContext {
     replaced: Mutex<HashMap<PathBuf, edit::Replaced>>,
     /// The files that were not there before a tool wrote them.
     made: Mutex<HashSet<PathBuf>>,
+    /// The files in which the last change of a tool left a mistake.
+    broken: Mutex<HashSet<PathBuf>>,
 }
 
 impl ToolContext {
@@ -103,6 +106,7 @@ impl ToolContext {
             seen: Mutex::default(),
             replaced: Mutex::default(),
             made: Mutex::default(),
+            broken: Mutex::default(),
         }
     }
 

@@ -11,13 +11,14 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths, syntax,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
 };
 
 pub use gone::Replaced;
 
 mod gone;
 mod merge;
+mod mistakes;
 mod nearly;
 
 /// How many lines around a change its result shows, and how many in all.
@@ -124,6 +125,10 @@ impl Tool for EditFile {
                     .map_err(|why| error + why),
                 None => Err(error),
             }
+        });
+        let after = after.map_err(|error| {
+            let open = mistakes::open(context, &path, &before);
+            error + &open.map_or_else(String::new, |open| format!("\n{open}"))
         })?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
@@ -284,14 +289,17 @@ impl Action for Change {
             None => "Created",
         };
         let mut result = format!("{verb} {name}.");
-        if let Some(before) = &self.before {
+        if self.before.as_ref() == Some(&self.after) {
+            result = format!("{name} already had exactly this content, so nothing changed.\n");
+        } else if let Some(before) = &self.before {
             let shown = changed_lines(before, &self.after);
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
             result.push_str(&gone::note(&self.path, before, &self.after).unwrap_or_default());
         }
-        if let Some(errors) = syntax::new_errors(&self.path, self.before.as_deref(), &self.after) {
+        let before = self.before.as_deref();
+        if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');
             result.push_str(&errors);
         }

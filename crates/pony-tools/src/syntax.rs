@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::{Language, Node, Parser, Tree};
 
 /// Larger files are often generated, and take a while.
-const MAX_BYTES: usize = 500_000;
+pub const MAX_BYTES: usize = 500_000;
 const MAX_SHOWN: usize = 3;
 const MAX_LINE: usize = 160;
 /// Real code is not nested deeper, and a text made of brackets must not use up the stack.
@@ -48,15 +48,24 @@ fn language(path: &Path) -> Option<Language> {
     })
 }
 
-/// The first errors. `None` if the text cannot be checked.
-fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
+/// Reads a file as code in the language that its name says. `None` if that is not possible.
+pub fn parse<'a>(path: &Path, text: &'a [u8]) -> Option<(Tree, &'a str)> {
+    parse_as(&language(path)?, text)
+}
+
+fn parse_as<'a>(language: &Language, text: &'a [u8]) -> Option<(Tree, &'a str)> {
     if text.len() > MAX_BYTES {
         return None;
     }
     let text = std::str::from_utf8(text).ok()?;
     let mut parser = Parser::new();
     parser.set_language(language).ok()?;
-    let tree = parser.parse(text, None)?;
+    Some((parser.parse(text, None)?, text))
+}
+
+/// The first errors. `None` if the text cannot be checked.
+fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
+    let (tree, text) = parse_as(language, text)?;
     let mut found = Vec::new();
     collect(tree.root_node(), text, 0, &mut found);
     Some(found)
