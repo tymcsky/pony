@@ -50,6 +50,11 @@ impl Examples {
         self.steps == REMIND_AFTER
     }
 
+    /// Whether one of them gave something else the last time.
+    pub fn are_wrong(&self) -> bool {
+        !self.wrong().is_empty()
+    }
+
     fn wrong(&self) -> Vec<Tried> {
         let wrong = self.tried.iter().filter(|tried| tried.wrong.is_some());
         wrong.cloned().collect()
@@ -82,8 +87,14 @@ impl Worker {
             );
             self.shared.hub.notice(NoticeLevel::Info, message);
         }
+        let next = match wrong {
+            0 => "",
+            _ => {
+                "\nThis is what the real code gives, so there is no need to try it again. Correct the code now."
+            }
+        };
         Some(format!(
-            "Pony tried the examples of the request with the code as it is now:\n{}",
+            "Pony tried the examples of the request with the code as it is now:\n{}{next}",
             described(tried)
         ))
     }

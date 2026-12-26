@@ -70,13 +70,24 @@ impl Worker {
         results.into_iter().unzip()
     }
 
-    /// Shortens results that the model already has, and says whether it is going in circles.
+    /// Follows the calls of one reply, and says how the model goes on.
     pub(super) fn steer(
         &mut self,
         calls: &[Call],
         results: &mut [Block],
         statuses: &[ToolStatus],
     ) -> Course {
+        self.follow(calls, results, statuses);
+        self.steer.after_calls()
+    }
+
+    /// Follows the calls of one reply, and shortens results that the model already has.
+    pub(super) fn follow(
+        &mut self,
+        calls: &[Call],
+        results: &mut [Block],
+        statuses: &[ToolStatus],
+    ) {
         for ((call, block), status) in calls.iter().zip(results).zip(statuses) {
             let Block::ToolResult { text, image, .. } = block else {
                 continue;
@@ -114,7 +125,6 @@ impl Worker {
                     .check_result(&call.name, &call.input, text, failed);
             }
         }
-        self.steer.after_calls()
     }
 
     /// Where the model can write without a permission, if that is what was refused.
