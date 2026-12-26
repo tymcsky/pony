@@ -21,6 +21,7 @@ pub use taken_out::Former;
 pub mod copied;
 mod gone;
 mod left;
+mod line_breaks;
 mod lost_signs;
 mod merge;
 pub mod mistakes;
