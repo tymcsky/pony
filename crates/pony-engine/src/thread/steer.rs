@@ -248,6 +248,11 @@ impl Steer {
         self.steps > 0
     }
 
+    /// Whether anything ran for this request that does more than look.
+    pub fn has_acted(&self) -> bool {
+        self.acted
+    }
+
     pub fn has_changed(&self) -> bool {
         self.changed
     }

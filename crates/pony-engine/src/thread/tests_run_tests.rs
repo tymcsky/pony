@@ -43,8 +43,9 @@ async fn a_file_with_a_mistake_is_not_done() {
     let f = Fixture::new(vec![
         write("f(1;\n"),
         Step::Say("All done."),
-        write("f(1);\n"),
-        Step::Say("Now it is."),
+        write("f(1;;\n"),
+        Step::Say("It is right as it is."),
+        Step::Say("It calls f."),
     ]);
     let mut config = f.config();
     config.finish_check = true;
@@ -54,7 +55,11 @@ async fn a_file_with_a_mistake_is_not_done() {
     });
     client.say("Write a.js");
     client.turn().await;
+    // It is said once, and not when the person only asks something.
+    client.say("What does it do?");
+    client.turn().await;
     let requests = f.requests();
+    assert_eq!(requests.len(), 5);
     let last = |at: usize| texts(requests[at].last().unwrap()).concat();
     assert!(last(2).contains("not done yet"), "{}", last(2));
     assert!(last(2).contains("a.js:") && last(2).contains("syntax error"));
