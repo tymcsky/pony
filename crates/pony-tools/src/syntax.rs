@@ -17,7 +17,7 @@ const MAX_LINE: usize = 160;
 /// An error with more lines says nothing about its place.
 const MAX_LINES: usize = 3;
 /// Real code is not nested deeper, and a text made of brackets must not use up the stack.
-const MAX_DEPTH: usize = 500;
+pub const MAX_DEPTH: usize = 500;
 
 /// Describes the syntax errors that a change brought into a file. A file that had some before is left
 /// alone, because it probably uses something that the grammar does not know.
