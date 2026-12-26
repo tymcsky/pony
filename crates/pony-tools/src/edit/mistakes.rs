@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::lost_signs;
 use crate::{
     ToolContext,
     imports::{self, Correction},
@@ -44,12 +45,53 @@ fn errors(
 /// The mistake that the model has left in a file, for a change that could not be made.
 pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
     let is_broken = context.broken.lock().unwrap().contains(path);
-    is_broken.then(|| errors(context, path, None, content))?
+    let errors = is_broken.then(|| errors(context, path, None, content))??;
+    let (_, what) = errors.split_once(":]\n")?;
+    Some(format!(
+        "[This edit changed nothing. The file still has a mistake from before:]\n{what}"
+    ))
+}
+
+/// Corrects what is surely a mistake: signs that were lost in a copy, and imports that lead nowhere.
+pub fn correct(
+    context: &ToolContext,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<Correction> {
+    let signs = correct_signs(context, path, before, after);
+    let content = signs.as_ref().map_or(after, |signs| &signs.content);
+    let Some(mut imports) = correct_imports(context, path, content) else {
+        return signs;
+    };
+    if let Some(signs) = signs {
+        imports.note.insert_str(0, &signs.note);
+    }
+    Some(imports)
+}
+
+fn correct_signs(
+    context: &ToolContext,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<Correction> {
+    // A file that is broken already is no example, and does not excuse the mistake.
+    let before = before.filter(|_| !context.broken.lock().unwrap().contains(path));
+    let seen = context.seen.lock().unwrap();
+    let others = seen
+        .iter()
+        .filter(|(other, _)| *other != path && syntax::is_same_language(other, path));
+    let sources = others.map(|(_, content)| content.as_slice()).chain(before);
+    let sources: Vec<&str> = sources
+        .filter_map(|content| std::str::from_utf8(content).ok())
+        .collect();
+    lost_signs::correct(path, before, after, &sources)
 }
 
 /// Corrects imports that lead nowhere. The first time only if the model made the file itself that has the name,
 /// because otherwise it may be about to write what is missing. After that it had its chance.
-pub fn correct(context: &ToolContext, path: &Path, after: &[u8]) -> Option<Correction> {
+fn correct_imports(context: &ToolContext, path: &Path, after: &[u8]) -> Option<Correction> {
     let was_told = context.broken.lock().unwrap().contains(path);
     let made = context.made.lock().unwrap();
     imports::correct(&context.root, path, after, &|file| {
@@ -152,7 +194,7 @@ mod tests {
         let input = json!({"path": "a.js", "old_text": "f(2);", "new_text": "f(3;"});
         let failed = project.call(&EditFile, input).await;
         assert!(
-            failed.is_error && failed.text.contains("syntax error"),
+            failed.is_error && failed.text.contains("still has a mistake"),
             "{}",
             failed.text
         );
@@ -169,5 +211,32 @@ mod tests {
         // Somebody else wrote this one.
         project.call(&ReadFile, json!({"path": "old.js"})).await;
         assert!(!write("old.js", "let = ;)\n").await.contains("syntax error"));
+    }
+
+    #[tokio::test]
+    async fn a_copy_gets_its_lost_signs_back() {
+        let shop = "class Cart {\n  get total() {\n    return 1;\n  }\n}\n";
+        let project = Project::new(&[("shop.js", shop)]);
+        let broken = json!({"path": "cart.js", "content": shop.replace("()", "")});
+        // Without a look at the original, the model may mean something else.
+        let written = project.call(&WriteFile, broken.clone()).await.text;
+        assert!(written.contains("syntax error"), "{written}");
+        project.call(&ReadFile, json!({"path": "shop.js"})).await;
+        let line = json!({"path": "cart.js", "old_text": "get total {", "new_text": "get total {"});
+        let edited = project.call(&EditFile, line).await.text;
+        assert!(edited.contains("line 2: get total() {"), "{edited}");
+        assert!(!edited.contains("syntax error"), "{edited}");
+        assert_eq!(project.text("cart.js"), shop);
+    }
+
+    #[tokio::test]
+    async fn an_edit_that_fails_does_not_say_that_it_was_made() {
+        let project = Project::new(&[]);
+        let broken = json!({"path": "a.js", "content": "f(;\n"});
+        project.call(&WriteFile, broken).await;
+        let edit = json!({"path": "a.js", "old_text": "g(", "new_text": "h("});
+        let failed = project.call(&EditFile, edit).await.text;
+        assert!(failed.contains("This edit changed nothing."), "{failed}");
+        assert!(!failed.contains("The change was made"), "{failed}");
     }
 }

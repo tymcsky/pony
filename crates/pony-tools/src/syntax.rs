@@ -27,6 +27,12 @@ pub fn new_errors(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<St
     ))
 }
 
+/// Whether both files are code of one language, by their names.
+pub fn is_same_language(one: &Path, other: &Path) -> bool {
+    let (one, other) = (language(one), language(other));
+    one.is_some() && one == other
+}
+
 fn is_fine(language: &Language, text: &[u8]) -> bool {
     errors(language, text).is_some_and(|errors| errors.is_empty())
 }
