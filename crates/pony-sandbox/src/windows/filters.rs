@@ -1,8 +1,8 @@
 //! Rules of the Windows Filtering Platform, which the Windows Firewall is also built on, that keep
-//! one user off the network.
+//! the sandbox users off the network.
 //!
 //! The rules stay when the computer restarts, and do not depend on the firewall being turned on.
-//! They name the user, so they apply to nobody else. Commands may still talk to programs on the
+//! They name the users, so they apply to nobody else. Commands may still talk to programs on the
 //! same computer at the ports that Windows hands out by itself, which tests often use, and Pony's
 //! proxy too. Services such as databases listen on lower ports, and stay out of reach.
 //!
@@ -145,8 +145,10 @@ fn done(code: u32, fine: &[i32]) -> io::Result<()> {
     }
 }
 
-/// Adds the rules for a user, given by its identifier, or replaces the ones from before.
-pub fn add(user: &str) -> io::Result<()> {
+/// Adds the rules for all sandbox users of a person, given by their identifiers, or replaces the ones
+/// from before. The rules are known by the first user.
+pub fn add(users: &[&str]) -> io::Result<()> {
+    let user = *users.first().ok_or(io::ErrorKind::InvalidInput)?;
     let engine = Engine::begin()?;
     let name = wide("Pony sandbox");
     let about = wide("Keeps the commands that Pony runs off the network");
@@ -158,7 +160,8 @@ pub fn add(user: &str) -> io::Result<()> {
 
     // A command runs with a restricted token. It only matches if the list names one of the
     // identities that restrict it, next to the user.
-    let list = format!("O:SYG:SYD:(A;;CC;;;{user})(A;;CC;;;{})", reader());
+    let mut list = format!("O:SYG:SYD:(A;;CC;;;{})", reader());
+    list.extend(users.iter().map(|user| format!("(A;;CC;;;{user})")));
     let (mut descriptor, mut size) = (null_mut::<c_void>(), 0);
     // SAFETY: the text ends with a zero, and `Local` frees the result.
     check(unsafe {
@@ -313,7 +316,7 @@ fn delete_rules(engine: &Engine, user: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the rules for a user.
+/// Removes the rules that are known by a user.
 pub fn remove(user: &str) -> io::Result<()> {
     let engine = Engine::begin()?;
     delete_rules(&engine, user)?;

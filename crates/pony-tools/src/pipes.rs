@@ -1,12 +1,13 @@
-//! Programs that cannot read the output of what they start. In the Windows sandbox, a program can only
-//! read from a pipe that has Windows' usual permissions, and Node uses such pipes for its child processes.
+//! Programs that cannot read the output of what they start. In the Windows sandbox, that
+//! takes a Windows user for the project, see [`pony_sandbox::Sandbox::pipe_problem`]. Node needs it for its child
+//! processes.
 
 use crate::ToolContext;
 
 /// What to tell the model if a command failed for this reason.
 pub(crate) fn hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
     let sandbox = context.sandbox.as_ref().filter(|_| !outside)?;
-    (sandbox.breaks_pipes() && is_refused(output)).then(|| {
+    (sandbox.pipe_problem().is_some() && is_refused(output)).then(|| {
         "[The sandbox caused this, and not the project: programs in it cannot start others and read \
          their output. For Node's tests, use `node --test --test-isolation=none`, or \
          `--experimental-test-isolation=none` if Node 22 does not know that. Run anything else again \

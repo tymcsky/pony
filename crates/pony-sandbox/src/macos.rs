@@ -78,6 +78,10 @@ impl System {
         Ok(())
     }
 
+    pub fn pipes(&self) -> Result<(), &str> {
+        Ok(())
+    }
+
     pub fn prepare(&self, _: &Options, _: &Path, _: &[PathBuf]) -> io::Result<()> {
         Ok(())
     }
