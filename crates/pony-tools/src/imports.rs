@@ -5,14 +5,20 @@ pub mod bindings;
 mod built_in;
 mod correct;
 mod exports;
+pub mod loose;
+pub mod mentioned;
+pub mod nested;
 pub mod pieces;
+pub mod public;
 mod python;
+mod scopes;
 mod script;
 mod unimported;
 
 use std::path::{Path, PathBuf};
 
 pub use correct::{Correction, correct};
+pub use script::is_script;
 
 use crate::{paths, search};
 

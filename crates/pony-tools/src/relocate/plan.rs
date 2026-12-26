@@ -2,13 +2,19 @@
 
 use std::{collections::BTreeSet, path::Path};
 
+use serde_json::json;
+
+use super::circle::{self, Needs};
 use crate::{
     edit::several::FileChange,
     imports::{
-        bindings::{self, ALL, Binding},
+        self,
+        bindings::{self, Binding},
+        loose, mentioned, nested,
         pieces::{self, Piece},
+        public,
     },
-    paths, search, syntax, word,
+    paths, syntax,
 };
 
 pub struct Plan {
@@ -17,11 +23,11 @@ pub struct Plan {
     pub notes: Vec<String>,
 }
 
-struct Move<'a> {
-    root: &'a Path,
-    from: &'a Path,
-    to: &'a Path,
-    names: BTreeSet<String>,
+pub struct Move<'a> {
+    pub root: &'a Path,
+    pub from: &'a Path,
+    pub to: &'a Path,
+    pub names: BTreeSet<String>,
 }
 
 /// What the two files have in them. All line ends are `\n` here.
@@ -58,8 +64,10 @@ pub fn plan(root: &Path, from: &Path, to: &Path, names: &[String]) -> Result<Pla
     let was_exported = this.exported_in(&source);
     let mut texts = this.cut(&source, target)?;
     this.link(&mut texts, &source);
-    let mut changes = this.follow(&mut notes);
-    if !was_exported.is_empty() {
+    this.no_circle(&texts, &source)?;
+    let public = this.exported_types(&texts, &was_exported);
+    let mut changes = this.follow(&public, &mut notes);
+    if !was_exported.is_empty() && imports::is_script(from) {
         let list = was_exported.join(", ");
         notes.push(format!(
             "{} no longer exports {list}. The imports in the project are corrected. If others need it from there, \
@@ -108,6 +116,11 @@ impl Move<'_> {
         let has = |piece: &&Piece| piece.names.iter().any(|name| self.names.contains(name));
         let wanted: Vec<&Piece> = all.iter().filter(has).collect();
         let found = names_of(&wanted);
+        if let Some(name) = found.iter().find(|name| circle::is_own(name)) {
+            return Err(format!(
+                "Nothing was moved: {name} belongs to the file that it is in."
+            ));
+        }
         let missing: Vec<&String> = self.names.difference(&found).collect();
         if let Some(name) = missing.first() {
             return Err(format!(
@@ -164,6 +177,7 @@ impl Move<'_> {
                 list(&users)
             ));
         }
+        let moved = self.with_loose(source, &target, moved)?;
         Ok(Texts {
             source: rest,
             target,
@@ -171,8 +185,80 @@ impl Move<'_> {
         })
     }
 
+    /// Adds imports that stand in a `try` or an `if` to the code that needs them.
+    fn with_loose(&self, source: &str, target: &str, moved: String) -> Result<String, String> {
+        let used = mentioned::by(self.from, &moved);
+        let mut above = String::new();
+        for loose in loose::of(self.from, source) {
+            let Some(name) = loose.names.intersection(&used).next() else {
+                continue;
+            };
+            let code = &source[loose.at];
+            // Python can import any name, and a script only what is exported.
+            if !loose.is_import && !imports::is_script(self.from) {
+                continue;
+            }
+            let is_far = self.from.parent() != self.to.parent() && code.contains("from .");
+            if !loose.is_import || is_far {
+                return Err(format!(
+                    "Nothing was moved: this code uses {name}, which has to stay. Do this one by hand."
+                ));
+            }
+            if !target.contains(code) {
+                above.push_str(&format!("{code}\n\n"));
+            }
+        }
+        Ok(above + &moved)
+    }
+
+    /// Two files that need each other to start do not work.
+    fn no_circle(&self, texts: &Texts, before: &str) -> Result<(), String> {
+        let needs = |path: &Path, code: &str, other: &Path| -> BTreeSet<String> {
+            let own = bindings::of(path, code).into_iter();
+            let own = own.filter(|binding| !binding.verb.ends_with("type"));
+            own.filter(|b| bindings::file_of(self.root, path, &b.source).as_deref() == Some(other))
+                .map(|binding| binding.local)
+                .collect()
+        };
+        let target = needs(self.to, &texts.target, self.from);
+        // The new file may not be there yet.
+        let used = mentioned::by(self.from, &texts.source);
+        let source: BTreeSet<String> = used.intersection(&self.names).cloned().collect();
+        if target.is_empty() || source.is_empty() {
+            return Ok(());
+        }
+        let is_at_load = |code: &str, names: &BTreeSet<String>| {
+            !mentioned::at_load(self.from, code).is_disjoint(names)
+        };
+        if imports::is_script(self.from)
+            && !is_at_load(&texts.moved, &target)
+            && !is_at_load(&texts.source, &source)
+        {
+            return Ok(());
+        }
+        let shown = |path: &Path| paths::display(self.root, path);
+        let (from, to) = (shown(self.from), shown(self.to));
+        let what = match Needs::of(self.from, before).whole(&self.names) {
+            Some(names) => format!(
+                "Move together what belongs together, with move_code and {}, or leave it all in {from}.",
+                json!({"names": names, "from": from, "to": to})
+            ),
+            None => format!("Leave {} in {from}.", list(&self.names)),
+        };
+        Err(format!(
+            "Nothing was moved: {to} would need {} from {from}, which needs {} from {to}, and two files that \
+             import each other do not start. {what}",
+            list(&target),
+            list(&source)
+        ))
+    }
+
     /// Which of the names others could take from the file.
     fn exported_in(&self, source: &str) -> Vec<String> {
+        if !imports::is_script(self.from) {
+            let names = public::among(self.from, source, &self.names);
+            return names.into_iter().collect();
+        }
         let pieces = pieces::of(self.from, source).unwrap_or_default();
         let own = pieces.iter().filter(|piece| piece.is_exported);
         let mut names = names_of(&own.collect::<Vec<_>>());
@@ -202,10 +288,19 @@ impl Move<'_> {
     /// Gives both files the imports that they need now, and takes away those that only the moved code needed.
     fn link(&self, texts: &mut Texts, before: &str) {
         let own = bindings::of(self.from, before);
-        let used = bindings::mentioned(self.from, &texts.moved);
-        texts.source = pieces::unlisted(self.from, &texts.source, &self.names);
+        let used = mentioned::by(self.from, &texts.moved);
+        if self.from.parent() != self.to.parent() {
+            texts.moved = nested::redirected(self.from, &texts.moved, &|binding| {
+                let file = bindings::file_of(self.root, self.from, &binding.source)?;
+                bindings::source_of(self.root, self.to, &file, None)
+            });
+        }
+        texts.source = match imports::is_script(self.from) {
+            true => pieces::unlisted(self.from, &texts.source, &self.names),
+            false => public::without(self.from, &texts.source, &self.names),
+        };
         let left = pieces::of(self.from, &texts.source).unwrap_or_default();
-        let still_used = bindings::mentioned(self.from, &texts.source);
+        let still_used = mentioned::by(self.from, &texts.source);
 
         // The target has these itself now.
         texts.target = bindings::without(self.to, &texts.target, &|binding| {
@@ -241,6 +336,10 @@ impl Move<'_> {
                 shared.insert(name.clone());
             }
         }
+        for name in self.loose_names(&texts.source).intersection(&used) {
+            let source = self.source(self.to, self.from, &self.like(texts));
+            needed.extend(source.map(|source| Binding::new(name, source, "import")));
+        }
         for binding in &needed {
             texts.target = bindings::with(self.to, &texts.target, binding, before);
         }
@@ -271,6 +370,13 @@ impl Move<'_> {
         texts.moved = pieces::exported(self.from, &texts.moved, &public.collect());
     }
 
+    /// What the source makes in other ways than by parts, apart from imports.
+    fn loose_names(&self, source: &str) -> BTreeSet<String> {
+        let loose = loose::of(self.from, source).into_iter();
+        let loose = loose.filter(|loose| !loose.is_import);
+        loose.flat_map(|loose| loose.names).collect()
+    }
+
     /// Imports whose style the target takes on: its own, or those of the source.
     fn like(&self, texts: &Texts) -> Vec<Binding> {
         let own = bindings::of(self.to, &texts.target);
@@ -280,66 +386,15 @@ impl Move<'_> {
         }
     }
 
-    /// Lets all other files take the names from their new place.
-    fn follow(&self, notes: &mut Vec<String>) -> Vec<FileChange> {
-        let mut changes = Vec::new();
-        for path in search::walk(self.root) {
-            let ending = |path: &Path| path.extension().map(|ending| ending == "py");
-            let is_same_language =
-                syntax::parse(&path, b"").is_some() && ending(&path) == ending(self.from);
-            if !is_same_language || path == self.from || path == self.to {
-                continue;
-            }
-            let Some(before) = read(&path) else {
-                continue;
-            };
-            if !self.names.iter().any(|name| word::has(&before, name)) {
-                continue;
-            }
-            let after = self.redirected(&path, &before, notes);
-            if after != before {
-                changes.push(FileChange {
-                    path,
-                    before: Some(before),
-                    after,
-                });
-            }
-        }
-        changes
-    }
-
-    fn redirected(&self, path: &Path, before: &str, notes: &mut Vec<String>) -> String {
-        let is_from = |binding: &Binding| {
-            bindings::file_of(self.root, path, &binding.source).as_deref() == Some(self.from)
+    /// Which of the names others can take, and whether each is only a type.
+    fn exported_types(&self, texts: &Texts, public: &[String]) -> Vec<(String, bool)> {
+        let moved = pieces::of(self.from, &texts.moved).unwrap_or_default();
+        let is_type = |name: &String| {
+            let mut own = moved.iter().filter(|piece| piece.names.contains(name));
+            own.all(|piece| piece.is_type)
         };
-        let mut code = before.to_owned();
-        let own = bindings::of(path, before);
-        for binding in own.iter().filter(|binding| is_from(binding)) {
-            if binding.remote == ALL {
-                let uses = |name: &String| before.contains(&format!("{}.{name}", binding.local));
-                notes.extend(self.names.iter().filter(|name| uses(name)).map(|name| {
-                    format!(
-                        "{} uses {}.{name}, so correct that by hand.",
-                        paths::display(self.root, path),
-                        binding.local
-                    )
-                }));
-            }
-            if !self.names.contains(&binding.remote) {
-                continue;
-            }
-            let like = (binding.source.as_str(), self.from);
-            let source = bindings::source_of(self.root, path, self.to, Some(like));
-            let Some(source) = source else { continue };
-            // First the new one, so that it takes on the style of the old one.
-            code = bindings::with(path, &code, &binding.from(source), before);
-            code = bindings::without(path, &code, &|other| {
-                is_from(other)
-                    && (&other.local, &other.remote, other.verb)
-                        == (&binding.local, &binding.remote, binding.verb)
-            });
-        }
-        code
+        let public = public.iter();
+        public.map(|name| (name.clone(), is_type(name))).collect()
     }
 }
 
@@ -353,7 +408,7 @@ fn changed_too(from: &Path, source: &str, names: &BTreeSet<String>) -> Option<St
     changed.intersection(&names_of(&left)).next().cloned()
 }
 
-fn read(path: &Path) -> Option<String> {
+pub fn read(path: &Path) -> Option<String> {
     let is_small = path.metadata().ok()?.len() <= syntax::MAX_BYTES as u64;
     is_small.then(|| std::fs::read_to_string(path).ok())?
 }

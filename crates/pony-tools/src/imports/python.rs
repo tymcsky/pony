@@ -165,8 +165,10 @@ pub fn source_of(
     target: &Path,
     like: Option<(&str, &Path)>,
 ) -> Option<String> {
-    let name = module_name(target).filter(|name| *name != "__init__")?;
-    if let Some((source, old)) = like
+    let name = module_name(target)?;
+    let is_folder = name == "__init__";
+    if !is_folder
+        && let Some((source, old)) = like
         && old.parent() == target.parent()
         && let Some(before) = source.strip_suffix(module_name(old)?)
     {
@@ -174,6 +176,9 @@ pub fn source_of(
     }
     let (folder, place) = (path.parent()?, target.parent()?);
     let is_package = |folder: &Path| folder.join("__init__.py").exists();
+    if folder == place && is_folder {
+        return Some(".".into());
+    }
     if folder == place {
         let dot = if is_package(folder) { "." } else { "" };
         return Some(format!("{dot}{name}"));
@@ -188,8 +193,10 @@ pub fn source_of(
     for part in place.strip_prefix(base).ok()?.components() {
         parts.push(part.as_os_str().to_str()?);
     }
-    parts.push(name);
-    Some(parts.join("."))
+    if !is_folder {
+        parts.push(name);
+    }
+    (!parts.is_empty()).then(|| parts.join("."))
 }
 
 fn module_name(file: &Path) -> Option<&str> {

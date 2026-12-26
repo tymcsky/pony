@@ -1,7 +1,6 @@
 //! Adds single names to the imports of a file, and takes them out again. For JavaScript, TypeScript and Python.
 
 use std::{
-    collections::BTreeSet,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -9,7 +8,7 @@ use std::{
 use tree_sitter::Node;
 
 use super::{
-    exports::{children, quoted, text},
+    exports::{children, has_word, quoted, text},
     python, script,
 };
 use crate::syntax;
@@ -29,6 +28,8 @@ pub struct Binding {
     pub source: String,
     /// `import`, `import type`, `export` or `export type`. Always `import` in Python.
     pub verb: &'static str,
+    /// Whether only this name is a type, as in `import { type A, b }`.
+    is_type: bool,
     /// Where the name is in the text, with its other one, and the whole statement.
     at: Range<usize>,
     statement: Range<usize>,
@@ -53,12 +54,28 @@ impl Binding {
             remote: name.into(),
             source,
             verb,
+            is_type: false,
             at: 0..0,
             statement: 0..0,
         }
     }
 
-    fn written(&self) -> String {
+    /// A whole module of Python, under its own short name.
+    pub fn module(source: &str) -> Self {
+        let Some(dot) = source.rfind('.') else {
+            return Self {
+                remote: ALL.into(),
+                ..Self::new(source, source.into(), "import")
+            };
+        };
+        let (folder, name) = (&source[..dot], &source[dot + 1..]);
+        // The dots at the start say which folder it is.
+        let is_relative = folder.chars().all(|c| c == '.');
+        let folder = if is_relative { &source[..=dot] } else { folder };
+        Self::new(name, folder.into(), "import")
+    }
+
+    pub fn written(&self) -> String {
         match self.local == self.remote {
             true => self.local.clone(),
             false => format!("{} as {}", self.remote, self.local),
@@ -114,11 +131,20 @@ fn in_script(statement: Node, code: &str) -> Vec<Binding> {
     let Some(verb) = verbs.into_iter().find(|verb| whole.starts_with(verb)) else {
         return Vec::new();
     };
+    let type_of = |verb| match verb {
+        "import" => "import type",
+        "export" => "export type",
+        verb => verb,
+    };
     let binding = |local: &str, remote: &str, node: Node| Binding {
         local: local.into(),
         remote: remote.into(),
         source: quoted(source, code),
-        verb,
+        verb: match has_word(node, "type") {
+            true => type_of(verb),
+            false => verb,
+        },
+        is_type: has_word(node, "type"),
         at: node.byte_range(),
         statement: statement.byte_range(),
     };
@@ -154,17 +180,27 @@ fn in_script(statement: Node, code: &str) -> Vec<Binding> {
             _ => {}
         }
     }
+    // The grammar does not know `export type * from`.
+    let before = code[statement.start_byte()..source.start_byte()].trim_end();
+    let before = before.strip_suffix("from").unwrap_or(before);
+    if before.trim_end().ends_with('*') {
+        found.push(binding(ALL, ALL, source));
+    }
     found
 }
 
-fn in_python(statement: Node, code: &str) -> Vec<Binding> {
+pub fn in_python(statement: Node, code: &str) -> Vec<Binding> {
     let module = statement.child_by_field_name("module_name");
     if !statement.kind().starts_with("import") {
         return Vec::new();
     }
     let mut cursor = statement.walk();
-    let names = statement.children_by_field_name("name", &mut cursor);
-    let bindings = names.map(|node| {
+    let mut names: Vec<Node> = statement
+        .children_by_field_name("name", &mut cursor)
+        .collect();
+    let all = children(statement).into_iter();
+    names.extend(all.filter(|part| part.kind() == "wildcard_import"));
+    let bindings = names.into_iter().map(|node| {
         let name = text(node.child_by_field_name("name").unwrap_or(node), code);
         let alias = node.child_by_field_name("alias");
         let first = match module {
@@ -177,6 +213,7 @@ fn in_python(statement: Node, code: &str) -> Vec<Binding> {
             remote: if module.is_some() { name } else { ALL }.into(),
             source: module.map_or(name, |module| text(module, code)).into(),
             verb: "import",
+            is_type: false,
             at: node.byte_range(),
             statement: statement.byte_range(),
         }
@@ -237,7 +274,11 @@ pub fn with(path: &Path, code: &str, new: &Binding, other: &str) -> String {
     }
     let is_named = |binding: &Binding| ![ALL, DEFAULT].contains(&&*binding.remote);
     let beside = all.iter().rev().find(|old| {
-        old.source == new.source && old.verb == new.verb && is_named(old) && is_named(new)
+        old.source == new.source
+            && old.verb == new.verb
+            && !old.is_type
+            && is_named(old)
+            && is_named(new)
     });
     if let Some(old) = beside {
         let (before, after) = code.split_at(old.at.end);
@@ -247,8 +288,7 @@ pub fn with(path: &Path, code: &str, new: &Binding, other: &str) -> String {
         |all: &[Binding], code: &str| Some(code[all.last()?.statement.clone()].to_owned());
     let like = last_line(&all, code).or_else(|| last_line(&of(path, other), other));
     let line = new.line(script::is_script(path), like.as_deref());
-    if let Some(last) = all.last() {
-        let end = last.statement.end;
+    if let Some(end) = end_of_first(path, code) {
         let end = end + code[end..].find('\n').unwrap_or(code.len() - end);
         return format!("{}\n{line}{}", &code[..end], &code[end..]);
     }
@@ -259,6 +299,35 @@ pub fn with(path: &Path, code: &str, new: &Binding, other: &str) -> String {
         "\n"
     };
     format!("{before}{line}\n{gap}{after}")
+}
+
+/// Where the imports at the start end. Python also has some further down, which come too late for others.
+fn end_of_first(path: &Path, code: &str) -> Option<usize> {
+    let (tree, _) = syntax::parse(path, code.as_bytes())?;
+    let mut end = None;
+    for part in children(tree.root_node()) {
+        let is_import = matches!(
+            part.kind(),
+            "import_statement" | "import_from_statement" | "future_import_statement"
+        );
+        if is_import || part.child_by_field_name("source").is_some() {
+            end = Some(part.end_byte());
+        } else if !can_be_between(part, code) {
+            break;
+        }
+    }
+    end
+}
+
+/// Whether something may stand between imports without a use for them, such as a change of the search path.
+fn can_be_between(statement: Node, code: &str) -> bool {
+    let makes_name =
+        |part: Node| part.kind() == "assignment" && !text(part, code).starts_with("__");
+    match statement.kind() {
+        "comment" | "hash_bang_line" | "try_statement" | "if_statement" => true,
+        "expression_statement" => !statement.named_child(0).is_some_and(makes_name),
+        _ => false,
+    }
 }
 
 /// Where the first import can stand: behind what has to be at the very top.
@@ -286,40 +355,6 @@ fn top(path: &Path, code: &str) -> usize {
         end = part.end_byte() + after.find('\n').map_or(after.len(), |line| line + 1);
     }
     end
-}
-
-/// The names that code mentions, apart from those of members and those in imports.
-pub fn mentioned(path: &Path, code: &str) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let Some((tree, _)) = syntax::parse(path, code.as_bytes()) else {
-        return names;
-    };
-    let mut left = vec![tree.root_node()];
-    while let Some(node) = left.pop() {
-        let is_import = node.kind().starts_with("import")
-            || (node.kind() == "export_statement" && node.child_by_field_name("source").is_some());
-        if is_import {
-            continue;
-        }
-        let mut cursor = node.walk();
-        let mut goes_on = cursor.goto_first_child();
-        while goes_on {
-            let child = cursor.node();
-            let is_member = matches!(
-                (node.kind(), cursor.field_name()),
-                ("attribute", Some("attribute")) | ("keyword_argument", Some("name"))
-            );
-            match child.kind() {
-                _ if is_member => {}
-                "identifier" | "type_identifier" | "shorthand_property_identifier" => {
-                    names.insert(text(child, code).to_owned());
-                }
-                _ => left.push(child),
-            }
-            goes_on = cursor.goto_next_sibling();
-        }
-    }
-    names
 }
 
 /// The file of the project that an import means.
@@ -456,19 +491,12 @@ mod tests {
                 "\"\"\"About it.\"\"\"\nfrom x import n\n\nb()\n",
             ),
             ("import os\nb()\n", "import os\nfrom x import n\nb()\n"),
+            (
+                "import os\nos.c()\nimport d\nB = 1\nimport e\n",
+                "import os\nos.c()\nimport d\nfrom x import n\nB = 1\nimport e\n",
+            ),
         ] {
             assert_eq!(added("a.py", code), expected);
         }
-    }
-
-    #[test]
-    fn only_free_names_are_mentioned() {
-        let names = mentioned(
-            Path::new("a.js"),
-            "import { a } from './x.js';\nb.c({ d, e: f });\n",
-        );
-        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["b", "d", "f"]);
-        let names = mentioned(Path::new("a.py"), "from x import a\nb.c(d=e)\n");
-        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["b", "e"]);
     }
 }

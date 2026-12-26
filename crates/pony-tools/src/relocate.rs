@@ -1,6 +1,8 @@
 //! Moves functions and other parts of a file to another one with one call. The model does not have to write
 //! the code again, which is slow and where small models make mistakes, and the imports fit afterwards.
 
+mod circle;
+mod follow;
 mod plan;
 
 use async_trait::async_trait;
@@ -229,6 +231,11 @@ export class Cart {
                 "import * as shop from './shop.js';\nshop.price(1);\n",
             ),
             (
+                "own.js",
+                "import * as shop from './shop.js';\nconst price = shop.price(1);\n",
+            ),
+            ("every.js", "export * from './shop.js';\n"),
+            (
                 "lib/index.js",
                 "export { price, Cart } from '../shop.js';\n",
             ),
@@ -266,8 +273,16 @@ export class Cart {
             project.text("lib/index.js"),
             "export { Cart } from '../shop.js';\nexport { price } from './price.js';\n"
         );
+        assert_eq!(
+            project.text("every.js"),
+            "export * from './shop.js';\nexport { discountCount, discounted, price } from './lib/price.js';\n"
+        );
+        assert_eq!(
+            project.text("all.js"),
+            "import { price } from './lib/price.js';\nprice(1);\n"
+        );
         assert!(
-            output.text.contains("all.js uses shop.price"),
+            output.text.contains("own.js uses shop.price"),
             "{}",
             output.text
         );
@@ -367,6 +382,10 @@ export class Cart {
             ),
             ("shop/__init__.py", "from .all import price, total\n"),
             ("shop/log.py", "def log(x): pass\n"),
+            (
+                "shop/late.py",
+                "from . import all as every\n\ndef f():\n    from .all import price as cost, total\n    return every.TAX\n",
+            ),
             ("test_all.py", "from shop.all import price\nprice(1)\n"),
         ]);
         let output = relocate(&project, &["price", "TAX"], "shop/all.py", "shop/price.py").await;
@@ -384,19 +403,100 @@ export class Cart {
             "from .all import total\nfrom .price import price\n"
         );
         assert_eq!(
+            project.text("shop/late.py"),
+            "from . import price\n\ndef f():\n    from .price import price as cost\n    from .all import total\n    return price.TAX\n"
+        );
+        assert_eq!(
             project.text("test_all.py"),
             "from shop.price import price\nprice(1)\n"
         );
 
         let project = Project::new(&[(
             "src/a.ts",
-            "export interface Item { net: number }\r\n\r\nexport const cost = (item: Item) => item.net;\r\n",
+            "type Item = { net: number };\r\n\r\nexport const cost = (item: Item) => item.net;\r\n",
         )]);
         let output = relocate(&project, &["cost"], "src/a.ts", "src/cost.ts").await;
         assert!(!output.is_error, "{}", output.text);
+        assert!(project.text("src/a.ts").starts_with("export type Item = "));
         assert_eq!(
             project.text("src/cost.ts"),
             "import type { Item } from \"./a\";\r\n\r\nexport const cost = (item: Item) => item.net;\r\n"
+        );
+    }
+    #[tokio::test]
+    async fn files_that_would_need_each_other_to_start_are_not_made() {
+        let code = "LIMIT = 3\n\n\ndef low(n):\n    return min(n, LIMIT)\n\n\n\
+                    def mid(n):\n    return low(n)\n\n\ndef high(n):\n    return mid(n) + low(n)\n";
+        let project = Project::new(&[("a.py", code)]);
+        let output = relocate(&project, &["mid"], "a.py", "b.py").await;
+        assert!(
+            output.is_error && output.text.contains(r#""names":["high","mid"]"#),
+            "{}",
+            output.text
+        );
+        let output = relocate(&project, &["low"], "a.py", "b.py").await;
+        assert!(
+            output.text.contains(r#""names":["LIMIT","low"]"#),
+            "{}",
+            output.text
+        );
+        let output = relocate(&project, &["LIMIT", "low"], "a.py", "b.py").await;
+        assert!(!output.is_error, "{}", output.text);
+
+        // Scripts can need each other, but not while they are loaded.
+        let code = "export class A {}\nexport class B extends A {}\nexport const make = () => new B();\n\
+                    export const one = make();\n";
+        let project = Project::new(&[("a.js", code)]);
+        let output = relocate(&project, &["B"], "a.js", "b.js").await;
+        assert!(
+            output.is_error && output.text.contains(r#""names":["A","B"]"#),
+            "{}",
+            output.text
+        );
+        let output = relocate(&project, &["make"], "a.js", "b.js").await;
+        assert!(output.is_error, "{}", output.text);
+        let project = Project::new(&[("a.js", SHOP)]);
+        let output = relocate(&project, &["discountCount", "price"], "a.js", "b.js").await;
+        assert!(!output.is_error, "{}", output.text);
+    }
+
+    #[tokio::test]
+    async fn python_modules_keep_their_public_names() {
+        let project = Project::new(&[
+            (
+                "shop/__init__.py",
+                "from .all import *\n\nBASE = 1\n\n\ndef base():\n    return BASE\n",
+            ),
+            (
+                "shop/all.py",
+                "try:\n    import ssl\nexcept ImportError:\n    ssl = None\n\n__all__ = ['a', 'b']\n\n\n\
+                 def a():\n    return ssl\n\n\ndef b():\n    return 1\n",
+            ),
+        ]);
+        let output = relocate(&project, &["a"], "shop/all.py", "shop/a.py").await;
+        assert!(!output.is_error, "{}", output.text);
+        assert_eq!(
+            project.text("shop/a.py"),
+            "try:\n    import ssl\nexcept ImportError:\n    ssl = None\n\ndef a():\n    return ssl\n"
+        );
+        assert!(project.text("shop/all.py").contains("__all__ = ['b']"));
+        let package = project.text("shop/__init__.py");
+        assert!(
+            package.starts_with("from .all import *\nfrom .a import a\n"),
+            "{package}"
+        );
+        let output = relocate(&project, &["base"], "shop/__init__.py", "shop/base.py").await;
+        assert!(!output.is_error, "{}", output.text);
+        assert!(
+            project
+                .text("shop/base.py")
+                .starts_with("from . import BASE\n")
+        );
+        let output = relocate(&project, &["__all__"], "shop/all.py", "shop/a.py").await;
+        assert!(
+            output.text.contains("belongs to the file"),
+            "{}",
+            output.text
         );
     }
 }

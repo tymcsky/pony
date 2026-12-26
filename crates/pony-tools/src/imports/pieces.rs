@@ -7,6 +7,7 @@ use tree_sitter::Node;
 
 use super::{
     exports::{children, declared, has_word, text},
+    scopes::Scopes,
     script,
 };
 use crate::syntax;
@@ -49,15 +50,11 @@ pub fn of(path: &Path, code: &str) -> Option<Vec<Piece>> {
         }
         let is_exported = statement.kind() == "export_statement";
         let is_default = is_exported && has_word(statement, "default");
-        let inner = ["declaration", "definition", "value"];
-        let inner = inner
-            .iter()
-            .find_map(|name| statement.child_by_field_name(name));
-        let inner = inner.unwrap_or(statement);
-        let names = match is_script {
-            true => declared(inner, code),
-            false => defined(inner, code),
-        }?;
+        let inner = inner(statement);
+        if is_default && inner == statement {
+            return None;
+        }
+        let names = names(statement, code, is_script)?;
         Some(Piece {
             names,
             is_exported,
@@ -71,6 +68,23 @@ pub fn of(path: &Path, code: &str) -> Option<Vec<Piece>> {
         })
     });
     Some(pieces.collect())
+}
+
+/// `export` and decorators stand around what they are for.
+fn inner(statement: Node) -> Node {
+    let inner = ["declaration", "definition"];
+    let mut inner = inner
+        .iter()
+        .filter_map(|name| statement.child_by_field_name(name));
+    inner.next().unwrap_or(statement)
+}
+
+/// What a statement defines, if it is a part that can move.
+pub fn names(statement: Node, code: &str, is_script: bool) -> Option<Vec<String>> {
+    match is_script {
+        true => declared(inner(statement), code),
+        false => defined(inner(statement), code),
+    }
 }
 
 fn defined(statement: Node, code: &str) -> Option<Vec<String>> {
@@ -230,6 +244,7 @@ pub fn assigned(path: &Path, code: &str) -> BTreeSet<String> {
         return names;
     };
     let is_script = script::is_script(path);
+    let scopes = Scopes::of(tree.root_node(), code);
     let mut left = vec![tree.root_node()];
     while let Some(node) = left.pop() {
         let targets = match node.kind() {
@@ -242,7 +257,12 @@ pub fn assigned(path: &Path, code: &str) -> BTreeSet<String> {
         };
         let targets = targets
             .into_iter()
-            .filter(|node| node.kind() == "identifier");
+            .filter(|node| node.kind() == "identifier")
+            // `global` says that the name is not a local one.
+            .filter(|target| {
+                node.kind() == "global_statement"
+                    || !scopes.is_local(text(*target, code), target.start_byte())
+            });
         names.extend(targets.map(|node| text(node, code).to_owned()));
         left.extend(children(node));
     }
