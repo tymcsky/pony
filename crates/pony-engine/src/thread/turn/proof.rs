@@ -45,6 +45,9 @@ impl Worker {
         if let Some(note) = self.compiler_errors(cancel).await {
             return Some(note);
         }
+        if let Some(note) = self.wrong_examples(cancel).await {
+            return Some(note);
+        }
         match self.failing_tests(cancel).await {
             None => self.untested(answer),
             note => note,

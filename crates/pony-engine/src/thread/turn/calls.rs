@@ -105,6 +105,7 @@ impl Worker {
             self.steer.tests_run.follow(&done);
             if let Some(file) = changed_code(&done) {
                 self.compiler.changed(file);
+                self.examples.code_changed();
             }
             if image.is_none() {
                 self.steer

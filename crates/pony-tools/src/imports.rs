@@ -26,6 +26,7 @@ use std::{
 
 pub use correct::{Correction, correct};
 pub use of_itself::correct as without_itself;
+pub use python::is_python;
 pub use script::is_script;
 pub use unimported::correct as add_missing;
 pub use wrong_path::correct as correct_paths;
@@ -214,6 +215,23 @@ fn other_file(
     let mut others = files_with(root, path, name).filter(|other| other != path);
     let found = others.find(|other| has_name(other))?;
     Some(paths::display(root, &found).replace('\\', "/"))
+}
+
+/// The file that defines a function, if there is no second one with this name.
+pub fn only_file_with(root: &Path, name: &str) -> Option<PathBuf> {
+    correct::only_file(
+        root,
+        root,
+        &root.join("a"),
+        name,
+        |path| match exports::Exports::of(path) {
+            Some(exports) => exports.makes(name),
+            None => std::fs::read(path).is_ok_and(|text| {
+                let names = crate::syntax::definitions(path, &text);
+                names.iter().any(|other| other == name)
+            }),
+        },
+    )
 }
 
 /// The files of the project that have a word. Those in the folder of `path` come first, and again at the end.

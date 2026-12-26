@@ -18,21 +18,25 @@ const MAX_KEPT_BYTES: usize = 1024 * 1024;
 pub async fn run_aside(
     context: &ToolContext,
     script: &str,
+    input: Option<String>,
     timeout: Duration,
     cancel: CancellationToken,
 ) -> Result<impl Future<Output = Option<String>> + Send + 'static, String> {
+    let input = input.map(String::into_bytes);
     let (command, guard) = shell::command(context, script, false).await?;
     Ok(async move {
         // The sandbox has to be there for as long as the command.
         let _guard = guard;
         let mut output = Vec::new();
-        let add = |chunk: &[u8]| {
+        let add = |chunk: &[u8], _| {
             if output.len() + chunk.len() <= MAX_KEPT_BYTES {
                 output.extend_from_slice(chunk);
             }
         };
         // Nobody asked for this command, so one that cannot start is the same as one that finds nothing.
-        let end = process::run(command, timeout, &cancel, add).await.ok()?;
+        let end = process::run_with_input(command, input, timeout, &cancel, add)
+            .await
+            .ok()?;
         matches!(end, End::Exited(_)).then(|| {
             let text = String::from_utf8_lossy(&output).replace("\r\n", "\n");
             without_colors(&text)

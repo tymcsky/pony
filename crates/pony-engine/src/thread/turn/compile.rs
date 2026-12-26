@@ -30,22 +30,29 @@ impl Worker {
         let context = &self.config.context;
         let command = (self.config.finish_check && self.can_test())
             .then_some(file)
-            .and_then(|file| compiler::find(&context.root, file))
-            .filter(|command| self.runs_without_asking(command));
+            .and_then(|file| compiler::find(&context.root, file));
         let Some(command) = command else {
             return self.compiler.skip();
         };
-        let input = json!({ "title": command, "input": { "command": command } });
-        let checked = self.hooks(HookEvent::BeforeTool, Some("shell"), input, cancel);
-        if checked.await.objection.is_some() {
+        if !self.may_run_aside(&command, cancel).await {
             return self.compiler.skip();
         }
         let stop = CancellationToken::new();
-        match pony_tools::run_aside(context, &command, MAX_TIME, stop.clone()).await {
+        match pony_tools::run_aside(context, &command, None, MAX_TIME, stop.clone()).await {
             Ok(output) => self.compiler.follow(output, &context.root, stop),
             // The model hears the same reason with its next command.
             Err(_) => self.compiler.skip(),
         }
+    }
+
+    /// Whether Pony may run a command that the model did not call for. A hook of the person can object too.
+    pub(super) async fn may_run_aside(&self, command: &str, cancel: &CancellationToken) -> bool {
+        if !self.runs_without_asking(command) {
+            return false;
+        }
+        let input = json!({ "title": command, "input": { "command": command } });
+        let checked = self.hooks(HookEvent::BeforeTool, Some("shell"), input, cancel);
+        checked.await.objection.is_none()
     }
 
     /// Errors that the compiler found in the meantime, for the model.
