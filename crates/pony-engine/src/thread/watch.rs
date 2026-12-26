@@ -1,7 +1,7 @@
 //! Watches a reply while it arrives, and ends it if the model does not get out of a rut by itself.
 
-use pony_protocol::model::{Block, Message, Role};
-use pony_providers::{ErrorKind, ProviderError, StreamPart};
+use pony_protocol::model::{Block, Message, Role, ToolSpec};
+use pony_providers::{ErrorKind, ProviderError, Stop, StreamPart, before_same_call};
 
 use super::{
     repeats::{self, Repeats},
@@ -18,6 +18,8 @@ const DECIDE: &str = "<note>\nYou went over the same thoughts again and again, s
 pub enum Rut {
     /// It writes the same text over and over.
     Text,
+    /// It writes the same calls as text over and over.
+    Calls,
     /// It goes round in its thoughts, in other words each time.
     Thoughts,
 }
@@ -27,6 +29,7 @@ impl Rut {
     pub fn error(self) -> ProviderError {
         let message = match self {
             Rut::Text => "The model wrote the same text over and over",
+            Rut::Calls => "The model wrote the same calls over and over",
             Rut::Thoughts => "The model went round in circles in its thoughts",
         };
         ProviderError {
@@ -38,16 +41,31 @@ impl Rut {
     }
 }
 
+/// How much more of an answer there has to be before Pony looks for calls in it again.
+const STEP: usize = 100;
+
 /// Follows one reply.
 #[derive(Default)]
-pub struct Watch {
+pub struct Watch<'a> {
+    tools: &'a [ToolSpec],
     repeats: Repeats,
     thoughts: Rethinking,
     /// What the model wrote as its answer.
     answer: String,
+    /// How long the answer was when Pony last looked for calls in it.
+    looked_at: usize,
+    /// The reply up to where its calls began to repeat.
+    calls: Option<Message>,
 }
 
-impl Watch {
+impl<'a> Watch<'a> {
+    pub fn new(tools: &'a [ToolSpec]) -> Self {
+        Watch {
+            tools,
+            ..Self::default()
+        }
+    }
+
     pub fn add(&mut self, part: &StreamPart) -> Option<Rut> {
         match part {
             StreamPart::Reasoning(text) => {
@@ -58,23 +76,44 @@ impl Watch {
             }
             StreamPart::Text(text) => {
                 self.answer.push_str(text);
+                if self.has_same_calls() {
+                    return Some(Rut::Calls);
+                }
                 self.repeats.add(text).then_some(Rut::Text)
             }
             StreamPart::ToolCall { .. } => {
-                *self = Self::default();
+                *self = Self::new(self.tools);
                 None
             }
         }
+    }
+
+    fn has_same_calls(&mut self) -> bool {
+        if self.answer.len() < self.looked_at + STEP {
+            return false;
+        }
+        self.looked_at = self.answer.len();
+        self.calls = before_same_call(&self.answer, self.tools);
+        self.calls.is_some()
     }
 }
 
 /// The least that counts as an answer.
 const MIN_ANSWER: usize = 40;
 
-impl Watch {
+impl Watch<'_> {
+    /// What of the reply counts although it ended in a rut.
+    pub fn usable(&mut self, rut: Rut) -> Option<(Message, Stop)> {
+        match rut {
+            Rut::Text => Some((self.answer_before_repeats()?, Stop::EndTurn)),
+            Rut::Calls => Some((self.calls.take()?, Stop::ToolUse)),
+            Rut::Thoughts => None,
+        }
+    }
+
     /// The answer that the model gave before it began to repeat itself. Some small models do not find the end of
     /// their reply after it, and would do the same in the next try.
-    pub fn answer_before_repeats(&self) -> Option<Message> {
+    fn answer_before_repeats(&self) -> Option<Message> {
         let answer = repeats::before(&self.answer);
         let answer = answer.trim();
         (answer.len() >= MIN_ANSWER && !self.writes_data()).then(|| Message {

@@ -4,6 +4,7 @@
 mod bare;
 mod json;
 mod python;
+mod same_again;
 mod written;
 
 use pony_protocol::{
@@ -13,6 +14,8 @@ use pony_protocol::{
 use serde_json::{Value, json};
 
 use crate::{ModelReply, Stop, openai};
+
+pub use same_again::before_same_call;
 
 /// The field that holds arguments which nobody could read. The tool explains it to the model.
 const INVALID: &str = "INVALID_JSON";
