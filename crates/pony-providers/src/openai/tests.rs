@@ -185,6 +185,7 @@ fn llama_server_gets_a_limit_for_thinking() {
     let fields = tuning.for_llama();
     assert_eq!(fields["reasoning_budget_tokens"], 4096);
     assert_eq!(fields["min_p"], 0.05);
+    assert_eq!(fields["chat_template_kwargs"]["preserve_thinking"], true);
     assert!(!fields.contains_key("temperature") && !fields.contains_key("top_k"));
     let mut body = json!({});
     tuning.add_to(&mut body);

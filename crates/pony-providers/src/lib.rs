@@ -16,7 +16,7 @@ use pony_protocol::{
     Effort, Usage,
     model::{Block, Message, ToolSpec},
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use catalog::{MODELS, ModelInfo, cost_usd, model_info};
@@ -130,6 +130,10 @@ impl Tuning {
     /// The fields that only llama-server has.
     fn for_llama(&self) -> Map<String, Value> {
         let mut fields = Map::new();
+        // Templates that know one of these names keep all thoughts of the model then, not only the last ones. The
+        // start of the conversation also stays the same, so the server need not read it again.
+        let keep = json!({ "preserve_thinking": true, "clear_thinking": false });
+        fields.insert("chat_template_kwargs".into(), keep);
         if let Some(top_k) = self.top_k {
             fields.insert("top_k".into(), top_k.into());
         }
@@ -284,7 +288,6 @@ fn server_slots(url: &str, props: Option<&Value>) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use pony_protocol::model::{RawReply, Role};
-    use serde_json::json;
 
     use super::*;
 

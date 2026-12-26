@@ -94,10 +94,7 @@ impl Provider for Anthropic {
         let first_party = self.is_first_party();
         let mut body = request_body(&request, first_party, &self.name);
         if self.limits_thinking() {
-            let fields = request.tuning.for_llama();
-            if !fields.is_empty() {
-                body["extra_params"] = fields.into();
-            }
+            body["extra_params"] = request.tuning.for_llama().into();
             request.demand_call(&mut body, json!({ "type": "any" }));
         }
         let mut call = self
