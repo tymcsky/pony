@@ -47,7 +47,8 @@ async fn an_example_that_is_wrong_goes_back_to_the_model() {
     assert!(told[1].contains(wrong), "{}", told[1]);
     assert!(told[2].contains("not done yet"), "{}", told[2]);
     assert!(told[2].contains(wrong), "{}", told[2]);
-    assert!(told[3].contains("- double(2) is right."), "{}", told[3]);
+    let right = "- double(2) is right.\nSo these are tested";
+    assert!(told[3].contains(right), "{}", told[3]);
 }
 
 #[tokio::test]
