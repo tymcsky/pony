@@ -98,7 +98,7 @@ also about those in files that it did not open, and it cannot end without a word
 if the model could run the command without asking you.
 
 If your request has examples with plain values, such as `slug("A b")` has to give `"a-b"`, Pony calls the function
-after each change, and tells the model what it really gives. This is for JavaScript, TypeScript and Python, and only
+at the start and after each change, and tells the model what it really gives. This is for JavaScript, TypeScript and Python, and only
 happens if the model could run the command without asking you.
 
 Before Pony ends work that changed files, it compares the result with your whole request and with the rules in

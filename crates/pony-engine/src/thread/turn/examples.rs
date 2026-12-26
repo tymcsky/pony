@@ -38,16 +38,7 @@ impl Worker {
         if !is_due || self.examples.all.is_empty() {
             return None;
         }
-        let context = &self.config.context;
-        if !self.config.finish_check || !self.can_test() || context.mistakes().is_some() {
-            // The code could not be loaded, and is tried when it changed again.
-            return None;
-        }
-        let program = Program::new(&context.root, &self.examples.all)?;
-        if !self.may_run_aside(program.command, cancel).await {
-            return None;
-        }
-        let tried = program.run(context, cancel.child_token()).await;
+        let tried = self.run_examples(&self.examples.all, cancel).await?;
         if tried == self.examples.tried {
             return None;
         }
@@ -68,6 +59,38 @@ impl Worker {
             "Pony tried the examples of the request with the code as it is now:\n{}",
             described(tried)
         ))
+    }
+
+    /// What the examples in a new message give before any change. A small model that works this out in its head
+    /// is often wrong, and then corrects something else.
+    pub(super) async fn examples_before(
+        &self,
+        message: &str,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let tried = self.run_examples(&in_request(message), cancel).await?;
+        (!tried.is_empty()).then(|| {
+            format!(
+                "Pony tried the examples of the request with the code as it is now, before any change:\n{}",
+                described(&tried)
+            )
+        })
+    }
+
+    /// `None` if they cannot run.
+    async fn run_examples(
+        &self,
+        examples: &[Example],
+        cancel: &CancellationToken,
+    ) -> Option<Vec<Tried>> {
+        let context = &self.config.context;
+        // The code cannot be loaded with a mistake in it, and is tried when it changed again.
+        let can_run = self.config.finish_check && self.can_test() && context.mistakes().is_none();
+        let program = Program::new(&context.root, examples).filter(|_| can_run)?;
+        if !self.may_run_aside(program.command, cancel).await {
+            return None;
+        }
+        Some(program.run(context, cancel.child_token()).await)
     }
 
     /// What to tell a model that wants to end although an example gives something else.
