@@ -56,6 +56,31 @@ async fn a_model_that_does_not_stop_going_round_ends_the_turn() {
 }
 
 #[tokio::test]
+async fn a_garbled_call_is_thrown_away_once() {
+    let garbled = || {
+        let input = json!({"path": "a.txt", "async.a": 1, "async.b": 2, "title": "Hi"});
+        Step::Call(vec![("read_file", input)])
+    };
+    let whole = Step::Call(vec![("read_file", json!({"path": "a.txt"}))]);
+    let f = Fixture::new(vec![garbled(), whole, Step::Say("Done.")]);
+    let mut client = client(&f);
+    client.say("go");
+    let (status, _) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    // The model does not see what it wrote before.
+    let requests = f.requests();
+    assert_eq!(requests[0], requests[1]);
+    assert!(!format!("{:?}", requests[2]).contains("async.a"));
+
+    // The second time it is taken as it is.
+    let f = Fixture::new(vec![garbled(), garbled(), Step::Say("Done.")]);
+    let mut client = self::client(&f);
+    client.say("go");
+    client.turn().await;
+    assert!(format!("{:?}", f.requests()[2]).contains("async.a"));
+}
+
+#[tokio::test]
 async fn a_new_step_in_between_does_not_hide_a_loop() {
     let read = |path: &str| Step::Call(vec![("read_file", json!({"path": path}))]);
     let steps = (0..40).map(|n| match n % 3 {
