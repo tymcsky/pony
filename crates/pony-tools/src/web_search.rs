@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, again, parse,
     web::{explain, site},
 };
 
@@ -183,7 +183,7 @@ impl WebSearch {
     }
 
     async fn search(&self, input: &Input) -> Result<String, String> {
-        let answer = self.request(input).send().await;
+        let answer = again::send(|| self.request(input)).await;
         let answer = answer.map_err(|error| explain(&error.without_url()))?;
         let status = answer.status();
         let body = answer.bytes().await;
