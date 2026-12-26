@@ -23,7 +23,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::effort::Levels;
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots,
+    mend, model_info, server_context, server_file, server_slots, silence::Silence,
 };
 
 const NAME: &str = "openai";
@@ -178,17 +178,22 @@ impl Provider for OpenAi {
         let mut response = self.answer(&request, body).await?;
         let mut reply = Reply::default();
         let mut buffer = Vec::new();
+        let mut silence = Silence::default();
         loop {
-            let chunk = response.chunk().await;
+            let chunk = silence.wait(response.chunk()).await?;
             let Some(chunk) = chunk.map_err(|error| connection_error(&error))? else {
                 break;
             };
             buffer.extend_from_slice(&chunk);
+            let before = reply.input_size();
             while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=end).collect();
                 if reply.line(&line, parts)? {
                     return reply.finish(&request, &self.name);
                 }
+            }
+            if self.limits_thinking() && reply.input_size() > before {
+                silence.piece();
             }
             if buffer.len() > MAX_LINE_BYTES {
                 return Err(broken("The server sent a line that is too long.", false));
@@ -437,6 +442,11 @@ struct PartialCall {
 }
 
 impl Reply {
+    /// How much of the calls' input is there.
+    fn input_size(&self) -> usize {
+        self.calls.iter().map(|call| call.arguments.len()).sum()
+    }
+
     /// Reads one line of the stream. Returns whether it was the last one.
     fn line(
         &mut self,
