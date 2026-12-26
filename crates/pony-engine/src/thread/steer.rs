@@ -446,6 +446,11 @@ impl Steer {
         if let Some(note) = self.lookup.note().or_else(|| self.checks.note()) {
             return Course::Note(note);
         }
+        if !self.is_question()
+            && let Some(note) = self.tests_run.try_a_change()
+        {
+            return Course::Note(note);
+        }
         if self.can_list && self.changed && !self.listed && self.request.has_several_points() {
             // Once is enough.
             self.listed = true;

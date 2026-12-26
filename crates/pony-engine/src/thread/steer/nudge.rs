@@ -27,7 +27,7 @@ impl Steer {
     }
 
     /// Whether the person asks about something, which can be work that was done before.
-    fn is_question(&self) -> bool {
+    pub(super) fn is_question(&self) -> bool {
         self.request.text().trim_end().ends_with('?')
     }
 

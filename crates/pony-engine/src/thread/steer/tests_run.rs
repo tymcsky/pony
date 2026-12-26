@@ -7,7 +7,7 @@ mod command;
 use std::path::Path;
 
 use super::{
-    circles::Done,
+    circles::{Done, changes_files},
     shown::{is_code, is_test},
 };
 
@@ -36,6 +36,8 @@ const RUNNERS: [&str; 12] = [
 
 /// How often Pony runs the tests itself for one request. A model that could not make them pass by then says so.
 const MAX_OWN_RUNS: u32 = 3;
+/// After how many commands about a failure, without a change of the code, the model is told to try one.
+const MAX_TRIALS: u32 = 4;
 
 #[derive(Default)]
 pub struct TestsRun {
@@ -44,6 +46,8 @@ pub struct TestsRun {
     /// The command that ran them last.
     command: Option<String>,
     failed: bool,
+    /// How many other commands ran since the tests failed or the code changed.
+    trials: u32,
     asked_to_run: bool,
     /// How often Pony ran them itself for this request.
     own_runs: u32,
@@ -55,6 +59,7 @@ impl TestsRun {
     pub fn follow(&mut self, call: &Done) {
         if let Some(path) = changed_code(call) {
             self.changed = Some(path);
+            self.trials = 0;
         }
         if call.name == "shell" {
             let command = call.input["command"].as_str().unwrap_or_default().trim();
@@ -62,8 +67,30 @@ impl TestsRun {
                 self.changed = None;
                 self.command = Some(command.to_owned());
                 self.failed = call.failed;
+                self.trials = 0;
+            } else {
+                self.trials = if changes_files(call) {
+                    0
+                } else {
+                    self.trials + 1
+                };
             }
         }
+    }
+
+    /// What to tell a model that only thinks about a failure. A small one turns the same thought over and over, and
+    /// would learn more from the tests.
+    pub fn try_a_change(&mut self) -> Option<String> {
+        if !self.failed || self.trials < MAX_TRIALS {
+            return None;
+        }
+        self.trials = 0;
+        Some(format!(
+            "{MAX_TRIALS} commands have run since the tests failed, and the code is still the same. Change it now, \
+             in the way that seems most likely, and run the tests again: {}\nThey show at once whether it is \
+             right, and you can take it back.",
+            self.command.as_deref()?
+        ))
     }
 
     /// The step that is left at the end, for a model that writes about its next step instead of taking it.
@@ -310,6 +337,24 @@ mod tests {
         run(&mut tests, "cargo test", false);
         tests.asked_about_failure = false;
         assert_eq!(tests.note("All done.", root), None);
+    }
+
+    #[test]
+    fn a_failure_that_is_only_looked_at_leads_to_a_note() {
+        let mut tests = TestsRun::default();
+        let look = |tests: &mut TestsRun| {
+            run(tests, "node -e 1", false);
+            tests.try_a_change()
+        };
+        assert!((0..9).all(|_| look(&mut tests).is_none()));
+        run(&mut tests, "node --test", true);
+        assert!((1..MAX_TRIALS).all(|_| look(&mut tests).is_none()));
+        assert!(look(&mut tests).unwrap().contains("again: node --test"));
+        assert_eq!(look(&mut tests), None);
+        for _ in 0..9 {
+            edit(&mut tests, "src/a.js");
+            assert_eq!(look(&mut tests), None);
+        }
     }
 
     #[test]
