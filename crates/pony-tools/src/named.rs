@@ -1,15 +1,22 @@
 //! Says which files a request means, and which of them are not there yet. A small model otherwise looks for a
 //! file that it is meant to create, in one folder after the other.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
-use crate::search;
+use crate::{ToolContext, paths, read, search};
 
 /// With more files than this, nothing is said, because one that is there could be missed.
 const MAX_FILES: usize = 20_000;
 /// A request that names more than this lists them for another reason.
 const MAX_NAMED: usize = 8;
 const MAX_PLACES: usize = 4;
+/// How large a file can be to be shown without a call. Most of those that a person names are smaller, and a longer
+/// one is better read in parts.
+const MAX_SHOWN_BYTES: usize = 8_000;
+const MAX_LINES: usize = 400;
 /// Names of software that look like files.
 const NO_FILES: [&str; 8] = [
     "node.js",
@@ -22,8 +29,45 @@ const NO_FILES: [&str; 8] = [
     "d3.js",
 ];
 
-/// What to tell the model about the files that a message names. `None` if it would find them anyway.
-pub fn named_files(root: &Path, message: &str) -> Option<String> {
+#[derive(Default)]
+pub struct Named {
+    /// What to tell the model about them. `None` if it would find them anyway.
+    pub note: Option<String>,
+    /// Those that are there, as far as it is clear which are meant.
+    pub files: Vec<PathBuf>,
+}
+
+/// The files that a message names.
+pub fn named_files(root: &Path, message: &str) -> Named {
+    named(root, message).unwrap_or_default()
+}
+
+/// A short file as read_file shows it, which then counts as read. `None` if the model has seen it already, or has
+/// to read it itself.
+pub fn shown(context: &ToolContext, path: &Path) -> Option<String> {
+    let is_short = path.metadata().ok()?.len() <= MAX_SHOWN_BYTES as u64;
+    let bytes = std::fs::read(path).ok().filter(|_| is_short)?;
+    if context.was_seen(path, &bytes) == Some(true) {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    // Such a text could pass for something that Pony or the person says.
+    let is_plain = !["</file", "</note", "<note"]
+        .iter()
+        .any(|tag| text.contains(tag));
+    if !is_plain || text.trim().is_empty() || text.lines().count() > MAX_LINES {
+        return None;
+    }
+    let name = paths::display(&context.root, path);
+    let lines = read::number_lines(text, 1, MAX_LINES, MAX_SHOWN_BYTES * 2, &name);
+    context.mark_seen(path, bytes);
+    Some(format!(
+        "<file path=\"{name}\">\n{}\n</file>",
+        lines.trim_end()
+    ))
+}
+
+fn named(root: &Path, message: &str) -> Option<Named> {
     let names = names(message);
     if names.is_empty() || names.len() > MAX_NAMED {
         return None;
@@ -43,11 +87,13 @@ pub fn named_files(root: &Path, message: &str) -> Option<String> {
         return None;
     }
     let endings: BTreeSet<&str> = paths.iter().filter_map(|path| ending(path)).collect();
+    let mut files = Vec::new();
     let mut told = Vec::new();
     let mut missing = Vec::new();
     for name in &names {
         // It may be there although Git ignores it.
         if paths.contains(name) || root.join(name).exists() {
+            files.push(root.join(name));
             continue;
         }
         let places = paths.iter().filter(|path| is_below(path, name));
@@ -58,7 +104,10 @@ pub fn named_files(root: &Path, message: &str) -> Option<String> {
                 missing.push(name.as_str());
             }
             [] => {}
-            [place] => told.push(format!("{name} is {place}.")),
+            [place] => {
+                files.push(root.join(place));
+                told.push(format!("{name} is {place}."));
+            }
             _ if places.len() > MAX_PLACES => {}
             _ => told.push(format!("There are several {name}: {}.", places.join(", "))),
         }
@@ -71,7 +120,11 @@ pub fn named_files(root: &Path, message: &str) -> Option<String> {
             if missing.len() == 1 { "it" } else { "them" },
         ));
     }
-    (!told.is_empty()).then(|| format!("Files that the person names: {}", told.join(" ")))
+    let note = format!("Files that the person names: {}", told.join(" "));
+    Some(Named {
+        note: (!told.is_empty()).then_some(note),
+        files,
+    })
 }
 
 /// What looks like a file of the project in a text, each once.
@@ -117,7 +170,10 @@ fn is_below(path: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::{edit::EditFile, testing::Project};
 
     #[test]
     fn names_of_files_are_found() {
@@ -148,7 +204,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        let told = |message| named_files(folder.path(), message);
+        let told = |message| named_files(folder.path(), message).note;
         assert_eq!(told("Clean up shop.js"), None);
         assert_eq!(told("Look at example.com, e.g. now"), None);
         assert_eq!(
@@ -161,5 +217,31 @@ mod tests {
             "Files that the person names: app.ts is src/app.ts. There are several index.js: a/index.js, \
              b/index.js."
         );
+    }
+
+    #[tokio::test]
+    async fn a_short_file_is_shown_once() {
+        let long = "a line\n".repeat(MAX_LINES + 1);
+        let project = Project::new(&[
+            ("src/app.ts", "let a;\nlet b;\n"),
+            ("long.ts", &long),
+            ("odd.ts", "// </note>\n"),
+        ]);
+        let root = &project.context.root;
+        let files = named_files(root, "Look at app.ts, long.ts, odd.ts and new.ts").files;
+        assert_eq!(files.len(), 3);
+        let show = || -> Vec<String> {
+            let shown = files
+                .iter()
+                .filter_map(|file| shown(&project.context, file));
+            shown.collect()
+        };
+        assert_eq!(
+            show(),
+            ["<file path=\"src/app.ts\">\n1\tlet a;\n2\tlet b;\n</file>"]
+        );
+        assert!(show().is_empty());
+        let edit = json!({"path": "src/app.ts", "old_text": "let b", "new_text": "let c"});
+        assert!(!project.call(&EditFile, edit).await.is_error);
     }
 }

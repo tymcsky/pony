@@ -69,7 +69,8 @@ you stopped Pony with Esc or undid something, it waits until you write.
 `/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB.
 In the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
 `.pony/attachments` in the project, which Git ignores, and removes it after about 30 days. The model
-sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text.
+sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text. It also sees
+short files of the project at once if your message names them and Pony may read them without asking.
 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.

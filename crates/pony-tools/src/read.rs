@@ -259,7 +259,7 @@ const MANY_PARTS: usize = 5;
 /// How much of such a file the model gets at first.
 const FIRST_LOOK_BYTES: usize = 5_000;
 
-fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
+pub fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
     let total = text.lines().count();
     if total == 0 {
         return format!("{name} is empty.");

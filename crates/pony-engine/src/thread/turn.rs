@@ -3,6 +3,7 @@
 mod answer;
 pub(super) mod calls;
 mod inside;
+mod named;
 mod news;
 mod proof;
 mod request;
@@ -631,9 +632,8 @@ impl Worker {
             if !input.text.trim().is_empty() {
                 let note = self.steer.lookup.with_message();
                 self.notes.extend(note.map(String::from));
-                let root = &self.config.context.root;
-                self.notes
-                    .extend(pony_tools::named_files(root, &input.text));
+                let named = self.about_named_files(&input.text);
+                self.notes.extend(named);
             }
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;
