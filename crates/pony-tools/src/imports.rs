@@ -176,6 +176,17 @@ pub fn unknown(path: &Path, content: &[u8]) -> BTreeSet<String> {
     unknown.flatten().unwrap_or_default()
 }
 
+/// The code of the only part of a file that defines this name at its top level.
+pub fn code_of(path: &Path, content: &[u8], name: &str) -> Option<String> {
+    let code = std::str::from_utf8(content).ok()?;
+    let pieces = pieces::of(path, code)?;
+    let mut found = pieces
+        .iter()
+        .filter(|piece| piece.names.iter().any(|its| its == name));
+    let piece = found.next().filter(|_| found.next().is_none())?;
+    Some(piece.code(code).to_owned())
+}
+
 /// The names that a file defines at its top level, each with the line that starts it.
 pub fn defined_in(path: &Path, content: &[u8]) -> Vec<(String, String)> {
     let is_known = script::is_script(path) || python::is_python(path);
