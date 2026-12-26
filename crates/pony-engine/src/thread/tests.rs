@@ -376,7 +376,9 @@ async fn calls_run_and_their_results_go_back_in_order() {
     let requests = f.requests();
     // The facts about the project come before the first message.
     assert!(requests[0][0].text().starts_with("<environment>"));
-    assert!(requests[0][0].text().ends_with("look"));
+    // A small model would take it for one more of them if nothing stood in between.
+    let request = format!("{}\n\nlook", prompt::MESSAGE_FOLLOWS);
+    assert!(requests[0][0].text().ends_with(&request));
     // The conversation only ever grows.
     assert_eq!(requests[1][..1], requests[0][..]);
     let results = results(&requests[1][2]);
@@ -1352,6 +1354,7 @@ async fn a_question_gets_an_answer() {
     client.turn().await;
     let told = texts(f.requests()[1].last().unwrap()).concat();
     assert!(told.contains("Nobody is there to answer"));
+    assert!(told.contains("Paint it."));
 }
 
 #[tokio::test]

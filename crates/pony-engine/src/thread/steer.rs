@@ -1,12 +1,14 @@
 //! Keeps the model on course: notices when it repeats itself, or stops before it is done. Large
 //! models rarely need this, but small ones that run locally do.
 
+mod alone;
 mod checks;
 mod circles;
 mod claims;
 mod ending;
 mod lookup;
 pub mod nudge;
+mod reminder;
 mod request;
 mod shown;
 
@@ -114,6 +116,8 @@ pub struct Steer {
     round_done: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
+    /// Whether the model asked something in this turn although nobody is there.
+    asked_nobody: bool,
     /// The file whose edits fail, and how many did in a row.
     failed_edits: Option<(String, u32)>,
 }
@@ -171,6 +175,7 @@ impl Steer {
         self.alone = has_agents.then(HashSet::new);
         self.circles = Circles::default();
         (self.nudges, self.must_call) = (0, false);
+        self.asked_nobody = false;
         self.failed_edits = None;
         self.request.end_turn();
         if let Some(tasks) = &mut self.tasks {
@@ -449,6 +454,9 @@ impl Steer {
                 ));
             }
         }
+        if let Some(note) = self.request_again() {
+            return Course::Note(note);
+        }
         if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.request.is_empty() {
             let left = match self.tasks.as_ref().filter(|tasks| tasks.is_current()) {
                 Some(tasks) => format!("\nThese tasks are open in your list:\n{}", tasks.left()),
@@ -549,6 +557,7 @@ mod tests {
         steer.asked("Finish the game");
         steer.asked("Be quick");
         steer.asked("Add sound");
+        steer.follow("write_file", &json!({"path": "sound.js"}));
         for _ in 1..STEPS_BETWEEN_REMINDERS {
             assert_eq!(steer.after_calls(), Course::Fine);
         }

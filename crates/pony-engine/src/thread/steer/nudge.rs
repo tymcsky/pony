@@ -192,6 +192,7 @@ mod tests {
         steer.start_turn(false);
         assert!(steer.asked("Run the game for me"));
         assert!(steer.old_tasks().unwrap().contains("Add sound"));
+        steer.follow("write_file", &json!({"path": "start.sh"}));
         for _ in 1..STEPS_BETWEEN_REMINDERS {
             assert_eq!(steer.after_calls(), Course::Fine);
         }

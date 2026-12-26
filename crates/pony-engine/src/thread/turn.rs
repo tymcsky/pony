@@ -348,6 +348,17 @@ impl Worker {
                         true => App::of(&self.config.context.root),
                         false => App::None,
                     };
+                    // Who gave an agent its task can answer.
+                    let is_alone =
+                        self.config.approvals == Approvals::Decline && self.config.parent.is_none();
+                    if !waits
+                        && is_alone
+                        && let Some(note) = self.steer.send_on_alone(&text)
+                    {
+                        let text = format!("<note>\n{note}\n</note>");
+                        results = vec![Block::Text { text }];
+                        continue;
+                    }
                     if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
@@ -638,10 +649,18 @@ impl Worker {
             let message = "This model cannot see pictures, so it only hears that there was one.";
             self.shared.hub.notice(NoticeLevel::Warning, message);
         }
+        let mut is_first = true;
         for (input, files) in inputs.into_iter().zip(attached) {
             if let Some(text) = self.opening.take() {
                 blocks.push(Block::Text { text });
             }
+            // Behind all of that, small models take the message for one more part of it.
+            let is_below_text = is_first && matches!(blocks.last(), Some(Block::Text { .. }));
+            if is_below_text && !input.text.is_empty() && self.config.parent.is_none() {
+                let text = prompt::MESSAGE_FOLLOWS.into();
+                blocks.push(Block::Text { text });
+            }
+            is_first = false;
             blocks.extend(files.iter().map(|file| Block::Text {
                 text: file.for_model(),
             }));
