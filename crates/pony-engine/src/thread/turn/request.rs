@@ -76,12 +76,15 @@ impl Worker {
             _ => Cow::Borrowed(tools),
         };
         let (mut retries, mut ruts) = (0, 0);
+        let mut must_call = false;
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
             let (server, name) = self.config.server(&model).map_err(|message| Failure {
                 message,
                 cause: Cause::Other,
             })?;
+            let mut tuning = self.tuning(&model, server, purpose);
+            tuning.must_call |= must_call;
             let request = ModelRequest {
                 model: name,
                 effort,
@@ -89,7 +92,7 @@ impl Worker {
                 tools: &tools,
                 messages: &seen,
                 max_output: self.max_output(&model, purpose),
-                tuning: self.tuning(&model, server, purpose),
+                tuning,
             };
             let is_main = self.config.parent.is_none();
             let on_wait = || {
@@ -175,6 +178,8 @@ impl Worker {
                     },
                 });
             }
+            // It wanted to do something, and the next plan would end in the same way.
+            must_call |= rut == Some(Rut::Text) && purpose == Purpose::Turn && watch.writes_data();
             if rut == Some(Rut::Thoughts) {
                 watch::tell(seen.to_mut());
             }

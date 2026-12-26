@@ -47,6 +47,8 @@ pub struct Script {
     pub requests: Mutex<Vec<Vec<Message>>>,
     /// The system prompt and the names of the tools in each request.
     pub offers: Mutex<Vec<(String, Vec<String>)>>,
+    /// Whether each request had to be answered with a call.
+    pub had_to_call: Mutex<Vec<bool>>,
     /// What the server says about the model that it has loaded.
     pub model_file: Option<String>,
     /// How many late answers are being written now, and how many there were at most.
@@ -97,6 +99,10 @@ impl Provider for Script {
         };
         let names = request.tools.iter().map(|tool| tool.name.clone());
         let offer = (request.system.to_owned(), names.collect());
+        self.had_to_call
+            .lock()
+            .unwrap()
+            .push(request.tuning.must_call);
         self.offers.lock().unwrap().push(offer);
         let first = request.messages[0].text();
         let step = {

@@ -77,13 +77,21 @@ impl Watch {
     pub fn answer_before_repeats(&self) -> Option<Message> {
         let answer = repeats::before(&self.answer);
         let answer = answer.trim();
-        (answer.len() >= MIN_ANSWER).then(|| Message {
+        (answer.len() >= MIN_ANSWER && !self.writes_data()).then(|| Message {
             role: Role::Assistant,
             content: vec![Block::Text {
                 text: answer.into(),
             }],
             raw: None,
         })
+    }
+
+    /// Whether the model writes a plan or a call as data, in place of an answer. A part of that says nothing to
+    /// the person.
+    pub fn writes_data(&self) -> bool {
+        let text = self.answer.trim_start();
+        let text = text.strip_prefix("```json").unwrap_or(text);
+        text.trim_start().starts_with(['{', '['])
     }
 }
 
@@ -118,5 +126,9 @@ mod tests {
         };
         assert_eq!(watch(answer).unwrap().text(), answer);
         assert!(watch("Hm.").is_none());
+        let plan =
+            "{\n  \"plan\": \"Read the file and then write the tests for it\",\n  \"steps\": [";
+        assert!(watch(plan).is_none());
+        assert!(watch(&format!("```json\n{plan}")).is_none());
     }
 }
