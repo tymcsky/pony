@@ -10,6 +10,7 @@ mod ask;
 mod background;
 mod downloads;
 mod edit;
+mod errors_in;
 mod foreground;
 mod github;
 mod hang;
@@ -37,6 +38,7 @@ mod web_search;
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -355,11 +357,8 @@ pub fn clip(text: &str, max: usize) -> String {
     clip_with(text, max, "")
 }
 
-/// The same with a remark at the place where something is missing.
-fn clip_with(text: &str, max: usize, remark: &str) -> String {
-    if text.len() <= max {
-        return text.into();
-    }
+/// What is left out of a text that is too long. The end of an output says more than its start.
+fn middle(text: &str, max: usize) -> Range<usize> {
     let mut head = max / 3;
     while !text.is_char_boundary(head) {
         head -= 1;
@@ -368,6 +367,18 @@ fn clip_with(text: &str, max: usize, remark: &str) -> String {
     while !text.is_char_boundary(tail) {
         tail += 1;
     }
+    head..tail
+}
+
+/// The same with a remark at the place where something is missing.
+fn clip_with(text: &str, max: usize, remark: &str) -> String {
+    if text.len() <= max {
+        return text.into();
+    }
+    let Range {
+        start: head,
+        end: tail,
+    } = middle(text, max);
     let left_out = tail - head;
     format!(
         "{}\n\n[{left_out} bytes left out{remark}]\n\n{}",
