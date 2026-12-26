@@ -146,7 +146,11 @@ impl Tool for EditFile {
                     WriteFile.prepare(json!({"path": path, "content": input.new_text}), context)
                 }
                 no_old_text::Meaning::Unclear(why) => {
-                    Err(why + &copied::next_step(context, &path).unwrap_or_default())
+                    let open = mistakes::open(context, &path, &before);
+                    let left = open
+                        .map(|open| format!("\n{open}"))
+                        .or_else(|| copied::next_step(context, &path));
+                    Err(why + &left.unwrap_or_default())
                 }
             };
         }
