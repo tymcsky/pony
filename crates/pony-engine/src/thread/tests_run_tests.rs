@@ -33,6 +33,45 @@ async fn after_a_change(path: &str, finish_check: bool) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_file_with_a_mistake_is_not_done() {
+    let write = |text: &str| {
+        Step::Call(vec![(
+            "write_file",
+            json!({"path": "a.js", "content": text}),
+        )])
+    };
+    let f = Fixture::new(vec![
+        write("f(1;\n"),
+        Step::Say("All done."),
+        write("f(1;;\n"),
+        Step::Say("It is right as it is."),
+        Step::Say("It calls f."),
+    ]);
+    let mut config = f.config();
+    config.finish_check = true;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.thread.send(Command::SetMode {
+        mode: Mode::AcceptEdits,
+    });
+    client.say("Write a.js");
+    client.turn().await;
+    // It is said once, and not when the person only asks something.
+    client.say("What does it do?");
+    client.turn().await;
+    let requests = f.requests();
+    assert_eq!(requests.len(), 5);
+    let last = |at: usize| texts(requests[at].last().unwrap()).concat();
+    assert!(last(2).contains("not done yet"), "{}", last(2));
+    assert!(last(2).contains("a.js:") && last(2).contains("syntax error"));
+    assert!(
+        !requests
+            .iter()
+            .skip(3)
+            .any(|all| texts(all.last().unwrap()).concat().contains("not done yet"))
+    );
+}
+
+#[tokio::test]
 async fn a_change_of_code_is_not_done_before_the_tests_ran() {
     let notes = after_a_change("a.py", true).await;
     assert_eq!(notes.len(), 1);

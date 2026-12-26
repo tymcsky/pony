@@ -18,7 +18,7 @@ pub use gone::Replaced;
 
 mod gone;
 mod merge;
-mod mistakes;
+pub mod mistakes;
 mod nearly;
 
 /// How many lines around a change its result shows, and how many in all.
