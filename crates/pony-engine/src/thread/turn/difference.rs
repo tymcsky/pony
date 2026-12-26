@@ -13,6 +13,9 @@ pub fn between(given: &str, wanted: &str) -> Option<String> {
     if start + end < MIN_COMMON {
         return None;
     }
+    if let Some(signs) = other_signs(given, wanted) {
+        return Some(signs);
+    }
     let extra = before_last(given_rest, end);
     let missing = before_last(wanted_rest, end);
     let place = match (start, end) {
@@ -28,6 +31,39 @@ pub fn between(given: &str, wanted: &str) -> Option<String> {
         ("", missing) => Some(format!("\"{missing}\" is missing {place}")),
         (extra, "") => Some(format!("\"{extra}\" is too much {place}")),
         (extra, missing) => Some(format!("{place}, \"{extra}\" has to be \"{missing}\"")),
+    }
+}
+
+/// Describes texts that are the same but for one or two signs, which stand for others in all places. A small model
+/// that hears which part differs does not see that `1,234.50` only has the wrong signs.
+fn other_signs(given: &str, wanted: &str) -> Option<String> {
+    if given.chars().count() != wanted.chars().count() {
+        return None;
+    }
+    let mut other: Vec<(char, char)> = Vec::new();
+    let mut places = 0;
+    for (has, wants) in given.chars().zip(wanted.chars()) {
+        match other.iter().find(|(sign, _)| *sign == has) {
+            Some((_, known)) if *known != wants => return None,
+            Some(_) => {}
+            None => other.push((has, wants)),
+        }
+        places += usize::from(has != wants);
+    }
+    other.retain(|(has, wants)| has != wants);
+    let is_sign = |c: char| !c.is_alphanumeric();
+    let are_signs = other
+        .iter()
+        .all(|(has, wants)| is_sign(*has) && is_sign(*wants));
+    if places < 2 || !are_signs {
+        return None;
+    }
+    match other[..] {
+        [(a, b)] => Some(format!("each \"{a}\" has to be \"{b}\". All else is right")),
+        [(a, b), (c, d)] => Some(format!(
+            "each \"{a}\" has to be \"{b}\", and each \"{c}\" has to be \"{d}\". All else is right"
+        )),
+        _ => None,
     }
 }
 
@@ -78,7 +114,17 @@ mod tests {
             (
                 "'1,234.50 €'",
                 "'1.234,50 €'",
-                "after \"1\", \",234.\" has to be \".234,\"",
+                "each \",\" has to be \".\", and each \".\" has to be \",\". All else is right",
+            ),
+            (
+                "'ab_cd_ef'",
+                "'ab-cd-ef'",
+                "each \"_\" has to be \"-\". All else is right",
+            ),
+            (
+                "'1,234,50 €'",
+                "'1.234,50 €'",
+                "after \"1\", \",\" has to be \".\"",
             ),
             (
                 "'hello--world'",
