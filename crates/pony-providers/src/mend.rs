@@ -1,6 +1,7 @@
 //! Mends the tool calls of weaker models: calls that they wrote as plain text instead of making them,
 //! and arguments that are almost JSON.
 
+mod bare;
 mod json;
 mod written;
 
@@ -44,7 +45,9 @@ pub fn written_calls(reply: &mut ModelReply, tools: &[ToolSpec]) {
         true => last_thought(&reply.message),
         false => Some(text.as_str()),
     };
-    let Some((before, calls)) = source.and_then(|text| written::calls(text, tools)) else {
+    let written = source.and_then(|text| written::calls(text, tools));
+    let bare = || Some((String::new(), vec![bare::call(&text, tools)?]));
+    let Some((before, calls)) = written.or_else(bare) else {
         return;
     };
     if !text.trim().is_empty() {
