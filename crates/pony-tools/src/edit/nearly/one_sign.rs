@@ -1,5 +1,6 @@
 //! Edits whose old text has one sign wrong in one of its lines, such as `\b` in a pattern where the file has `\B`.
 //! If the edit replaces that line, it does not matter what was there.
+//! Other quotes in that line do not count, because models mix them up as well.
 
 use super::indentation;
 
@@ -49,15 +50,24 @@ fn wrong_part(place: &[&str], wanted: &[&str]) -> Option<String> {
         return None;
     }
     let (line, old): (Vec<char>, Vec<char>) = (line.chars().collect(), old.chars().collect());
-    let start = line.iter().zip(&old).take_while(|(a, b)| a == b).count();
+    let start = line
+        .iter()
+        .zip(&old)
+        .take_while(|(a, b)| is_alike(**a, **b))
+        .count();
     let ends = line[start..].iter().rev().zip(old[start..].iter().rev());
-    let end = ends.take_while(|(a, b)| a == b).count();
+    let end = ends.take_while(|(a, b)| is_alike(**a, **b)).count();
     if line.len() - start - end > 1 || old.len() - start - end > 1 {
         return None;
     }
     let from = start.saturating_sub(AROUND);
     let to = (old.len() - end + AROUND).min(old.len());
     Some(old[from..to].iter().collect())
+}
+
+fn is_alike(a: char, b: char) -> bool {
+    let is_quote = |c| matches!(c, '"' | '\'');
+    a == b || is_quote(a) && is_quote(b)
 }
 
 #[cfg(test)]
@@ -79,6 +89,8 @@ export const a = 1;
         let expected =
             "export function price(value) {\n  return format(value);\n}\n\nexport const a = 1;\n";
         assert_eq!(replace(FILE, old, new).as_deref(), Some(expected));
+        let quotes = old.replace('"', "'");
+        assert_eq!(replace(FILE, &quotes, new).as_deref(), Some(expected));
         // The place is not clear.
         assert_eq!(replace(&FILE.repeat(2), old, new), None);
         // The wrong sign would get into the file.
