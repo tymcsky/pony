@@ -3,6 +3,7 @@
 
 mod checks;
 mod circles;
+mod claims;
 mod ending;
 mod lookup;
 mod nudge;
@@ -91,6 +92,8 @@ pub struct Steer {
     request: Request,
     /// Whether agents changed something for this request.
     delegated: bool,
+    /// Whether anything ran for this request that does more than look.
+    acted: bool,
     /// Whether files changed since somebody looked at the result as a whole.
     changed: bool,
     /// Whether the model wrote a task list since the last message of the person.
@@ -195,6 +198,7 @@ impl Steer {
         let is_new = self.request.add(text);
         if is_new {
             (self.steps, self.changed, self.delegated) = (0, false, false);
+            self.acted = false;
             (self.open, self.round_done) = (0, false);
             if let Some(tasks) = &mut self.tasks {
                 tasks.is_old = true;
@@ -325,6 +329,7 @@ impl Steer {
     /// Notes what a call that succeeded did.
     pub fn follow(&mut self, name: &str, input: &Value) {
         self.shown.follow(name, input);
+        self.acted |= !claims::only_looks(name);
         match name {
             "edit_file" | "write_file" => self.changed = true,
             // Without a kind, an agent only looks.
