@@ -19,6 +19,7 @@ pub use gone::Replaced;
 mod copied;
 mod gone;
 mod left;
+mod lost_signs;
 mod merge;
 pub mod mistakes;
 mod nearly;
@@ -136,7 +137,7 @@ impl Tool for EditFile {
             // The same change again, so it is time to correct what is wrong with it.
             let new = input.new_text.trim();
             let is_there = !new.is_empty() && text.contains(new);
-            if is_there && mistakes::correct(context, &path, &before).is_some() {
+            if is_there && mistakes::correct(context, &path, Some(&before), &before).is_some() {
                 return Ok(text.to_owned());
             }
             let open = mistakes::open(context, &path, &before);
@@ -266,7 +267,12 @@ fn replace(text: &str, input: &EditInput) -> Result<String, String> {
 
 fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
     // Here, so that the person sees it before it is done.
-    if let Some(correction) = mistakes::correct(context, &change.path, &change.after) {
+    if let Some(correction) = mistakes::correct(
+        context,
+        &change.path,
+        change.before.as_deref(),
+        &change.after,
+    ) {
         change.after = correction.content;
         change.corrected = Some(correction.note);
     }
