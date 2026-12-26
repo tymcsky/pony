@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, github::Link, parse, passages,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, again, github::Link, parse,
+    passages,
 };
 
 const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
@@ -164,8 +165,9 @@ pub(crate) async fn get(mut url: Url) -> Result<(StatusCode, String), String> {
     let allowed = site(&url);
     for _ in 0..=MAX_REDIRECTS {
         let accept = "text/markdown, text/html;q=0.9, text/*;q=0.8, application/json;q=0.8";
-        let request = client.get(url.clone()).header(header::ACCEPT, accept);
-        let response = request.send().await.map_err(|error| explain(&error))?;
+        let request = || client.get(url.clone()).header(header::ACCEPT, accept);
+        let response = again::send(request).await;
+        let response = response.map_err(|error| explain(&error))?;
         let status = response.status();
         if !status.is_redirection() {
             return Ok((status, read(response).await?));
