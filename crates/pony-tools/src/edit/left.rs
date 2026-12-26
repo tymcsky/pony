@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{ToolContext, imports, paths, search, syntax};
+use crate::{ToolContext, imports, paths, search, syntax, word::has as has_word};
 
 /// With more, the change replaced a whole part, and a list of all that would help nobody.
 const MAX_NAMES: usize = 3;
@@ -177,14 +177,6 @@ fn listed(root: &Path, users: &[User]) -> String {
         text.push_str(&format!("[and {} more lines]\n", count - MAX_LINES));
     }
     text
-}
-
-/// Whether a text has the name, and not only as a part of a longer one.
-fn has_word(text: &str, name: &str) -> bool {
-    let is_part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    text.match_indices(name).any(|(at, _)| {
-        !text[..at].ends_with(is_part) && !text[at + name.len()..].starts_with(is_part)
-    })
 }
 
 #[cfg(test)]

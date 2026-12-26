@@ -42,6 +42,8 @@ impl Checks {
                     self.change();
                 }
             }
+            // A name is nearly always one of the code.
+            "rename" if !call.failed => self.change(),
             "shell" => self.ran(call),
             "open_app" | "use_app" => self.changes = 0,
             _ => {}

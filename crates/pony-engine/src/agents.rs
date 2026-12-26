@@ -61,7 +61,7 @@ const NOT_FOR_AGENTS: [&str; 5] = [
     SAVE_ARTIFACT,
 ];
 /// Tools that an agent does not need if it may not change anything.
-const FOR_CHANGES: [&str; 2] = ["edit_file", "write_file"];
+const FOR_CHANGES: [&str; 3] = ["edit_file", "write_file", "rename"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
