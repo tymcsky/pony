@@ -23,9 +23,10 @@ const STEPS: &str = "steps.jsonl";
 /// Python runs a module of this name before each program.
 const FIRST_MODULE: &str = "sitecustomize.py";
 /// How many of the places that a failure names are followed.
-const MAX_PLACES: usize = 6;
-/// Longer ones show their start and, because it is closer to the failure, more of their end.
-const MAX_LINES: usize = 24;
+const MAX_PLACES: usize = 8;
+/// How many steps are shown. A longer row of them shows its start and, because it is closer to the failure, more
+/// of its end.
+const MAX_LINES: usize = 30;
 const FIRST_LINES: usize = 6;
 const LINE_BYTES: usize = 220;
 
@@ -47,11 +48,12 @@ struct Place {
     line: usize,
     /// Where the statement starts in the line, counted from 0.
     column: usize,
+    /// The line itself.
+    text: String,
 }
 
-/// Follows a command that failed with this output, from the first line of the project that the output names and
-/// that calls more code of the project. `None` if there is none, or if the program is not one of
-/// Node or Python.
+/// Follows a command that failed with this output, from the lines of the project that the output names. `None` if
+/// they call no other code of the project, or if the program is not one of Node or Python.
 pub async fn follow(
     context: &ToolContext,
     command: &str,
@@ -65,6 +67,7 @@ pub async fn follow(
             path: named.path.to_str()?.to_owned(),
             line: named.number,
             column: start_of_statement(&named),
+            text: named.text.trim().to_owned(),
         };
         if is_followed(&named.path) && !places.contains(&place) {
             places.push(place);
@@ -131,11 +134,37 @@ fn is_followed(path: &Path) -> bool {
 }
 
 fn described(root: &Path, places: &[Place], steps: &[Step]) -> Option<String> {
-    let from = places
-        .iter()
-        .find(|place| steps.iter().any(|step| step.from == **place))?;
+    let mut sections = Vec::new();
+    let mut room = MAX_LINES;
+    for place in places {
+        let Some(lines) = lines_from(root, place, steps) else {
+            continue;
+        };
+        // One that is not whole would hide its end, and there is always one.
+        if lines.len() > room {
+            break;
+        }
+        room -= lines.len();
+        let name = paths::display(root, Path::new(&place.path));
+        let text = clip(&place.text, LINE_BYTES);
+        sections.push(format!(
+            "{name}:{}: {text}\n{}",
+            place.line,
+            lines.join("\n")
+        ));
+    }
+    (!sections.is_empty()).then(|| {
+        format!(
+            "Pony ran this again, step by step. These lines ran, with the real values that they read:\n\n{}",
+            sections.join("\n\n")
+        )
+    })
+}
+
+/// The lines that ran because of a place.
+fn lines_from(root: &Path, place: &Place, steps: &[Step]) -> Option<Vec<String>> {
     // A line that runs several times fails the last time.
-    let run = steps.iter().rfind(|step| step.from == *from)?.run;
+    let run = steps.iter().rfind(|step| step.from == *place)?.run;
     let mut lines = Vec::new();
     let mut before: HashMap<(&str, usize), &[(String, String)]> = HashMap::new();
     let mut file = "";
@@ -158,20 +187,13 @@ fn described(root: &Path, places: &[Place], steps: &[Step]) -> Option<String> {
         line.push_str(&clip(&entry, LINE_BYTES));
         lines.push(line);
     }
-    if lines.is_empty() {
-        return None;
-    }
     if lines.len() > MAX_LINES {
-        let left_out = lines.len() - MAX_LINES;
+        // The note about it takes a line too.
+        let left_out = lines.len() - MAX_LINES + 1;
         let gap = format!("[{left_out} steps left out]");
         lines.splice(FIRST_LINES..FIRST_LINES + left_out, [gap]);
     }
-    Some(format!(
-        "Pony ran {}:{} step by step. These are the lines that ran, and the real values that they read:\n{}",
-        paths::display(root, Path::new(&from.path)),
-        from.line,
-        lines.join("\n")
-    ))
+    (!lines.is_empty()).then_some(lines)
 }
 
 #[cfg(test)]
@@ -203,8 +225,8 @@ mod tests {
     async fn the_values_of_the_failed_call_are_shown() {
         let output = "location: 'code.test.mjs:4:1'\n at (code.test.mjs:6:10)";
         let text = followed("node --test", output).await.unwrap();
-        let expected = "Pony ran code.test.mjs:6 step by step. These are the lines that ran, and the real \
-            values that they read:\n\
+        let expected = "Pony ran this again, step by step. These lines ran, with the real values that they \
+            read:\n\ncode.test.mjs:6: assert.equal(seconds('1h30m'), 5400);\n\
             code.mjs\n\
             4: for (const [, count, unit] of text.matchAll(/(\\d+)([mh])/g)) {  -> text = \"1h30m\"\n\
             5: total += Number(count) * UNITS[unit];  -> total = 0, count = \"1\", unit = \"h\", UNITS[unit] = 360\n\
@@ -259,6 +281,7 @@ mod tests {
             path: "/p/a.test.js".into(),
             line: 1,
             column: 0,
+            text: "assert(f())".into(),
         };
         let steps: Vec<Step> = (0..100)
             .map(|i| Step {
@@ -272,7 +295,7 @@ mod tests {
             .collect();
         let text = described(Path::new("/p"), &[place], &steps).unwrap();
         assert!(
-            text.contains("i = 5\n[76 steps left out]\n2: f(i)  -> i = 82\n"),
+            text.contains("i = 5\n[71 steps left out]\n2: f(i)  -> i = 77\n"),
             "{text}"
         );
         assert!(text.ends_with("i = 99"), "{text}");

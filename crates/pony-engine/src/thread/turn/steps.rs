@@ -1,5 +1,5 @@
-//! Shows a model what its code really does, if its tests still fail after it changed something. The first time,
-//! most models find the mistake by reading.
+//! Shows a model what the code really does if tests fail. A small model works that out in its head, for minutes
+//! and wrongly.
 
 use std::time::Duration;
 
@@ -20,26 +20,25 @@ const MAX_TIME: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub struct Steps {
-    /// Whether the tests failed since the last time that they passed.
-    has_failed: bool,
-    /// Whether the code changed after that.
-    has_changed: bool,
-    /// Tests that failed again after a change, and what they printed.
-    failed_again: Option<(String, String)>,
+    /// Whether the model saw the steps of the code as it is now.
+    are_known: bool,
+    /// Tests that just failed, and what they printed.
+    failed: Option<(String, String)>,
 }
 
 impl Steps {
     /// Follows a call that ran or failed.
     pub fn follow(&mut self, call: &Done) {
-        self.has_changed |= changed_code(call).is_some();
+        if changed_code(call).is_some() {
+            self.are_known = false;
+        }
         let command = call.input["command"].as_str().unwrap_or_default().trim();
         if call.name != "shell" || !only_tests(command) {
             return;
         }
-        let is_again = self.has_failed && self.has_changed && call.failed;
-        self.failed_again = is_again.then(|| (command.to_owned(), call.text.to_owned()));
-        self.has_failed = call.failed;
-        self.has_changed = false;
+        let is_new = call.failed && !self.are_known;
+        self.failed = is_new.then(|| (command.to_owned(), call.text.to_owned()));
+        self.are_known |= call.failed;
     }
 }
 
@@ -55,13 +54,13 @@ impl Worker {
         (!known.is_empty()).then(|| known.join("\n\n"))
     }
 
-    /// The lines that ran in a test that failed again, with their values.
+    /// The lines that ran in the tests that failed, with their values.
     async fn show_steps(&mut self, cancel: &CancellationToken) -> Option<String> {
-        let (command, output) = self.steps.failed_again.take()?;
+        let (command, output) = self.steps.failed.take()?;
         if !self.can_test() || !self.may_run_aside(&command, cancel).await {
             return None;
         }
-        let message = "Running the failed test step by step".to_owned();
+        let message = "Running the failed tests step by step".to_owned();
         self.shared.hub.emit(Event::Activity { message });
         let context = &self.config.context;
         follow_steps(context, &command, &output, MAX_TIME, cancel.child_token()).await
@@ -75,7 +74,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_failure_after_a_change_is_followed() {
+    fn code_that_did_not_change_is_followed_once() {
         let mut steps = Steps::default();
         let tests = json!({"command": "node --test"});
         let edit = json!({"path": "a.js"});
@@ -88,14 +87,14 @@ mod tests {
         };
         let mut run = |failed| {
             steps.follow(&done("shell", &tests, failed));
-            steps.failed_again.take().is_some()
+            steps.failed.take().is_some()
         };
+        assert!(run(true));
         assert!(!run(true));
-        assert!(!run(true));
-        for (failed, is_followed) in [(true, true), (true, true), (false, false), (true, false)] {
+        for failed in [true, false, true] {
             steps.follow(&done("edit_file", &edit, false));
             steps.follow(&done("shell", &tests, failed));
-            assert_eq!(steps.failed_again.take().is_some(), is_followed);
+            assert_eq!(steps.failed.take().is_some(), failed);
         }
     }
 }
