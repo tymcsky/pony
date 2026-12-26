@@ -1,5 +1,6 @@
 //! Edits whose old text has one sign wrong in one of its lines, such as `\b` in a pattern where the file has `\B`.
-//! If the edit replaces that line, it does not matter what was there.
+//! If the edit replaces that line, it does not matter what was there. If the new text has the same slip, it is
+//! corrected there too, because the model meant to leave that part as it is.
 //! Other quotes in that line do not count, because models mix them up as well.
 
 use super::indentation;
@@ -25,13 +26,13 @@ pub fn replace(text: &str, old: &str, new: &str) -> Option<String> {
     let (Some((start, wrong)), None) = (places.next(), places.next()) else {
         return None;
     };
-    // The change would bring the wrong sign into the file.
-    if new.contains(&wrong) {
+    let new = new.replace(&wrong.written, &wrong.meant);
+    if new == old.replace(&wrong.written, &wrong.meant) {
         return None;
     }
     let end = start + wanted.len();
     let found = &lines[start..end];
-    let mut new = indentation::fitted(found, &wanted, new)?;
+    let mut new = indentation::fitted(found, &wanted, &new)?;
     if !old.ends_with('\n') {
         let last = found.last()?;
         new.push_str(&last[last.trim_end_matches(['\r', '\n']).len()..]);
@@ -39,8 +40,14 @@ pub fn replace(text: &str, old: &str, new: &str) -> Option<String> {
     Some([&lines[..start].concat(), &*new, &lines[end..].concat()].concat())
 }
 
-/// The wrong sign with the signs around it, if these lines differ in nothing else.
-fn wrong_part(place: &[&str], wanted: &[&str]) -> Option<String> {
+/// A wrong sign with the signs around it.
+struct Slip {
+    written: String,
+    meant: String,
+}
+
+/// The slip in these lines, if they differ in nothing else.
+fn wrong_part(place: &[&str], wanted: &[&str]) -> Option<Slip> {
     let pairs = place.iter().zip(wanted);
     let mut others = pairs
         .map(|(line, old)| (line.trim(), old.trim()))
@@ -61,8 +68,14 @@ fn wrong_part(place: &[&str], wanted: &[&str]) -> Option<String> {
         return None;
     }
     let from = start.saturating_sub(AROUND);
-    let to = (old.len() - end + AROUND).min(old.len());
-    Some(old[from..to].iter().collect())
+    let old_end = old.len() - end;
+    let to = (old_end + AROUND).min(old.len());
+    // The signs around it stay as the model wrote them, because its quotes have to fit each other.
+    let with = |sign: &[char]| [&old[from..start], sign, &old[old_end..to]].concat();
+    Some(Slip {
+        written: with(&old[start..old_end]).iter().collect(),
+        meant: with(&line[start..line.len() - end]).iter().collect(),
+    })
 }
 
 fn is_alike(a: char, b: char) -> bool {
@@ -93,8 +106,9 @@ export const a = 1;
         assert_eq!(replace(FILE, &quotes, new).as_deref(), Some(expected));
         // The place is not clear.
         assert_eq!(replace(&FILE.repeat(2), old, new), None);
-        // The wrong sign would get into the file.
-        assert_eq!(replace(FILE, old, &old.replace("value.", "text.")), None);
+        // The new text has the same slip.
+        let copied = replace(FILE, old, &old.replace("value.", "text."));
+        assert_eq!(copied, Some(FILE.replace("value.", "text.")));
         // More than one sign is wrong.
         assert_eq!(replace(FILE, &old.replace("{3}", "{2}"), new), None);
         assert_eq!(replace(FILE, "export const a = 2;", "x"), None);
