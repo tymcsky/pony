@@ -112,7 +112,9 @@ if the model could run the command without asking you.
 If your request has examples with plain values, such as `slug("A b")` has to give `"a-b"`, Pony calls the function
 at the start and after each change, and tells the model what it really gives. This is for JavaScript, TypeScript and Python, and only
 happens if the model could run the command without asking you. For the
-first one that is wrong, it also shows the lines that ran and the values in them.
+first one that is wrong, it also shows the lines that ran and the values in them. If an example has an
+option, as `price(5, "de")` does, Pony also tries `price(5, "en")` before and after the change, and tells the model if
+its change reached further than your request.
 
 Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
 `AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also

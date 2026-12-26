@@ -1,5 +1,7 @@
 //! Reads plain values, such as `[1, "a"]`. Pony puts them into code that it runs, so nothing else may be in them.
 
+use std::ops::Range;
+
 /// Words that are values in one of the languages.
 const WORDS: [&str; 7] = [
     "true",
@@ -82,6 +84,20 @@ pub fn arguments(text: &str) -> Option<usize> {
             _ => return None,
         }
     }
+}
+
+/// Where each of the values of a call is.
+pub fn places(arguments: &str) -> Option<Vec<Range<usize>>> {
+    let mut places = Vec::new();
+    let mut at = spaces(arguments);
+    while at < arguments.len() {
+        let end = at + length(&arguments[at..])?;
+        places.push(at..end);
+        at = end + spaces(&arguments[end..]);
+        at += usize::from(arguments[at..].starts_with(','));
+        at += spaces(&arguments[at..]);
+    }
+    Some(places)
 }
 
 fn quoted(text: &str, quote: char) -> Option<usize> {

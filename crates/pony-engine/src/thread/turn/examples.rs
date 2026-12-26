@@ -21,14 +21,20 @@ pub struct Examples {
     steps: u32,
     /// Whether the model was sent back because of them.
     asked: bool,
+    /// What calls with other options gave before the first change.
+    others: Vec<Tried>,
+    /// Those of them that give something else now, as they are now.
+    changed: Vec<Tried>,
 }
 
 impl Examples {
-    pub fn of(request: &str) -> Self {
-        Examples {
+    /// Starts over with a new request. What other calls gave before it is known by then.
+    pub fn begin_request(&mut self, request: &str) {
+        *self = Examples {
             all: in_request(request),
+            others: std::mem::take(&mut self.others),
             ..Examples::default()
-        }
+        };
     }
 
     pub fn code_changed(&mut self) {
@@ -47,17 +53,45 @@ impl Examples {
             self.steps = 0;
             return true;
         }
-        self.steps = if self.wrong().is_empty() {
-            0
-        } else {
-            self.steps + 1
-        };
+        self.steps = if !self.are_wrong() { 0 } else { self.steps + 1 };
         self.steps == REMIND_AFTER
     }
 
-    /// Whether one of them gave something else the last time.
+    /// Whether one of them gave something else the last time, or a call beside them did.
     pub fn are_wrong(&self) -> bool {
-        !self.wrong().is_empty()
+        !self.wrong().is_empty() || !self.changed.is_empty()
+    }
+
+    /// All that is not as it should be, for the model.
+    fn open(&self) -> Option<String> {
+        let wrong = self.wrong();
+        match wrong.is_empty() {
+            true => self.changed_calls(),
+            false => Some(described(&wrong)),
+        }
+    }
+
+    /// The calls with other options that give something else since the work began.
+    fn changed_calls(&self) -> Option<String> {
+        let result = |tried: &Tried| tried.wrong.clone().unwrap_or_default();
+        let lines = self.changed.iter().filter_map(|now| {
+            let mut before = self.others.iter();
+            let before = before.find(|before| before.example == now.example)?;
+            Some(format!(
+                "- {} {} now. Before your changes it {}.",
+                now.example.call(),
+                result(now),
+                in_the_past(&result(before))
+            ))
+        });
+        let lines: Vec<String> = lines.collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "{}\nIf the request does not ask for that, let your change only do its work for the case in the \
+                 request, and keep the code from before for all others.",
+                lines.join("\n")
+            )
+        })
     }
 
     fn wrong(&self) -> Vec<Tried> {
@@ -74,16 +108,23 @@ impl Worker {
         }
         let is_due = std::mem::take(&mut self.examples.is_due);
         self.examples.steps = 0;
-        let tried = self.run_examples(&self.examples.all, cancel).await?;
-        if tried == self.examples.tried {
-            let wrong = self.examples.wrong();
+        let others = self.examples.others.iter();
+        let others: Vec<Example> = others.map(|other| other.example.clone()).collect();
+        let (tried, others) = self.run_both(&self.examples.all, &others, cancel).await?;
+        let changed: Vec<Tried> = others
+            .into_iter()
+            .filter(|now| !self.examples.others.contains(now))
+            .collect();
+        if tried == self.examples.tried && changed == self.examples.changed {
             let start = match is_due {
                 true => "Your last change made no difference to this, which is still wrong",
                 false => "This is still wrong in the project",
             };
-            return (!wrong.is_empty()).then(|| format!("{start}:\n{}", described(&wrong)));
+            let open = self.examples.open();
+            return open.map(|open| format!("{start}:\n{open}"));
         }
         self.examples.tried = tried;
+        self.examples.changed = changed;
         let tried = &self.examples.tried;
         let wrong = tried.iter().filter(|tried| tried.wrong.is_some()).count();
         if tried.is_empty() {
@@ -96,27 +137,33 @@ impl Worker {
             );
             self.shared.hub.notice(NoticeLevel::Info, message);
         }
+        let changed = self.examples.changed_calls().filter(|_| wrong == 0);
         let next = match wrong {
+            0 if changed.is_some() => "\nBut your change does more than that:\n",
             0 => "\nSo these are tested, and there is no need to run them again.",
             _ => {
                 "\nThis is what your code gives, so there is no need to try it again. Correct it now."
             }
         };
         Some(format!(
-            "Pony tried the examples of the request with your last change in the code:\n{}{}{next}",
+            "Pony tried the examples of the request with your last change in the code:\n{}{}{next}{}",
             described(tried),
-            self.steps_of_wrong(tried, cancel).await
+            self.steps_of_wrong(tried, cancel).await,
+            changed.unwrap_or_default()
         ))
     }
 
     /// What the examples in a new message give before any change. A small model that works this out in its head
     /// is often wrong, and then corrects something else.
     pub(super) async fn examples_before(
-        &self,
+        &mut self,
         message: &str,
         cancel: &CancellationToken,
     ) -> Option<String> {
-        let tried = self.run_examples(&in_request(message), cancel).await?;
+        let all = in_request(message);
+        let both = self.run_both(&all, &examples::others(&all), cancel).await;
+        let (tried, others) = both.unwrap_or_default();
+        self.examples.others = others;
         if tried.is_empty() {
             return None;
         }
@@ -142,6 +189,18 @@ impl Worker {
         })
     }
 
+    /// Runs the examples and other calls in one program.
+    async fn run_both(
+        &self,
+        all: &[Example],
+        others: &[Example],
+        cancel: &CancellationToken,
+    ) -> Option<(Vec<Tried>, Vec<Tried>)> {
+        let tried = self.run_examples(&[all, others].concat(), cancel).await?;
+        let is_example = |tried: &Tried| all.contains(&tried.example);
+        Some(tried.into_iter().partition(is_example))
+    }
+
     /// `None` if they cannot run.
     async fn run_examples(
         &self,
@@ -163,16 +222,23 @@ impl Worker {
         // A command may have changed the code too.
         self.examples.is_due |= self.steer.has_acted();
         self.try_examples(cancel).await;
-        let wrong = self.examples.wrong();
-        if self.examples.asked || wrong.is_empty() || !self.steer.has_acted() {
+        if self.examples.asked || !self.steer.has_acted() {
             return None;
         }
+        let open = self.examples.open()?;
         self.examples.asked = true;
         Some(format!(
-            "The work is not done yet. Pony tried the examples of the request:\n{}\nCorrect the code, and \
-             then answer the person again. If the code is right and the example is not, say why.",
-            described(&wrong)
+            "The work is not done yet. Pony tried the examples of the request:\n{open}\nCorrect the code, and \
+             then answer the person again. If the code is right and this is not, say why."
         ))
+    }
+}
+
+/// `gives 4` or `fails with …`, as something that was.
+fn in_the_past(result: &str) -> String {
+    match result.strip_prefix(GIVES) {
+        Some(value) => format!("gave {value}"),
+        None => result.replacen("fails", "failed", 1),
     }
 }
 

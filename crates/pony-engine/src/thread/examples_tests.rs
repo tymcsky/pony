@@ -193,3 +193,31 @@ async fn a_change_that_makes_no_difference_is_named() {
         told[2]
     );
 }
+
+#[tokio::test]
+async fn a_change_that_reaches_too_far_is_named() {
+    let price = |body: &str| format!("export const price = (value, language) => {body};\n");
+    let f = Fixture::new(vec![
+        write(&price("value + ' €'")),
+        Step::Say("Done."),
+        write(&price("language === 'de' ? value + ' €' : '€' + value")),
+        Step::Say("Done."),
+        // Work with several steps is compared with the request.
+        Step::Say("Nothing is open."),
+    ]);
+    std::fs::write(f.root.join("double.mjs"), price("'€' + value")).unwrap();
+    let mut config = f.config();
+    config.finish_check = true;
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Change double.mjs, so that price(2, \"de\") has to give \"2 €\". Read double.mjs");
+    client.turn().await;
+    let requests = f.requests();
+    let heard = |index: usize| texts(requests[index].last().unwrap()).concat();
+    assert!(!heard(0).contains("\"en\""), "{}", heard(0));
+    let changed = "- price(2, \"en\") gives '2 €' now. Before your changes it gave '€2'.";
+    for index in [1, 2] {
+        assert!(heard(index).contains(changed), "{}", heard(index));
+    }
+    assert!(heard(3).contains("So these are tested"), "{}", heard(3));
+}
