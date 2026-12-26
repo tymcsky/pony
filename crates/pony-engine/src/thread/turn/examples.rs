@@ -1,7 +1,7 @@
 //! Tries the examples of the request after each change of the code, and tells the model what they give.
 
 use pony_protocol::NoticeLevel;
-use pony_tools::examples::{Example, Program, Tried, in_request};
+use pony_tools::examples::{self, Example, Program, Tried, in_request};
 use tokio_util::sync::CancellationToken;
 
 use super::{Worker, difference};
@@ -103,8 +103,9 @@ impl Worker {
             }
         };
         Some(format!(
-            "Pony tried the examples of the request with your last change in the code:\n{}{next}",
-            described(tried)
+            "Pony tried the examples of the request with your last change in the code:\n{}{}{next}",
+            described(tried),
+            self.steps_of_wrong(tried, cancel).await
         ))
     }
 
@@ -116,10 +117,27 @@ impl Worker {
         cancel: &CancellationToken,
     ) -> Option<String> {
         let tried = self.run_examples(&in_request(message), cancel).await?;
-        (!tried.is_empty()).then(|| {
+        if tried.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Pony tried the examples of the request with the code as it is now, before any change:\n{}{}",
+            described(&tried),
+            self.steps_of_wrong(&tried, cancel).await
+        ))
+    }
+
+    /// The lines that ran for the first example that is wrong, or nothing.
+    async fn steps_of_wrong(&self, tried: &[Tried], cancel: &CancellationToken) -> String {
+        let Some(wrong) = tried.iter().find(|tried| tried.wrong.is_some()) else {
+            return String::new();
+        };
+        let context = &self.config.context;
+        let steps = examples::steps(context, &wrong.example, cancel.child_token()).await;
+        steps.map_or(String::new(), |steps| {
             format!(
-                "Pony tried the examples of the request with the code as it is now, before any change:\n{}",
-                described(&tried)
+                "\nThese lines ran for {}, with the real values that they read:\n{steps}",
+                wrong.example.call()
             )
         })
     }

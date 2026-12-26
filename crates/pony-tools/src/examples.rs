@@ -18,6 +18,7 @@ use crate::{
     aside::run_aside,
     imports::{is_python, is_script, only_file_with},
     paths,
+    steps::follow_into,
 };
 
 const MAX_TIME: Duration = Duration::from_secs(30);
@@ -91,6 +92,18 @@ impl Program {
     }
 }
 
+/// The lines of the project that run for an example, with their values.
+pub async fn steps(
+    context: &ToolContext,
+    example: &Example,
+    cancel: CancellationToken,
+) -> Option<String> {
+    let program = Program::new(&context.root, std::slice::from_ref(example))?;
+    let file = only_file_with(&context.root, &example.name)?;
+    let (program, function) = ((program.command, program.input), (&*file, &*example.name));
+    follow_into(context, program, function, MAX_TIME, cancel).await
+}
+
 /// How Python names a file. `None` if it cannot.
 fn module(file: &str) -> Option<String> {
     let name = file.strip_suffix(".py")?;
@@ -116,6 +129,37 @@ mod tests {
         };
         let tried = program.run(&project.context, CancellationToken::new());
         tried.await.into_iter().map(|tried| tried.wrong).collect()
+    }
+
+    #[tokio::test]
+    async fn an_example_can_be_followed() {
+        let steps = async |files: &[(&str, &str)], request: &str| {
+            let project = Project::new(files);
+            let example = &in_request(request)[0];
+            steps(&project.context, example, CancellationToken::new()).await
+        };
+        let code = "export function price(value) {\n  const text = value.toFixed(2);\n  return add(text);\n}\n\
+                    const add = (text) => text + '$';\n";
+        let files = [
+            ("package.json", "{\"type\": \"module\"}"),
+            ("price.js", code),
+        ];
+        assert_eq!(
+            steps(&files, "price(1) is \"1,00\"").await.unwrap(),
+            "price.js\n2: const text = value.toFixed(2);  -> value = 1, value.toFixed(2) = \"1.00\"\n\
+             3: return add(text);  -> text = \"1.00\"\n\
+             5: const add = (text) => text + '$';  -> text = \"1.00\""
+        );
+        let code = "def price(value):\n    text = str(value)\n    return add(text)\n\n\
+                    def add(text):\n    return text + '$'\n";
+        assert_eq!(
+            steps(&[("price.py", code)], "price(1) is \"1,00\"")
+                .await
+                .unwrap(),
+            "price.py\n2: text = str(value)  -> value = 1, str(value) = '1'\n\
+             3: return add(text)  -> text = '1'\n\
+             6: return text + '$'  -> text = '1'"
+        );
     }
 
     #[tokio::test]

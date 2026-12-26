@@ -71,6 +71,9 @@ async fn the_model_hears_what_the_code_gives_before_it_begins() {
         "{}",
         told[0]
     );
+    let steps =
+        "real values that they read:\ndouble.mjs\n1: export const double = (x) => x + 1;  -> x = 2";
+    assert!(told[0].contains(steps), "{}", told[0]);
 }
 
 #[tokio::test]
