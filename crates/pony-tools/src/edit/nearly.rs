@@ -2,6 +2,7 @@
 //! wrong, copy the line numbers, type a plain quote where the file has a curly one, or lose signs. If it is
 //! clear what they mean, the edit is made anyway, and otherwise they see the place that comes closest.
 
+mod from_memory;
 mod indentation;
 mod replay;
 mod signs;
@@ -90,7 +91,8 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         return Ok(format!("{before}{new}{after}"));
     }
 
-    if let Some(changed) = replay::replace(text, old, new) {
+    let changed = replay::replace(text, old, new).or_else(|| from_memory::replace(text, old, new));
+    if let Some(changed) = changed {
         return Ok(changed);
     }
 
