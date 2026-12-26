@@ -134,9 +134,10 @@ pub fn short_summary(words: u64) -> String {
     )
 }
 
-/// Stands between what Pony puts in front of a message and the message itself.
+/// Stands between what Pony puts in front of a message and the message itself. The last line stands right in front
+/// of it, because a small model took a message without that for the end of the note, and said that it has no task.
 pub const MESSAGE_FOLLOWS: &str = "<note>\nThe text above comes from Pony. What follows is the message of the \
-person. It says what to do, and the instructions above only say how to work.\n</note>\n";
+person. It says what to do, and the instructions above only say how to work.\n</note>\n\nThe person writes:\n";
 
 /// Follows a summary that was made because the model went in circles.
 pub const START_FRESH: &str = "\n<note>\nThe summary was made because you repeated the same steps without \
