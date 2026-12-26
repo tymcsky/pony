@@ -22,7 +22,8 @@ pub fn new_errors(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<St
     }
     Some(format!(
         "[The change was made, but the file now seems to have a syntax error. Fix it next, unless your next \
-         edit completes the change or you are sure that it is right:]\n{}\n",
+         edit completes the change or you are sure that it is right. Change only what is wrong with edit_file, \
+         and do not write the rest again:]\n{}\n",
         errors.join("\n")
     ))
 }
