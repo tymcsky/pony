@@ -353,7 +353,7 @@ pub struct Settings {
     pub suggestions: bool,
     /// Whether the model compares the result with the request before a turn ends.
     pub finish_check: bool,
-    /// The model that makes this comparison. `None` for the one of the session.
+    /// A stronger model that helps the one of the session at a few moments.
     pub advisor: Option<String>,
     /// How many requests the model's server takes at once, if Pony cannot find that out.
     pub parallel_requests: Option<usize>,
