@@ -27,6 +27,7 @@ pub mod mistakes;
 mod nearly;
 mod no_old_text;
 pub mod several;
+mod split_off;
 mod taken_out;
 
 /// How many lines around a change its result shows, and how many in all.
@@ -123,9 +124,18 @@ impl Tool for EditFile {
             // Nothing becomes something, so this is what write_file does.
             return WriteFile.prepare(json!({"path": path, "content": input.new_text}), context);
         }
+        let elsewhere = match before {
+            Some(_) => None,
+            None => missing::same_name(context, &path),
+        };
+        if before.is_none()
+            && elsewhere.is_none()
+            && split_off::is_part_of_another(context, &input.new_text)
+        {
+            return WriteFile.prepare(json!({"path": path, "content": input.new_text}), context);
+        }
         let before = before.ok_or_else(|| {
-            let instead = missing::same_name(context, &path);
-            let instead = instead.unwrap_or_else(|| "Use write_file for a new file.".into());
+            let instead = elsewhere.unwrap_or_else(|| "Use write_file for a new file.".into());
             format!("{name} does not exist. {instead}")
         })?;
         let text =
@@ -326,6 +336,15 @@ fn diff(name: &str, is_new: bool, before: &str, after: &str) -> String {
         .to_string()
 }
 
+impl Change {
+    fn moved_out(&self, context: &ToolContext, before: &[u8]) -> Option<String> {
+        // What the model just made itself had nobody who could rely on it.
+        let is_new = context.made.lock().unwrap().contains(&self.path);
+        let note = || moved_out::note(&context.root, &self.path, before, &self.after);
+        (!is_new).then(note).flatten()
+    }
+}
+
 #[async_trait]
 impl Action for Change {
     async fn run(self: Box<Self>, context: &ToolContext, _: Running) -> ToolOutput {
@@ -354,7 +373,7 @@ impl Action for Change {
             // All would say that a name is gone, and the first ones know if that is a problem.
             let note = left::note(context, &self.path, before, &self.after)
                 .await
-                .or_else(|| moved_out::note(&context.root, &self.path, before, &self.after))
+                .or_else(|| self.moved_out(context, before))
                 .or_else(|| gone::note(&self.path, before, &self.after));
             result.push_str(&note.unwrap_or_default());
         } else {

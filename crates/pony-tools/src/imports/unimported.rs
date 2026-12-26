@@ -33,9 +33,7 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     let unknown = unknown(path, content).unwrap_or_default();
     let unknown = unknown.into_iter().take(MAX_NAMES);
     let errors = unknown.filter_map(|name| {
-        let Some(place) = place_of(root, path, content, &name) else {
-            return hidden(root, path, &name);
-        };
+        let place = place_of(root, path, content, &name)?;
         let what = match &place.source {
             Some(source) => format!("Add this line at the top: {}", line(path, &name, source)),
             None => "Import it from there.".into(),
@@ -48,8 +46,16 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     errors.collect()
 }
 
-/// Describes a name that another script defines only for itself. After a move, that is often a helper that both
-/// files need.
+/// The names that another script defines only for itself. After a move, that is often a helper that both files
+/// need.
+pub fn hidden_errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
+    let unknown = unknown(path, content).unwrap_or_default();
+    let unknown = unknown.iter().take(MAX_NAMES);
+    unknown
+        .filter_map(|name| hidden(root, path, name))
+        .collect()
+}
+
 fn hidden(root: &Path, path: &Path, name: &str) -> Option<String> {
     if !script::is_script(path) {
         return None;
@@ -324,7 +330,11 @@ mod tests {
         let price = "function round(a) {}\nexport const price = round(1);\n";
         let code =
             "import { price } from './price.js';\nexport const total = () => round(price);\n";
-        let errors = check(&[("price.js", price)], "cart.js", code);
+        let check = |files: &[(&str, &str)]| {
+            let dir = project(files);
+            hidden_errors(dir.path(), &dir.path().join("cart.js"), code.as_bytes())
+        };
+        let errors = check(&[("price.js", price)]);
         assert!(
             errors[0].contains("price.js defines it, but does not export"),
             "{errors:?}"
@@ -335,7 +345,7 @@ mod tests {
         );
         // Which of two is meant is not clear.
         let files = [("price.js", price), ("tax.js", price)];
-        let errors = check(&files, "cart.js", code);
+        let errors = check(&files);
         assert!(
             errors[0].contains("price.js and tax.js define it"),
             "{errors:?}"
