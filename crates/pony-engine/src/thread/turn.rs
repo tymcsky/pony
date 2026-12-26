@@ -32,7 +32,7 @@ use super::{
     offer::Offers,
     own_turns::OwnTurns,
     pictures,
-    steer::{App, Course, REPORT, Steer},
+    steer::{App, Course, REPORT, Steer, nudge},
 };
 use crate::{
     agents::TOOL_NAMES,
@@ -188,7 +188,7 @@ impl Worker {
                 }),
                 reply => reply,
             };
-            let reply = match reply {
+            let mut reply = match reply {
                 Ok(Some(reply)) => reply,
                 Ok(None) => return Ok(TurnStatus::Interrupted),
                 Err(error) if error.cause == Cause::TooLong && !rescued => {
@@ -228,6 +228,10 @@ impl Worker {
             };
             self.used = reply.usage.context() + reply.usage.output;
             rescued = false;
+            let text = reply.message.text();
+            if self.steer.is_written_call(&text) {
+                nudge::forget_written_call(&mut reply.message);
+            }
             let calls: Vec<Call> = reply
                 .message
                 .tool_uses()
@@ -315,7 +319,6 @@ impl Worker {
                 }
                 Stop::EndTurn | Stop::ToolUse | Stop::MaxTokens => {
                     let cut_off = reply.stop == Stop::MaxTokens;
-                    let text = reply.message.text();
                     // Providers reject a message without content.
                     if !reply.message.content.is_empty() {
                         self.push(reply.message)?;

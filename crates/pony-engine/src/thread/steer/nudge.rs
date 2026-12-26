@@ -1,11 +1,24 @@
 //! What a model hears that stopped without a call although it does not seem to be done.
 
+use pony_protocol::model::Message;
+use pony_providers::set_text;
+
 use super::{
     super::question::asks_person,
     App, MAX_NUDGES, NOT_REPORTED, Steer, Tasks,
     claims::claims_work,
     ending::{announces, is_written_call},
 };
+
+/// Takes a call that is only text out of a reply. Models go on in the form that they see from themselves, so one
+/// of these leads to the next.
+pub fn forget_written_call(message: &mut Message) {
+    let instead = match message.tool_uses().next() {
+        Some(_) => "",
+        None => "I did not call a tool.",
+    };
+    set_text(message, instead);
+}
 
 impl Steer {
     /// Whether the person may want such an answer.
@@ -16,6 +29,11 @@ impl Steer {
     /// Whether the person asks about something, which can be work that was done before.
     fn is_question(&self) -> bool {
         self.request.text().trim_end().ends_with('?')
+    }
+
+    /// Whether a text is only a call or a plan in the form of one, which nobody asked for.
+    pub fn is_written_call(&self, text: &str) -> bool {
+        is_written_call(text) && !self.wants_json()
     }
 
     /// What to tell a model that stopped without a call although it does not seem to be done.
@@ -36,10 +54,10 @@ impl Steer {
         } else if asks_person(text) {
             // It waits for the person.
             return None;
-        } else if is_written_call(text) && !self.wants_json() {
+        } else if self.is_written_call(text) {
             self.must_call = true;
-            "You wrote your next steps as text, so nothing ran, and the person cannot use such an \
-             answer. Do not write JSON. Call the tools themselves now, beginning with the first step."
+            // Models take a word about the form for a wish to have it.
+            "You only wrote about your next step, so nothing ran. Call the tool for it now."
         } else if !self.acted && self.nudges == 0 && claims_work(text) && !self.is_question() {
             "Your answer says that you changed something, but for this request nothing was changed, and no \
              command ran. If the work is still to do, do it now by calling the tools. If you meant \
@@ -75,6 +93,7 @@ impl Steer {
 
 #[cfg(test)]
 mod tests {
+    use pony_protocol::model::Block;
     use serde_json::json;
 
     use super::{
@@ -111,6 +130,24 @@ mod tests {
         assert_eq!(nudge("Fix the bug", "edit_file"), None);
         assert_eq!(nudge("Fix the bug", "shell"), None);
         assert_eq!(nudge("What did you do?", "read_file"), None);
+    }
+
+    #[test]
+    fn a_written_call_does_not_stay_in_the_conversation() {
+        let text = Block::Text {
+            text: r#"{"plan": "Look around"}"#.into(),
+        };
+        let call = Block::ToolUse {
+            id: "1".into(),
+            name: "glob".into(),
+            input: json!({"pattern": "*"}),
+        };
+        let mut message = Message::user(vec![text.clone()]);
+        forget_written_call(&mut message);
+        assert_eq!(message.text(), "I did not call a tool.");
+        let mut message = Message::user(vec![text, call.clone()]);
+        forget_written_call(&mut message);
+        assert_eq!(message.content, [call]);
     }
 
     #[test]
