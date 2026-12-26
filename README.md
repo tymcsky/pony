@@ -75,8 +75,9 @@ short files of the project at once if your message names them and Pony may read 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
-If code changed and the tests of the project did not run after that, Pony sends the model back once to run
-them. It does the same if they failed and the answer does not say so. This works for projects in JavaScript,
+If code changed and the tests of the project did not run after that, Pony runs them itself before the end, if
+that needs no permission from you, and sends the model back if they fail. Otherwise it asks the model once to run
+them. It also sends the model back if tests failed and the answer does not say so. This works for projects in JavaScript,
 TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the model back once if one of its
 changes left a syntax error, an import that leads nowhere, or a name that the file needs and does not have, and once
 if code that it wrote into a new file is still in the old one. If an

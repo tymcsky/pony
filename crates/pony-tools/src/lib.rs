@@ -70,7 +70,7 @@ pub use pony_apps::find_browser;
 pub use pony_sandbox::{Keeps, Sandbox, check_host};
 pub use read::Attached;
 pub use script::{Finished, run_script};
-pub use shell::{RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
+pub use shell::{GOES_ON, RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
 pub use web_search::{SearchService, WebSearch};
 
 /// What the tools of one session share.

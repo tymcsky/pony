@@ -22,6 +22,9 @@ use crate::{
     screen, sign_in,
 };
 
+/// In the result of a command that is not done yet.
+pub const GOES_ON: &str = "goes on as background command";
+
 const DEFAULT_TIMEOUT: u64 = 120;
 const MAX_TIMEOUT: u64 = 1800;
 const MAX_OUTPUT_BYTES: usize = 30_000;
@@ -671,8 +674,8 @@ impl Action for Run {
                 if let Ok(id) = moved {
                     end_line(&mut text);
                     return ToolOutput::ok(format!(
-                        "{text}[It still runs after {seconds} seconds, so it goes on as background \
-                         command {id}. {} If it hangs or is no longer needed, use \
+                        "{text}[It still runs after {seconds} seconds, so it {GOES_ON} {id}. {} \
+                         If it hangs or is no longer needed, use \
                          stop_background.{}]{changes}",
                         jobs.how_to_wait(),
                         hang::hint(&self.command)

@@ -33,6 +33,9 @@ const RUNNERS: [&str; 12] = [
     "playwright",
 ];
 
+/// How often Pony runs the tests itself for one request. A model that could not make them pass by then says so.
+const MAX_OWN_RUNS: u32 = 3;
+
 #[derive(Default)]
 pub struct TestsRun {
     /// The file of code that changed last since the tests ran.
@@ -41,6 +44,8 @@ pub struct TestsRun {
     command: Option<String>,
     failed: bool,
     asked_to_run: bool,
+    /// How often Pony ran them itself for this request.
+    own_runs: u32,
     asked_about_failure: bool,
 }
 
@@ -89,6 +94,19 @@ impl TestsRun {
         ))
     }
 
+    /// What Pony can run itself, because the model wants to end without it. `None` if the tests ran, or if they
+    /// failed again and again.
+    pub fn take_command(&mut self, root: &Path) -> Option<String> {
+        let changed = self.changed.as_ref()?;
+        if self.own_runs == MAX_OWN_RUNS || !root.join(changed).exists() {
+            return None;
+        }
+        let same = self.command.clone().filter(|command| only_tests(command));
+        let command = same.or_else(|| Some(command::find(root, changed)?.line()))?;
+        self.own_runs += 1;
+        Some(command)
+    }
+
     fn how_to_run(&self, changed: &str, root: &Path) -> Option<String> {
         // A file that is gone was only for a try.
         if !root.join(changed).exists() {
@@ -96,7 +114,7 @@ impl TestsRun {
         }
         match &self.command {
             Some(command) => Some(format!("Run them again: {command}")),
-            None => command::find(root, changed),
+            None => Some(command::find(root, changed)?.in_words()),
         }
     }
 
@@ -135,6 +153,14 @@ fn is_only_seen(path: &str) -> bool {
     [".css", ".scss", ".sass", ".less", ".html", ".htm", ".svg"]
         .iter()
         .any(|ending| path.ends_with(ending))
+}
+
+/// Whether a command does nothing but run tests, so that it can run again without a thought, and its end says
+/// whether they passed.
+fn only_tests(command: &str) -> bool {
+    let mut parts = command.split(['&', ';', '\n']).map(str::trim);
+    !command.contains(['|', '>', '`', '$'])
+        && parts.all(|part| part.is_empty() || part.starts_with("cd ") || runs_tests(part))
 }
 
 fn runs_tests(command: &str) -> bool {
@@ -248,6 +274,25 @@ mod tests {
         edit(&mut tests, "src/a.js");
         let note = tests.note("Done.", dir.path()).unwrap();
         assert!(note.contains("Run them again: cd x && npm test"), "{note}");
+    }
+
+    #[test]
+    fn pony_runs_only_what_is_surely_tests() {
+        let (dir, mut tests) = (project(), TestsRun::default());
+        assert_eq!(tests.take_command(dir.path()), None);
+        edit(&mut tests, "src/a.js");
+        assert_eq!(tests.take_command(dir.path()).as_deref(), Some("npm test"));
+        run(&mut tests, "node --test test", true);
+        assert_eq!(tests.take_command(dir.path()), None);
+        edit(&mut tests, "src/a.js");
+        let command = tests.take_command(dir.path());
+        assert_eq!(command.as_deref(), Some("node --test test"));
+        run(&mut tests, "git add -A && npm test | tail -5", false);
+        edit(&mut tests, "src/a.js");
+        assert_eq!(tests.take_command(dir.path()).as_deref(), Some("npm test"));
+        assert_eq!(tests.take_command(dir.path()), None);
+        assert!(!only_tests("rm -r build && npm test"));
+        assert!(only_tests("cd ui && npm test"));
     }
 
     #[test]
