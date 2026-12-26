@@ -8,6 +8,7 @@ mod catalog;
 mod describe;
 mod mend;
 pub mod openai;
+mod silence;
 
 use async_trait::async_trait;
 use pony_protocol::{

@@ -26,7 +26,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots,
+    mend, model_info, server_context, server_file, server_slots, silence::Silence,
 };
 
 const NAME: &str = "anthropic";
@@ -104,7 +104,12 @@ impl Provider for Anthropic {
         }
         let mut stream = call.unvalidated().await.map_err(call_error)?;
         let mut message = BetaMessageAccumulator::new();
-        while let Some(event) = stream.try_next().await.map_err(stream_error)? {
+        let mut silence = Silence::default();
+        while let Some(event) = silence
+            .wait(stream.try_next())
+            .await?
+            .map_err(stream_error)?
+        {
             let event = read_event(&event).map_err(|error| ProviderError {
                 kind: ErrorKind::Other,
                 message: error.to_string(),
@@ -112,6 +117,9 @@ impl Provider for Anthropic {
                 retryable: false,
             })?;
             message.push(&event);
+            if self.limits_thinking() {
+                listen(&mut silence, &event);
+            }
             if let Some(part) = stream_part(&event) {
                 // The receiver only goes away when the turn was cancelled.
                 let _ = parts.send(part);
@@ -178,6 +186,16 @@ impl Provider for Anthropic {
             return None;
         }
         server_slots(self.client.base_url(), self.props().await.as_ref())
+    }
+}
+
+fn listen(silence: &mut Silence, event: &StreamEvent) {
+    match event {
+        StreamEvent::ContentBlockDelta(event) if matches!(event.delta, Delta::InputJson(_)) => {
+            silence.piece();
+        }
+        StreamEvent::ContentBlockStop(_) => silence.end(),
+        _ => {}
     }
 }
 
