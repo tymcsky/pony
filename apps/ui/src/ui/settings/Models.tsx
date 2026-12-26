@@ -97,7 +97,7 @@ function Roles({ name }: { name: string }) {
   );
 }
 
-function Memory({ local }: { local: LocalStatus | null }) {
+export function Memory({ local }: { local: LocalStatus | null }) {
   const gpu = local?.gpu;
   if (!gpu) return null;
   const share = Math.min(gpu.used_mb / gpu.total_mb, 1);
@@ -115,6 +115,16 @@ function Memory({ local }: { local: LocalStatus | null }) {
 }
 
 const STATES = { running: "Running", starting: "Loading the model…", stopped: "Not running" };
+
+export function StateLine({ state, context, slots }: { state: LocalModel["state"]; context?: number | null; slots?: number | null }) {
+  return (
+    <p className="local-state">
+      <span className={`dot ${state === "running" ? "on" : state === "starting" ? "working" : ""}`} /> {STATES[state]}
+      {!!context && ` · ${shortNumber(context)} tokens per conversation`}
+      {!!slots && slots > 1 && ` · ${slots} at a time`}
+    </p>
+  );
+}
 
 function LocalCard({ name, table, status, all, onEdit }: { name: string; table: Table; status?: LocalModel; all: LocalModel[]; onEdit: () => void }) {
   const [log, setLog] = useState<string | null>(null);
@@ -135,11 +145,7 @@ function LocalCard({ name, table, status, all, onEdit }: { name: string; table: 
       <div className="card-text">
         <strong>{name}</strong>
         <Roles name={name} />
-        <p className="local-state">
-          <span className={`dot ${state === "running" ? "on" : state === "starting" ? "working" : ""}`} /> {STATES[state]}
-          {context && ` · ${shortNumber(context)} tokens per conversation`}
-          {slots && slots > 1 && ` · ${slots} at a time`}
-        </p>
+        <StateLine state={state} context={context} slots={slots} />
         <code title={file ? given : form.program}>{file || [form.program || "llama-server", form.model].filter(Boolean).join(" · ")}</code>
         {state === "stopped" && status?.problem && <p className="result bad">{status.problem}</p>}
         {status?.offers && <Offers name={name} wanted={form.model || name} names={status.offers} />}
