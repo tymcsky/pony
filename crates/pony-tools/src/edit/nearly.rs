@@ -2,6 +2,7 @@
 //! wrong, copy the line numbers, type a plain quote where the file has a curly one, or lose signs. If it is
 //! clear what they mean, the edit is made anyway, and otherwise they see the place that comes closest.
 
+mod indentation;
 mod replay;
 mod signs;
 
@@ -51,7 +52,7 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
     if let (Some(start), None) = (starts.next(), starts.next())
         && letters_in(old) >= MIN_LETTERS
         && let found = &lines[start..start + wanted.len()]
-        && let Some(new) = indented(found, &wanted, new)
+        && let Some(new) = indentation::fitted(found, &wanted, new)
     {
         let before = lines[..start].concat();
         let mut after = lines[start + wanted.len()..].concat();
@@ -125,41 +126,6 @@ fn letters_in(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
-/// Gives the new text the indentation of the file, if the old text was off by the same amount in
-/// every line.
-fn indented(found: &[&str], old: &[&str], new: &str) -> Option<String> {
-    let mut shift = None;
-    for (line, old) in found.iter().zip(old) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let (has, wants) = (indentation(line), indentation(old));
-        let one = match (has.strip_suffix(wants), wants.strip_suffix(has)) {
-            (Some(more), _) => (more, ""),
-            (_, Some(less)) => ("", less),
-            _ => return None,
-        };
-        if *shift.get_or_insert(one) != one {
-            return None;
-        }
-    }
-    let (more, less) = shift?;
-    let mut text = String::new();
-    for line in new.split_inclusive('\n') {
-        if line.trim().is_empty() {
-            text.push_str(line);
-        } else {
-            text.push_str(more);
-            text.push_str(line.strip_prefix(less)?);
-        }
-    }
-    Some(text)
-}
-
-fn indentation(line: &str) -> &str {
-    &line[..line.len() - line.trim_start().len()]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,8 +189,8 @@ mod tests {
 
     #[test]
     fn an_unclear_edit_is_refused() {
-        // The lines are not off by the same amount.
-        let error = replace(FILE, "if ready {\n        start();\n}", "x").unwrap_err();
+        // The same indentation stands for two in the file.
+        let error = replace(FILE, "if ready {\n    start();\n    }", "x").unwrap_err();
         assert!(error.contains("3\t        start();"), "{error}");
         let error = replace(FILE, "fn start() {\n    println!(\"go\");\n}", "x").unwrap_err();
         assert!(error.contains("8\t    println!(\"started\");"), "{error}");
