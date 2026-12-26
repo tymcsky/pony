@@ -630,6 +630,9 @@ impl Worker {
             if !input.text.trim().is_empty() {
                 let note = self.steer.lookup.with_message();
                 self.notes.extend(note.map(String::from));
+                let root = &self.config.context.root;
+                self.notes
+                    .extend(pony_tools::named_files(root, &input.text));
             }
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;

@@ -72,3 +72,33 @@ async fn sessions_and_agents_know_the_downloaded_tools() {
         assert!(!text.contains(&known), "{text}");
     }
 }
+
+#[tokio::test]
+async fn a_model_hears_which_files_of_a_request_are_new() {
+    let f = Fixture::new(vec![Step::Say("Done.")]);
+    fs::write(f.root.join("shop.js"), "").unwrap();
+    let mut config = f.config();
+    let projects = Projects::new(&config.home);
+    let text = ProjectText {
+        name: "Work".into(),
+        cwd: f.root.clone(),
+        instructions: String::new(),
+        model: None,
+        effort: None,
+        mode: None,
+        copy: false,
+    };
+    let project = projects.save(None, text).unwrap();
+    let folder = project.folder.display().to_string();
+    config.project = Some(SessionProject::new(&config.home, project.id));
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Move the prices from shop.js to price.js");
+    client.turn().await;
+    let request = f.requests()[0][0].text();
+    assert!(
+        request.contains("Not in the project yet: price.js."),
+        "{request}"
+    );
+    // There is nothing in it, so that nobody has to look there.
+    assert!(!request.contains(&folder), "{request}");
+}
