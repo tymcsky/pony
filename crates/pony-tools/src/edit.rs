@@ -406,7 +406,9 @@ impl Action for Change {
             result.push_str(&note.unwrap_or_default());
         }
         let before = self.before.as_deref();
-        result.push_str(&ignored::note(&self.path, before, &self.after).unwrap_or_default());
+        if !context.tries_values() {
+            result.push_str(&ignored::note(&self.path, before, &self.after).unwrap_or_default());
+        }
         result.push_str(self.corrected.as_deref().unwrap_or_default());
         if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');

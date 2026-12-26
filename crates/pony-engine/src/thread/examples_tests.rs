@@ -221,6 +221,11 @@ async fn a_change_that_reaches_too_far_is_named() {
     for index in [1, 2] {
         assert!(heard(index).contains(changed), "{}", heard(index));
         assert!(heard(index).contains(next), "{}", heard(index));
+        assert!(
+            !heard(index).contains("does not use it"),
+            "{}",
+            heard(index)
+        );
     }
     assert!(heard(3).contains("So these are tested"), "{}", heard(3));
 }
