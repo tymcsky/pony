@@ -6,6 +6,7 @@ use pony_providers::set_text;
 use super::{
     super::question::asks_person,
     App, MAX_NUDGES, NOT_REPORTED, Steer, Tasks,
+    claims::claims_work,
     ending::{announces, is_finished_list, is_written_call},
 };
 
@@ -23,6 +24,11 @@ impl Steer {
     /// Whether the person may want such an answer.
     fn wants_json(&self) -> bool {
         self.request.text().to_lowercase().contains("json")
+    }
+
+    /// Whether the person asks about something, which can be work that was done before.
+    fn is_question(&self) -> bool {
+        self.request.text().trim_end().ends_with('?')
     }
 
     /// Whether a text is only a call or a plan in the form of one, which nobody asked for.
@@ -55,6 +61,10 @@ impl Steer {
             self.must_call = true;
             // Models take a word about the form for a wish to have it.
             "You only wrote about your next step, so nothing ran. Call the tool for it now."
+        } else if !self.acted && self.nudges == 0 && claims_work(text) && !self.is_question() {
+            "Your answer says that you changed something, but for this request nothing was changed, and no \
+             command ran. If the work is still to do, do it now by calling the tools. If you meant \
+             work from before, or of somebody else, give your answer again."
         } else if announces(text) {
             "You said what you would do next, but did not do it. Do it now by calling the tool. If \
              you are done, give your final answer instead."
@@ -112,6 +122,22 @@ mod tests {
         let mut steer = Steer::default();
         steer.asked("Answer with JSON that lists the commands");
         assert_eq!(steer.nudge(call, false, App::None), None);
+    }
+
+    #[test]
+    fn work_that_was_not_done_is_noticed() {
+        let claim = "I have fixed the bug in `a.js`.";
+        let nudge = |request: &str, tool: &str| {
+            let mut steer = Steer::default();
+            steer.asked(request);
+            steer.follow(tool, &json!({"path": "a.js"}));
+            steer.nudge(claim, false, App::None)
+        };
+        let note = nudge("Fix the bug", "read_file").unwrap();
+        assert!(note.contains("nothing was changed"), "{note}");
+        assert_eq!(nudge("Fix the bug", "edit_file"), None);
+        assert_eq!(nudge("Fix the bug", "shell"), None);
+        assert_eq!(nudge("What did you do?", "read_file"), None);
     }
 
     #[test]
