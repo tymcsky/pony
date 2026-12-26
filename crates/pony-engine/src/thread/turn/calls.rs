@@ -120,6 +120,8 @@ impl Worker {
             if let Some(file) = changed_code(&done) {
                 self.compiler.changed(file);
                 self.examples.code_changed();
+            } else if failed && pony_tools::CHANGING_FILES.contains(&&*call.name) {
+                self.examples.change_failed();
             }
             if image.is_none() {
                 self.steer

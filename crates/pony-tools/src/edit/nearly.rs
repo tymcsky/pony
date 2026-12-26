@@ -114,7 +114,7 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
     if let Some(line) = line_of(new, text, &lines).filter(|_| letters_in(new) >= MIN_LETTERS) {
         return Err(format!(
             "{advice}, but new_text is already in the file, from line {line} on. So this change is in \
-             place, and you can go on with the next step."
+             place, and making it again does nothing."
         ));
     }
     if best.0 == 0 {
