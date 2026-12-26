@@ -23,8 +23,6 @@ const FOLDERS: [&str; 2] = [".pony/agents", ".claude/agents"];
 const MAX_DESCRIPTION_BYTES: usize = 300;
 /// How much all names and descriptions may take. They are part of every request.
 const MAX_LIST_BYTES: usize = 3_000;
-/// Tools with which something can be changed.
-const CHANGING: [&str; 4] = ["edit_file", "write_file", "rename", "shell"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Role {
@@ -77,7 +75,7 @@ fn tools_named(name: &str) -> Vec<String> {
     let known: &[&str] = match name {
         "" => &[],
         "Read" | "NotebookRead" => &["read_file"],
-        "Edit" | "MultiEdit" => &["edit_file", "rename"],
+        "Edit" | "MultiEdit" => &["edit_file", "rename", "move_code"],
         "Write" => &["write_file"],
         "Glob" | "LS" => &["glob"],
         "Grep" => &["grep"],
@@ -198,7 +196,10 @@ impl Roles {
 impl Role {
     /// Whether it has no tool that can change anything.
     pub fn only_reads(&self) -> bool {
-        !CHANGING.iter().any(|tool| self.may_use(tool))
+        !pony_tools::CHANGING_FILES
+            .iter()
+            .any(|tool| self.may_use(tool))
+            && !self.may_use("shell")
     }
 
     pub fn may_use(&self, tool: &str) -> bool {

@@ -80,8 +80,8 @@ TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the mod
 changes left a syntax error, an import that leads nowhere, or a name of another file without its import. If an
 import names the wrong file, only one file of the project has the name, and the model just made that file or
 gets the import wrong a second time, Pony corrects it by itself. You see that in the diff. After a change that renames or removes a function, Pony tells the model which
-lines of the project still use the old name. Pony can also rename something in all files of the project with one
-call, which you see as a diff of each file.
+lines of the project still use the old name. Pony can also rename something in all files of the project
+with one call, or move functions to another file and correct the imports. You see a diff of each file.
 
 Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
 `AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also

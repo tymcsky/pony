@@ -14,6 +14,7 @@ const QUESTIONS: Record<string, string> = {
   edit_file: "Make this change?",
   write_file: "Write this file?",
   rename: "Rename this everywhere?",
+  move_code: "Move this code?",
   open_app: "Open this app?",
   web_fetch: "Load this page?",
   remember: "Save this note for later sessions?",

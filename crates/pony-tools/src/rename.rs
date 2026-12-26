@@ -9,8 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, edit, parse, paths, search,
-    syntax, word,
+    Action, Prepared, Running, Tool, ToolContext, ToolOutput,
+    edit::several::{self, FileChange},
+    parse, paths, search, syntax, word,
 };
 
 /// With more files, the name is probably a common word.
@@ -32,17 +33,11 @@ struct Input {
 struct Renaming {
     old: String,
     new: String,
-    changes: Vec<Change>,
+    changes: Vec<FileChange>,
     /// Names that contain the old one, and that stay as they are.
     longer: Vec<String>,
     /// A file that had the new name before.
     taken: Option<PathBuf>,
-}
-
-struct Change {
-    path: PathBuf,
-    before: String,
-    after: String,
 }
 
 impl Tool for Rename {
@@ -100,17 +95,12 @@ impl Tool for Rename {
                 renaming.longer_names()
             ));
         }
-        let name = |path: &Path| paths::display(&context.root, path);
-        let diffs = renaming.changes.iter().map(|change| {
-            let name = name(&change.path);
-            edit::diff(&name, false, &change.before, &change.after)
-        });
         let count = renaming.changes.len();
         let files = if count == 1 { "file" } else { "files" };
         Ok(Prepared {
-            access: Access::WriteAll(renaming.changes.iter().map(|c| c.path.clone()).collect()),
+            access: several::access(&renaming.changes),
             title: format!("Rename {old} to {new} in {count} {files}"),
-            diff: Some(diffs.collect()),
+            diff: Some(several::diffs(&context.root, &renaming.changes)),
             action: Box::new(renaming),
         })
     }
@@ -143,9 +133,9 @@ impl Renaming {
             found.note_longer(&before);
             let after = word::replace(&before, old, new);
             if after != before {
-                found.changes.push(Change {
+                found.changes.push(FileChange {
                     path,
-                    before,
+                    before: Some(before),
                     after,
                 });
             }
@@ -181,7 +171,8 @@ impl Renaming {
     /// The lines that have the new name now.
     fn lines(&self, root: &Path) -> String {
         let lines = self.changes.iter().flat_map(|change| {
-            let pairs = change.before.lines().zip(change.after.lines());
+            let before = change.before.as_deref().unwrap_or_default();
+            let pairs = before.lines().zip(change.after.lines());
             let changed = (1..)
                 .zip(pairs)
                 .filter(|(_, (before, after))| before != after);
@@ -203,24 +194,6 @@ impl Renaming {
 impl Action for Renaming {
     async fn run(self: Box<Self>, context: &ToolContext, _: Running) -> ToolOutput {
         let root = &context.root;
-        // The user may have taken a while to approve it, and half a rename would be worse than none.
-        for Change { path, before, .. } in &self.changes {
-            if !std::fs::read(path).is_ok_and(|now| now == before.as_bytes()) {
-                let name = paths::display(root, path);
-                return ToolOutput::error(format!(
-                    "Nothing was renamed: {name} changed meanwhile. Do it again."
-                ));
-            }
-        }
-        for (index, change) in self.changes.iter().enumerate() {
-            if let Err(error) = edit::save(&change.path, change.after.as_bytes()) {
-                return ToolOutput::error(format!(
-                    "Cannot write {}: {error}. {index} of {} files were changed before that.",
-                    paths::display(root, &change.path),
-                    self.changes.len()
-                ));
-            }
-        }
         let mut result = format!(
             "Renamed {} to {}. These lines changed, and no other line has the old name:\n{}",
             self.old,
@@ -235,26 +208,17 @@ impl Action for Renaming {
                 self.new
             ));
         }
-        for change in self.changes {
-            let (before, after) = (change.before.into_bytes(), change.after.into_bytes());
-            if let Some(errors) = edit::mistakes::note(context, &change.path, Some(&before), &after)
-            {
-                let name = paths::display(root, &change.path);
-                result.push_str(&format!("\n{name}: {errors}"));
-            }
-            // A file that the model never read stays unknown to it.
-            if context.was_seen(&change.path, &before) == Some(true) {
-                context.mark_written(&change.path, after, false);
-            }
+        match several::write(context, self.changes) {
+            Ok(mistakes) => ToolOutput::ok(result + &mistakes),
+            Err(error) => ToolOutput::error(error),
         }
-        ToolOutput::ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{edit::EditFile, read::ReadFile, testing::Project};
+    use crate::{Access, edit::EditFile, read::ReadFile, testing::Project};
 
     fn project() -> Project {
         Project::new(&[

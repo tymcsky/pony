@@ -1,16 +1,24 @@
 //! Finds imports that lead nowhere, right after a change. A small model often takes a new function from the
 //! wrong file, or a name that nobody defines. That is no syntax error, and without a run nobody notices.
 
+pub mod bindings;
 mod built_in;
 mod correct;
 mod exports;
+pub mod loose;
+pub mod mentioned;
+pub mod nested;
+pub mod pieces;
+pub mod public;
 mod python;
+mod scopes;
 mod script;
 mod unimported;
 
 use std::path::{Path, PathBuf};
 
 pub use correct::{Correction, correct};
+pub use script::is_script;
 
 use crate::{paths, search};
 
@@ -73,6 +81,34 @@ fn only_new(
     errors.retain(|error| !old.contains(error));
     errors.truncate(MAX_SHOWN);
     (!errors.is_empty()).then(|| errors.join("\n"))
+}
+
+/// The names of the parts of `path` that are copies of parts of another file, and that file.
+pub fn copies(root: &Path, path: &Path, code: &str) -> Option<(PathBuf, Vec<String>)> {
+    if !script::is_script(path) && !python::is_python(path) {
+        return None;
+    }
+    let own = pieces::of(path, code)?;
+    let name = own.iter().find_map(|piece| piece.names.first())?;
+    let mut others = files_with(root, path, name).filter(|other| other != path);
+    others.find_map(|other| {
+        let text = std::fs::read_to_string(&other).ok()?.replace("\r\n", "\n");
+        let theirs = pieces::of(&other, &text).filter(|_| can_move(&other, path))?;
+        let is_copy =
+            |piece: &&pieces::Piece| theirs.iter().any(|old| old.is_same(&text, piece, code));
+        let names = own
+            .iter()
+            .filter(is_copy)
+            .flat_map(|piece| piece.names.clone());
+        let names: Vec<String> = names.collect();
+        (!names.is_empty()).then_some((other, names))
+    })
+}
+
+/// Whether code can move from one file to the other, with imports that Pony knows.
+pub fn can_move(from: &Path, to: &Path) -> bool {
+    let both = |is: fn(&Path) -> bool| is(from) && is(to);
+    both(python::is_python) || (both(script::is_script) && script::is_module(from))
 }
 
 /// The names that a file of JavaScript or TypeScript makes and exports. Empty for others.

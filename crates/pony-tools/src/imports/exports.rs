@@ -104,7 +104,7 @@ fn exported(statement: Node, code: &str) -> Option<Vec<String>> {
     Some(names.map(|name| text(name, code).to_owned()).collect())
 }
 
-fn declared(declaration: Node, code: &str) -> Option<Vec<String>> {
+pub fn declared(declaration: Node, code: &str) -> Option<Vec<String>> {
     if let Some(name) = declaration.child_by_field_name("name") {
         return Some(vec![text(name, code).to_owned()]);
     }
@@ -125,7 +125,7 @@ fn declared(declaration: Node, code: &str) -> Option<Vec<String>> {
 }
 
 /// Whether a word of the language stands directly in the statement.
-fn has_word(statement: Node, word: &str) -> bool {
+pub fn has_word(statement: Node, word: &str) -> bool {
     let mut cursor = statement.walk();
     statement
         .children(&mut cursor)

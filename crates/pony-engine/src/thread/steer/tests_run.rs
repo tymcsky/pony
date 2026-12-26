@@ -54,6 +54,9 @@ impl TestsRun {
                     self.changed = Some(path.to_owned());
                 }
             }
+            "move_code" if !call.failed => {
+                self.changed = call.input["to"].as_str().map(str::to_owned);
+            }
             "rename" if !call.failed => {
                 // Below its heading, the result names each line that changed, with its file in front.
                 let paths = call

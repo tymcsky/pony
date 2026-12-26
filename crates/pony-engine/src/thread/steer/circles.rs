@@ -47,7 +47,7 @@ impl Circles {
             without_times(call.text),
             call.image.map(|image| &image.data),
         ));
-        let is_edit = matches!(call.name, "edit_file" | "write_file" | "rename");
+        let is_edit = pony_tools::CHANGING_FILES.contains(&call.name);
         // The same command after a change is a new check, also if it still finds the same. But a change
         // that was made before is no progress, whatever changed in between.
         let state = |changes| (result, if is_edit { 0 } else { changes });
@@ -88,7 +88,8 @@ impl Circles {
 
 pub(super) fn changes_files(call: &Done) -> bool {
     match call.name {
-        "edit_file" | "write_file" | "rename" | "agent" => !call.failed,
+        "agent" => !call.failed,
+        name if pony_tools::CHANGING_FILES.contains(&name) => !call.failed,
         "shell" => call.text.contains(super::COMMAND_CHANGED),
         _ => false,
     }

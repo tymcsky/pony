@@ -147,6 +147,58 @@ impl Import<'_> {
     }
 }
 
+/// The file of the project that a module name in a file of `folder` means.
+pub fn file_of(root: &Path, folder: &Path, source: &str) -> Option<PathBuf> {
+    let name = source.trim_start_matches('.');
+    let import = Import {
+        dots: source.len() - name.len(),
+        parts: name.split('.').filter(|part| !part.is_empty()).collect(),
+        names: Vec::new(),
+    };
+    module_file(&import.target(root, folder)?)
+}
+
+/// How `path` names the module of a file. `like` is how it named another one.
+pub fn source_of(
+    root: &Path,
+    path: &Path,
+    target: &Path,
+    like: Option<(&str, &Path)>,
+) -> Option<String> {
+    let name = module_name(target)?;
+    let is_folder = name == "__init__";
+    if !is_folder
+        && let Some((source, old)) = like
+        && old.parent() == target.parent()
+        && let Some(before) = source.strip_suffix(module_name(old)?)
+    {
+        return Some(format!("{before}{name}"));
+    }
+    let (folder, place) = (path.parent()?, target.parent()?);
+    let is_package = |folder: &Path| folder.join("__init__.py").exists();
+    if folder == place && is_folder {
+        return Some(".".into());
+    }
+    if folder == place {
+        let dot = if is_package(folder) { "." } else { "" };
+        return Some(format!("{dot}{name}"));
+    }
+    let base = root.join("src");
+    let base = if place.starts_with(&base) {
+        &base
+    } else {
+        root
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in place.strip_prefix(base).ok()?.components() {
+        parts.push(part.as_os_str().to_str()?);
+    }
+    if !is_folder {
+        parts.push(name);
+    }
+    (!parts.is_empty()).then(|| parts.join("."))
+}
+
 fn module_name(file: &Path) -> Option<&str> {
     file.file_stem()?.to_str()
 }

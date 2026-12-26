@@ -35,6 +35,14 @@ pub fn is_script(path: &Path) -> bool {
     })
 }
 
+/// Whether a file uses the imports and exports of the language, and not an older way.
+pub fn is_module(path: &Path) -> bool {
+    let content = std::fs::read(path).unwrap_or_default();
+    let is_sign = |part: Node| matches!(part.kind(), "import_statement" | "export_statement");
+    syntax::parse(path, &content)
+        .is_some_and(|(tree, _)| children(tree.root_node()).into_iter().any(is_sign))
+}
+
 pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     let Some(folder) = path.parent() else {
         return Vec::new();
@@ -271,17 +279,9 @@ pub fn wrong(
 /// Where a file can get a name that it uses without an import.
 pub fn place_of(root: &Path, path: &Path, content: &[u8], name: &str) -> Option<Place> {
     let file = file_with(root, path, name)?;
-    let folder = path.parent()?;
     let imports = imports(path, content).unwrap_or_default();
-    let like = imports
-        .iter()
-        .find_map(|import| below(root, folder, &import.source));
-    let is_typed = matches!(path.extension()?.to_str()?, "ts" | "tsx" | "mts" | "cts");
-    let like = like.unwrap_or_else(|| match is_typed {
-        true => path.with_extension(""),
-        false => path.to_owned(),
-    });
-    let source = source_of(folder, &root.join(&file), &like)?;
+    let like = imports.first().map(|import| import.source.as_str());
+    let source = source_like(root, path, &root.join(&file), like)?;
     Some(Place {
         line: Some(format!("import {{ {name} }} from \"{source}\";")),
         file,
@@ -297,6 +297,28 @@ fn line_for(root: &Path, path: &Path, target: &Path, name: &str) -> Option<(Stri
     let other = file_with(root, target, name)?;
     let source = source_of(path.parent()?, &root.join(&other), target)?;
     Some((source, other))
+}
+
+/// How `path` writes an import of a file. `like` is another import of it, whose style it takes on.
+pub fn source_like(root: &Path, path: &Path, file: &Path, like: Option<&str>) -> Option<String> {
+    let folder = path.parent()?;
+    let like = like
+        .filter(|like| like.starts_with('.'))
+        .and_then(|like| below(root, folder, like));
+    let is_typed = matches!(path.extension()?.to_str()?, "ts" | "tsx" | "mts" | "cts");
+    let like = like.unwrap_or_else(|| match is_typed {
+        true => path.with_extension(""),
+        false => path.to_owned(),
+    });
+    source_of(folder, file, &like)
+}
+
+/// The file of the project that an import in `folder` means.
+pub fn file_of(root: &Path, folder: &Path, source: &str) -> Option<PathBuf> {
+    let target = source
+        .starts_with('.')
+        .then(|| below(root, folder, source))??;
+    candidates(&target).into_iter().next()
 }
 
 /// The way from a folder to a file, as an import writes it. The ending is there if the import of `like` had one.
