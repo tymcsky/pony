@@ -113,7 +113,13 @@ impl Tool for EditFile {
                 (path, name)
             }
         };
-        let before = existing(&path, &name)?.ok_or_else(|| {
+        let before = existing(&path, &name)?;
+        let is_empty = before.as_ref().is_none_or(|before| before.is_empty());
+        if is_empty && input.old_text.trim().is_empty() && !input.new_text.is_empty() {
+            // Nothing becomes something, so this is what write_file does.
+            return WriteFile.prepare(json!({"path": path, "content": input.new_text}), context);
+        }
+        let before = before.ok_or_else(|| {
             let instead = missing::same_name(context, &path);
             let instead = instead.unwrap_or_else(|| "Use write_file for a new file.".into());
             format!("{name} does not exist. {instead}")
@@ -169,6 +175,14 @@ impl Tool for WriteFile {
     }
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
+        if input.get("content").is_none()
+            && let Some(new) = input.get("new_text")
+        {
+            // Small models mix up the two tools.
+            let old = input.get("old_text").cloned().unwrap_or_else(|| "".into());
+            let edit = json!({"path": input.get("path"), "old_text": old, "new_text": new});
+            return EditFile.prepare(edit, context);
+        }
         let input: WriteInput = parse(input)?;
         let path = paths::resolve(&context.root, &input.path)?;
         let before = existing(&path, &input.path)?;
@@ -590,5 +604,25 @@ mod tests {
         edit(&project, "one", "two").await;
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[tokio::test]
+    async fn the_two_tools_can_be_mixed_up() {
+        let project = Project::new(&[("a.txt", "one\n"), ("empty.txt", "")]);
+        let new = |path: &str| json!({"path": path, "old_text": "", "new_text": "two\n"});
+        for path in ["b.txt", "empty.txt"] {
+            project.call(&ReadFile, json!({"path": path})).await;
+            let output = project.call(&EditFile, new(path)).await;
+            assert!(!output.is_error, "{}", output.text);
+            assert_eq!(project.text(path), "two\n");
+        }
+        let output = project.call(&WriteFile, new("c.txt")).await;
+        assert!(!output.is_error, "{}", output.text);
+        // This never replaces all of a file that has something in it.
+        project.call(&ReadFile, json!({"path": "a.txt"})).await;
+        assert!(project.call(&WriteFile, new("a.txt")).await.is_error);
+        let edit = json!({"path": "a.txt", "old_text": "one", "new_text": "three"});
+        project.call(&WriteFile, edit).await;
+        assert_eq!(project.text("a.txt"), "three\n");
     }
 }
