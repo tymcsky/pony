@@ -1,5 +1,6 @@
 //! The agent loop. The modules below hold the parts that it is made of.
 
+mod answer;
 pub(super) mod calls;
 mod news;
 mod proof;
@@ -238,6 +239,7 @@ impl Worker {
             let text = reply.message.text();
             if self.steer.is_written_call(&text) {
                 nudge::forget_written_call(&mut reply.message);
+                self.steer.written_calls += 1;
             }
             let calls: Vec<Call> = reply
                 .message

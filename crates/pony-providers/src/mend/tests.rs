@@ -127,3 +127,29 @@ fn arguments_are_read_again() {
     assert_eq!(again(input), json!({"path": "a"}));
     assert_eq!(again(json!({"path": 1})), json!({"path": 1}));
 }
+
+#[test]
+fn calls_of_a_tool_are_taken_out() {
+    let call = |name: &str| Block::ToolUse {
+        id: name.into(),
+        name: name.into(),
+        input: json!({"of": name}),
+    };
+    let both = vec![call("a"), call("b")];
+    let raw = json!({"tool_calls": [openai::call_json("a", "a", &json!({})), openai::call_json("b", "b", &json!({}))]});
+    let mut message = reply(both.clone(), raw).message;
+    assert_eq!(take_calls(&mut message, "a"), [json!({"of": "a"})]);
+    assert_eq!(message.tool_uses().count(), 1);
+    let calls = |message: &Message| message.raw.as_ref().unwrap().content["tool_calls"].clone();
+    assert_eq!(calls(&message)[0]["function"]["name"], "b");
+    take_calls(&mut message, "b");
+    assert_eq!(calls(&message), Value::Null);
+
+    let raw = json!([{"type": "tool_use", "name": "a"}, {"type": "tool_use", "name": "b"}]);
+    let mut message = reply(both, raw).message;
+    take_calls(&mut message, "a");
+    assert_eq!(
+        message.raw.unwrap().content,
+        json!([{"type": "tool_use", "name": "b"}])
+    );
+}

@@ -7,7 +7,7 @@ use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuni
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::sync::CancellationToken;
 
-use super::{SMALL_CONTEXT, Worker};
+use super::{SMALL_CONTEXT, Worker, answer};
 use crate::{
     prompt,
     server::Server,
@@ -71,6 +71,10 @@ impl Worker {
             Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
             _ => (offer.system.as_str(), &offer.tools[..]),
         };
+        let tools = match purpose {
+            Purpose::Turn if self.answers_by_call() => answer::with_tool(tools),
+            _ => Cow::Borrowed(tools),
+        };
         let (mut retries, mut ruts) = (0, 0);
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
@@ -82,7 +86,7 @@ impl Worker {
                 model: name,
                 effort,
                 system,
-                tools,
+                tools: &tools,
                 messages: &seen,
                 max_output: self.max_output(&model, purpose),
                 tuning: self.tuning(&model, server, purpose),
@@ -130,7 +134,11 @@ impl Worker {
             streamed.finish(&self.shared);
             let error = match outcome {
                 None => return Ok(None),
-                Some(Ok(reply)) => {
+                Some(Ok(mut reply)) => {
+                    if let Some(kind) = answer::settle(&mut reply) {
+                        streamed.current = Some((new_id(), kind));
+                        streamed.finish(&self.shared);
+                    }
                     if reply.stop == Stop::ToolUse {
                         permit.keep();
                     }
@@ -217,7 +225,8 @@ impl Worker {
                 tuning.last_thought = Some(prompt::WRITE_SUMMARY);
             }
         }
-        tuning.must_call = purpose == Purpose::Turn && self.steer.must_call;
+        tuning.must_call =
+            purpose == Purpose::Turn && (self.steer.must_call || self.answers_by_call());
         tuning
     }
 }
@@ -235,7 +244,10 @@ impl Streamed {
             StreamPart::Reasoning(chunk) => (chunk, true),
             StreamPart::ToolCall { name } => {
                 self.finish(shared);
-                let message = format!("Preparing {name}");
+                let message = match name.as_str() {
+                    answer::TOOL => "Writing the answer".to_owned(),
+                    _ => format!("Preparing {name}"),
+                };
                 shared.hub.emit(Event::Activity { message });
                 return;
             }
