@@ -224,3 +224,29 @@ async fn a_change_that_reaches_too_far_is_named() {
     }
     assert!(heard(3).contains("So these are tested"), "{}", heard(3));
 }
+
+#[tokio::test]
+async fn a_line_that_was_lost_is_shown_again() {
+    let currency = "const currency = '€';";
+    let price = "export const price = (value) => value + ' ' + currency;";
+    let f = Fixture::new(vec![
+        write("export const price = (value) => value.toFixed(2);\n"),
+        write(&format!(
+            "{currency}\nexport const price = (value) => value.toFixed(2) + ' ' + currency;\n"
+        )),
+        Step::Say("Done."),
+        Step::Say("Nothing is open."),
+    ]);
+    std::fs::write(f.root.join("double.mjs"), format!("{currency}\n{price}\n")).unwrap();
+    let mut config = f.config();
+    config.finish_check = true;
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Change double.mjs, so that price(2) has to give \"2.00 €\". Read double.mjs");
+    client.turn().await;
+    let requests = f.requests();
+    let heard = |index: usize| texts(requests[index].last().unwrap()).concat();
+    let lost = format!("These lines were there before:\n{currency}\n{price}");
+    assert!(heard(1).contains(&lost), "{}", heard(1));
+    assert!(!heard(2).contains("took out"), "{}", heard(2));
+}
