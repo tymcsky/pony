@@ -75,6 +75,7 @@ fn new_errors(
         .or_else(|| imports::new_errors(&context.root, path, before, after))
         .or_else(|| imports::new_unimported(&context.root, path, before, after))
         .or_else(|| imports::new_undefined(&context.root, path, before, after))
+        .or_else(|| imports::new_undeclared(&context.root, path, before, after))
         .or_else(|| syntax::slips::new_slips(path, before, after))
 }
 

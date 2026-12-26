@@ -16,6 +16,7 @@ pub mod public;
 mod python;
 mod scopes;
 mod script;
+mod undeclared;
 mod unimported;
 mod wrong_path;
 
@@ -105,6 +106,19 @@ pub fn new_undefined(
     let errors = only_new(node::errors, root, path, before, after)?;
     Some(format!(
         "[The change was made, but the tests cannot run like this. Correct it next:]\n{errors}\n"
+    ))
+}
+
+/// Describes names that get a value since a change, although nothing declares them.
+pub fn new_undeclared(
+    root: &Path,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    let errors = only_new(undeclared::errors, root, path, before, after)?;
+    Some(format!(
+        "[The change was made, but the program would stop where it gets to this. Correct it next:]\n{errors}\n"
     ))
 }
 
