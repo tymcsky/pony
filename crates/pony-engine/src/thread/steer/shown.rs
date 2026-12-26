@@ -184,7 +184,7 @@ pub(super) fn is_code(path: &str) -> bool {
 }
 
 /// Whether a path, in small letters, is that of a test.
-fn is_test(path: &str) -> bool {
+pub(super) fn is_test(path: &str) -> bool {
     let path = path.replace('\\', "/");
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
     let stem = name.split('.').next().unwrap_or_default();
