@@ -117,9 +117,8 @@ fn takes(statement: &str, wrong: &Wrong) -> bool {
     let is_word = |c: char| c.is_alphanumeric() || "_$".contains(c);
     let mut words = statement.split(|c: char| !is_word(c));
     let mut sources = statement.split(|c: char| c.is_whitespace() || "'\";".contains(c));
-    ["import", "export", "from"]
-        .iter()
-        .any(|word| statement.starts_with(word))
+    // An import does not pass the name on, as an export does.
+    statement.split_whitespace().next() == wrong.line.split_whitespace().next()
         && words.any(|word| word == wrong.name)
         && sources.any(|source| source == wrong.source)
 }
@@ -207,6 +206,10 @@ mod tests {
                 "export { mean } from './src/mean.js';\n",
             ),
             ("export { median } from './src/mean.js';\n", ""),
+            (
+                "import { median } from './src/mean.js';\n",
+                "import { median } from './src/median.js';\n",
+            ),
         ] {
             let text = format!("{wrong}{right}");
             let expected = format!("{expected}{right}");
