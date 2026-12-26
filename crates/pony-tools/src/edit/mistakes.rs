@@ -1,0 +1,60 @@
+//! Names mistakes in a file right after a change, and again after each further one until they are gone.
+
+use std::path::Path;
+
+use crate::{ToolContext, imports, syntax};
+
+const STILL: &str = "[This was wrong before too, and this change did not correct it.]\n";
+
+/// What the model has to correct in a file that it just wrote. A mistake that was there before it touched the
+/// file is left alone, because the code may be right and the check wrong.
+pub fn note(
+    context: &ToolContext,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    let mut broken = context.broken.lock().unwrap();
+    let was_broken = broken.contains(path);
+    let before = before.filter(|_| !was_broken);
+    let errors = syntax::new_errors(path, before, after)
+        .or_else(|| imports::new_errors(&context.root, path, before, after));
+    match &errors {
+        Some(_) => broken.insert(path.into()),
+        None => broken.remove(path),
+    };
+    let again = if was_broken { STILL } else { "" };
+    errors.map(|errors| format!("{errors}{again}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::{edit::WriteFile, read::ReadFile, testing::Project};
+
+    #[tokio::test]
+    async fn a_mistake_is_named_until_it_is_gone() {
+        let project = Project::new(&[("old.js", "let = ;;)\n")]);
+        let write = async |path: &str, content: &str| {
+            let input = json!({"path": path, "content": content});
+            project.call(&WriteFile, input).await.text
+        };
+        assert!(write("a.js", "f(1;\n").await.contains("syntax error"));
+        let again = write("a.js", "f(2;\n").await;
+        assert!(
+            again.contains("syntax error") && again.contains("wrong before too"),
+            "{again}"
+        );
+        assert!(!write("a.js", "f(2);\n").await.contains("syntax error"));
+        let new = write("a.js", "f(3;\n").await;
+        assert!(
+            new.contains("syntax error") && !new.contains("wrong before too"),
+            "{new}"
+        );
+
+        // Somebody else wrote this one.
+        project.call(&ReadFile, json!({"path": "old.js"})).await;
+        assert!(!write("old.js", "let = ;)\n").await.contains("syntax error"));
+    }
+}

@@ -11,13 +11,13 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, imports, missing, parse,
-    paths, syntax,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
 };
 
 pub use gone::Replaced;
 
 mod gone;
+mod mistakes;
 mod nearly;
 
 /// How many lines around a change its result shows, and how many in all.
@@ -294,9 +294,7 @@ impl Action for Change {
             result.push_str(&gone::note(before, &self.after).unwrap_or_default());
         }
         let before = self.before.as_deref();
-        let errors = syntax::new_errors(&self.path, before, &self.after)
-            .or_else(|| imports::new_errors(&context.root, &self.path, before, &self.after));
-        if let Some(errors) = errors {
+        if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');
             result.push_str(&errors);
         }

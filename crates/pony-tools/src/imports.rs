@@ -5,11 +5,13 @@ mod exports;
 mod python;
 mod script;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::{paths, search};
 
 const MAX_SHOWN: usize = 5;
-/// How many files next to the right one are read to find out where a name is.
-const MAX_NEIGHBOURS: usize = 60;
+/// How many files are read to find out where a name is.
+const MAX_FILES: usize = 500;
 const MAX_LISTED: usize = 12;
 
 /// Describes the imports in a file that lead nowhere since a change. Only files below `root` are looked at.
@@ -36,18 +38,32 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
     ))
 }
 
-/// The name of another file in the same folder that passes the test.
-fn neighbour(path: &Path, has_name: impl Fn(&Path) -> bool) -> Option<String> {
-    let entries = path.parent()?.read_dir().ok()?;
-    let mut paths: Vec<_> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && (script::is_script(path) || python::is_python(path)))
-        .take(MAX_NEIGHBOURS)
-        .collect();
-    paths.sort();
-    let path = paths.into_iter().find(|path| has_name(path))?;
-    Some(path.file_name()?.to_string_lossy().into_owned())
+/// Another file of the project that passes the test, with its path in the project. One in the folder of
+/// `path` is the most likely.
+fn other_file(
+    root: &Path,
+    path: &Path,
+    name: &str,
+    has_name: impl Fn(&Path) -> bool,
+) -> Option<String> {
+    let beside = path.parent().and_then(|folder| folder.read_dir().ok());
+    let beside = beside.into_iter().flatten().flatten();
+    let mut beside: Vec<_> = beside.map(|entry| entry.path()).collect();
+    beside.sort();
+    let is_code = |path: &PathBuf| script::is_script(path) || python::is_python(path);
+    let found = beside
+        .into_iter()
+        .chain(search::walk(root))
+        .filter(is_code)
+        .take(MAX_FILES)
+        // Most files do not have the word at all, so they need not be read as code.
+        .filter(|path| std::fs::read(path).is_ok_and(|text| has_bytes(&text, name.as_bytes())))
+        .find(|path| has_name(path))?;
+    Some(paths::display(root, &found).replace('\\', "/"))
+}
+
+fn has_bytes(text: &[u8], part: &[u8]) -> bool {
+    text.windows(part.len()).any(|window| window == part)
 }
 
 /// A list for the model that does not get too long. `None` if there is nothing in it.
