@@ -103,12 +103,29 @@ impl Import<'_> {
         let missing = self.names.iter().filter(|name| !is_there(name));
         missing
             .map(|name| {
-                format!(
-                    "\"{written}\" does not define {name}.{}",
-                    hint(root, &file, name, &names)
-                )
+                let hint = match file_with(root, &file, name) {
+                    Some(other) => match self.beside(&file, &root.join(&other)) {
+                        Some(module) => format!(
+                            " {other} does. Take {name} out of that line, and add this one: \
+                             from {module} import {name}"
+                        ),
+                        None => format!(" {other} does. Take it from there."),
+                    },
+                    None => what_else(&names),
+                };
+                format!("\"{written}\" does not define {name}.{hint}")
             })
             .collect()
+    }
+
+    /// The name of a module next to the one that this import means. Elsewhere it depends on how the program
+    /// is started.
+    fn beside(&self, file: &Path, other: &Path) -> Option<String> {
+        let is_beside = file.parent() == other.parent() && module_name(file)? != "__init__";
+        let (_, folders) = self.parts.split_last()?;
+        let other = module_name(other).filter(|name| is_beside && *name != "__init__")?;
+        let parts: Vec<&str> = folders.iter().copied().chain([other]).collect();
+        Some(format!("{}{}", ".".repeat(self.dots), parts.join(".")))
     }
 
     /// Where the module is, without an ending. `None` if it is outside of the project, or in a package.
@@ -126,6 +143,10 @@ impl Import<'_> {
         let mut targets = bases.map(|base| below(&base));
         targets.find(|target| module_file(target).is_some())
     }
+}
+
+fn module_name(file: &Path) -> Option<&str> {
+    file.file_stem()?.to_str()
 }
 
 fn module_file(target: &Path) -> Option<PathBuf> {
@@ -191,11 +212,7 @@ pub fn file_with(root: &Path, file: &Path, name: &str) -> Option<String> {
     other_file(root, file, name, has_name)
 }
 
-/// Says where the name is, or which ones there are.
-fn hint(root: &Path, file: &Path, name: &str, names: &Names) -> String {
-    if let Some(other) = file_with(root, file, name) {
-        return format!(" {other} does. Take it from there.");
-    }
+fn what_else(names: &Names) -> String {
     match listed(names.defined.iter()) {
         Some(names) => format!(" It defines {names}."),
         None => String::new(),
@@ -206,7 +223,7 @@ fn hint(root: &Path, file: &Path, name: &str, names: &Names) -> String {
 mod tests {
     use super::super::testing::check;
 
-    const FILES: [(&str, &str); 6] = [
+    const FILES: [(&str, &str); 7] = [
         (
             "stats.py",
             "import os\nLIMIT, _x = 1, 2\ndef mean(numbers):\n    inner = 1\n",
@@ -217,6 +234,7 @@ mod tests {
         ),
         ("shop/__init__.py", ""),
         ("shop/types.py", "class Cart: pass\n"),
+        ("shop/prices.py", "PRICE = 1\n"),
         ("shop/late.py", "def __getattr__(name): return 1\n"),
         ("src/tools/__init__.py", "from .text import *\n"),
     ];
@@ -227,7 +245,14 @@ mod tests {
             (
                 "a.py",
                 "from stats import mean, median\n",
-                "\"stats\" does not define median. median.py does.",
+                "\"stats\" does not define median. median.py does. Take median out of that line, and add \
+                 this one: from median import median",
+            ),
+            (
+                "tests/test_a.py",
+                "from shop.prices import Cart\n",
+                "\"shop.prices\" does not define Cart. shop/types.py does. Take Cart out of that line, and add \
+                 this one: from shop.types import Cart",
             ),
             (
                 "a.py",
