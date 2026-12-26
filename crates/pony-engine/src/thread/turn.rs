@@ -367,7 +367,7 @@ impl Worker {
                     }
                     if !waits
                         && !cut_off
-                        && let Some(note) = self.untested(&text)
+                        && let Some(note) = self.unproven(&text)
                     {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];

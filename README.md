@@ -76,7 +76,8 @@ conversation, but the work goes on without hearing of it. In the app, Ctrl+; ope
 
 If code changed and the tests of the project did not run after that, Pony sends the model back once to run
 them. It does the same if they failed and the answer does not say so. This works for projects in JavaScript,
-TypeScript, Python, Rust and Go whose tests Pony can find.
+TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the model back once if one of its
+changes left a syntax error or an import that leads nowhere.
 
 Before Pony ends work that changed files, it compares the result with your whole request, in a request
 to the model that does not know the conversation. This request also shows all that changed in the files, so

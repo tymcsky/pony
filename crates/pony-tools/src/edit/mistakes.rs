@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::{ToolContext, imports, syntax};
+use crate::{ToolContext, imports, paths, syntax};
 
 const STILL: &str = "[This was wrong before too, and this change did not correct it.]\n";
 
@@ -17,8 +17,7 @@ pub fn note(
     let mut broken = context.broken.lock().unwrap();
     let was_broken = broken.contains(path);
     let before = before.filter(|_| !was_broken);
-    let errors = syntax::new_errors(path, before, after)
-        .or_else(|| imports::new_errors(&context.root, path, before, after));
+    let errors = errors(context, path, before, after);
     match &errors {
         Some(_) => broken.insert(path.into()),
         None => broken.remove(path),
@@ -27,10 +26,37 @@ pub fn note(
     errors.map(|errors| format!("{errors}{again}"))
 }
 
+fn errors(
+    context: &ToolContext,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    syntax::new_errors(path, before, after)
+        .or_else(|| imports::new_errors(&context.root, path, before, after))
+}
+
 /// The mistake that the model has left in a file, for a change that could not be made.
 pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
     let is_broken = context.broken.lock().unwrap().contains(path);
-    is_broken.then(|| note(context, path, None, content))?
+    is_broken.then(|| errors(context, path, None, content))?
+}
+
+/// All files that the model has left with a mistake, and what is wrong in them now. One that was corrected in
+/// another way, such as by a command or in the file that it imports, is not among them.
+pub fn all_open(context: &ToolContext) -> Option<String> {
+    let mut paths: Vec<_> = context.broken.lock().unwrap().iter().cloned().collect();
+    paths.sort();
+    let open = paths.iter().filter_map(|path| {
+        let content = std::fs::read(path).ok()?;
+        let errors = errors(context, path, None, &content)?;
+        Some(format!(
+            "{}:\n{errors}",
+            paths::display(&context.root, path)
+        ))
+    });
+    let open: Vec<String> = open.collect();
+    (!open.is_empty()).then(|| open.join("\n"))
 }
 
 #[cfg(test)]
@@ -76,6 +102,15 @@ mod tests {
             "{}",
             failed.text
         );
+
+        // At the end only what is still wrong counts, however it was corrected.
+        let open = project.context.mistakes().unwrap();
+        assert!(
+            open.starts_with("a.js:\n") && open.contains("syntax error"),
+            "{open}"
+        );
+        std::fs::write(project.context.root.join("a.js"), "f(3);\n").unwrap();
+        assert_eq!(project.context.mistakes(), None);
 
         // Somebody else wrote this one.
         project.call(&ReadFile, json!({"path": "old.js"})).await;
