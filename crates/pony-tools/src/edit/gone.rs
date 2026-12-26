@@ -87,13 +87,15 @@ impl Replaced {
             return Err("");
         }
         let is_again = self.missed.replace(old.to_owned()).as_deref() == Some(old);
-        match !merged.has_conflict || is_again || is_broken {
-            true => Ok(merged.text),
-            false => Err(
-                "\nIt was there until your last change of this file took it out. If that was a mistake, \
-                 put it back together with what you want to add.",
-            ),
+        // What was broken before is not what it wants back.
+        let was_broken = || syntax::count_errors(path, before).is_some_and(|errors| errors > 0);
+        if !merged.has_conflict || is_again || is_broken || was_broken() {
+            return Ok(merged.text);
         }
+        own_function::replace(path, before, now, old, new).ok_or(
+            "\nIt was there until your last change of this file took it out. If that was a mistake, \
+             put it back together with what you want to add.",
+        )
     }
 }
 
@@ -155,9 +157,11 @@ mod tests {
         };
         let first = edit("const a = '$1,'$2';").await;
         assert!(first.text.contains("syntax error"), "{}", first.text);
-        let second = edit("const a = '$1,$2';").await;
-        assert!(!second.is_error, "{}", second.text);
-        assert_eq!(project.text("a.js"), "const a = '$1,$2';\nconst b = 2;\n");
+        for new in ["const a = '$1,$2';", "const a = '$2';"] {
+            let next = edit(new).await;
+            assert!(!next.is_error, "{}", next.text);
+            assert_eq!(project.text("a.js"), format!("{new}\nconst b = 2;\n"));
+        }
     }
 
     #[test]
