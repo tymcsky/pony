@@ -65,6 +65,16 @@ mod tests {
         assert_eq!(project.text("shop.js"), SHOP);
     }
 
+    #[tokio::test]
+    async fn a_mistake_that_is_still_there_is_named_again() {
+        let project = Project::new(&[]);
+        let input = json!({"path": "a.js", "old_text": "", "new_text": "f(1;\n"});
+        for _ in 0..2 {
+            let output = project.call(&EditFile, input.clone()).await;
+            assert!(output.text.contains("line 1: "), "{}", output.text);
+        }
+    }
+
     #[test]
     fn a_new_part_is_not_the_whole_file() {
         let new = "export function round(value) {\n  return Math.round(value);\n}\n";

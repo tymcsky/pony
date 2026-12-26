@@ -149,7 +149,10 @@ impl Action for Moving {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{edit::WriteFile, testing::Project};
+    use crate::{
+        edit::{EditFile, WriteFile},
+        testing::Project,
+    };
 
     const SHOP: &str = "\
 import { log } from './log.js';
@@ -354,6 +357,20 @@ export class Cart {
         let call: Value = serde_json::from_str(call).unwrap();
         let expected = json!({"from": "shop.js", "names": ["round"], "to": "round.js"});
         assert_eq!(call, expected);
+        // A model that writes it again hears what is left.
+        for (tool, input) in [
+            (
+                &WriteFile as &dyn Tool,
+                json!({"path": "round.js", "content": copy}),
+            ),
+            (
+                &EditFile,
+                json!({"path": "round.js", "old_text": "", "new_text": copy}),
+            ),
+        ] {
+            let again = project.call(tool, input).await.text;
+            assert!(again.contains("What is left is in shop.js"), "{again}");
+        }
         let output = project.call(&MoveCode, call).await;
         assert!(!output.is_error, "{}", output.text);
         assert_eq!(

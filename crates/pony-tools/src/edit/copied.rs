@@ -19,6 +19,16 @@ pub async fn note(context: &ToolContext, path: &Path, content: &[u8]) -> Option<
     ))
 }
 
+/// The step that is left for a file that already is as the model wants it, if it is one half of a move.
+pub fn next_step(context: &ToolContext, path: &Path) -> Option<String> {
+    let is_new = context.made.lock().unwrap().contains(path);
+    let code = is_new.then(|| std::fs::read_to_string(path).ok())??;
+    let Copies { names, from, call } = Copies::of(&context.root, path, &code)?;
+    Some(format!(
+        " What is left is in {from}, which still has {names}. If you are moving it, {call} now."
+    ))
+}
+
 /// The code that is still there twice, because the model wrote a copy of it into a new file.
 pub fn left(context: &ToolContext) -> Option<String> {
     let mut made: Vec<_> = context.made.lock().unwrap().iter().cloned().collect();
