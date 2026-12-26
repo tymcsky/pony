@@ -85,6 +85,8 @@ pub struct ToolContext {
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
     /// The files that were not there before a tool wrote them.
     made: Mutex<HashSet<PathBuf>>,
+    /// The files in which the last change of a tool left a mistake.
+    broken: Mutex<HashSet<PathBuf>>,
 }
 
 impl ToolContext {
@@ -101,6 +103,7 @@ impl ToolContext {
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
             made: Mutex::default(),
+            broken: Mutex::default(),
         }
     }
 

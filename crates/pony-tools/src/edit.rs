@@ -11,10 +11,10 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, imports, missing, parse,
-    paths, syntax,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
 };
 
+mod mistakes;
 mod nearly;
 
 /// How many lines around a change its result shows, and how many in all.
@@ -113,7 +113,10 @@ impl Tool for EditFile {
         if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
         }
-        let after = replace(text, &input)?;
+        let after = replace(text, &input).map_err(|error| {
+            let open = mistakes::open(context, &path, &before);
+            error + &open.map_or_else(String::new, |open| format!("\n{open}"))
+        })?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
         Ok(prepared(context, change))
@@ -273,16 +276,16 @@ impl Action for Change {
             None => "Created",
         };
         let mut result = format!("{verb} {name}.");
-        if let Some(before) = &self.before {
+        if self.before.as_ref() == Some(&self.after) {
+            result = format!("{name} already had exactly this content, so nothing changed.\n");
+        } else if let Some(before) = &self.before {
             let shown = changed_lines(before, &self.after);
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
         }
         let before = self.before.as_deref();
-        let errors = syntax::new_errors(&self.path, before, &self.after)
-            .or_else(|| imports::new_errors(&context.root, &self.path, before, &self.after));
-        if let Some(errors) = errors {
+        if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');
             result.push_str(&errors);
         }
