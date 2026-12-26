@@ -67,7 +67,25 @@ pub fn new_unimported(
     if !script::is_script(path) && !python::is_python(path) {
         return None;
     }
-    let errors = only_new(unimported::errors, root, path, before, after)?;
+    unimported_in(unimported::errors, root, path, before, after)
+}
+
+/// The same for names that the other file has only for itself.
+pub fn new_hidden(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<String> {
+    if !script::is_script(path) {
+        return None;
+    }
+    unimported_in(unimported::hidden_errors, root, path, before, after)
+}
+
+fn unimported_in(
+    find: fn(&Path, &Path, &[u8]) -> Vec<String>,
+    root: &Path,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    let errors = only_new(find, root, path, before, after)?;
     Some(format!(
         "[The change was made, but an import is missing, so the program would stop there. Add it next:]\n\
          {errors}\n"

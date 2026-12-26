@@ -37,7 +37,8 @@ impl Worker {
     /// Runs the tests of the project if the model did not, and says what is wrong with them. Tests that pass
     /// need no further word from the model.
     async fn failing_tests(&mut self, cancel: &CancellationToken) -> Option<String> {
-        let request = self.steer.request_text().to_lowercase();
+        let request = self.steer.request_text() + &self.steer.before();
+        let request = request.to_lowercase();
         if !self.can_test() || NO_TESTS.iter().any(|words| request.contains(words)) {
             return None;
         }

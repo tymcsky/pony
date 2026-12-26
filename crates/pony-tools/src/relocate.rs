@@ -350,7 +350,7 @@ export class Cart {
         let input = json!({"path": "round.js", "content": copy});
         let written = project.call(&WriteFile, input).await.text;
         let (_, call) = written.split_once("move_code with ").unwrap();
-        let (call, _) = call.split_once(" next.").unwrap();
+        let (call, _) = call.split_once(". That").unwrap();
         let call: Value = serde_json::from_str(call).unwrap();
         let expected = json!({"from": "shop.js", "names": ["round"], "to": "round.js"});
         assert_eq!(call, expected);

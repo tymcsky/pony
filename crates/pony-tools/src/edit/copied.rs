@@ -14,8 +14,8 @@ pub async fn note(context: &ToolContext, path: &Path, content: &[u8]) -> Option<
     let copies = copies.await.expect("looking for copies does not panic")?;
     let Copies { names, from, call } = copies;
     Some(format!(
-        "\n[{names} is in {from} too, so it is there twice now. If you are moving it, {call} next. That takes it \
-         out of {from}, adds what it needs, and corrects all imports.]\n"
+        "\n[This file is right. But {from} still has the same code: {names}. If you are moving it, take it out \
+         of {from} next: {call}. That also adds what both files need, and corrects all imports.]\n"
     ))
 }
 

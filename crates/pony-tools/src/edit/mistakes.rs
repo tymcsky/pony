@@ -28,6 +28,11 @@ pub fn note(
         Some(_) => Vec::new(),
         None => taken_out::still_used(context, path, after),
     };
+    // What was in this file before belongs there, even if another one has it for itself.
+    let errors = errors.or_else(|| match taken_out.is_empty() {
+        true => imports::new_hidden(&context.root, path, before, after),
+        false => None,
+    });
     match errors.is_some() || !taken_out.is_empty() {
         true => broken.insert(path.into()),
         false => broken.remove(path),
@@ -46,6 +51,7 @@ pub fn note(
 fn errors(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
     new_errors(context, path, None, content)
         .or_else(|| taken_out::note(taken_out::still_used(context, path, content)))
+        .or_else(|| imports::new_hidden(&context.root, path, None, content))
 }
 
 fn new_errors(
