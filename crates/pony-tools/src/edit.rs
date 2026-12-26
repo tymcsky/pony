@@ -272,11 +272,7 @@ fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
     let is_new = change.before.is_none();
     let old = String::from_utf8_lossy(change.before.as_deref().unwrap_or_default());
     let new = String::from_utf8_lossy(&change.after);
-    let diff = TextDiff::from_lines(&*old, &*new)
-        .unified_diff()
-        .context_radius(3)
-        .header(if is_new { "/dev/null" } else { &name }, &name)
-        .to_string();
+    let diff = diff(&name, is_new, &old, &new);
     let verb = if is_new { "Create" } else { "Edit" };
     Prepared {
         access: Access::Write(change.path.clone()),
@@ -284,6 +280,14 @@ fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
         diff: Some(diff),
         action: Box::new(change),
     }
+}
+
+pub fn diff(name: &str, is_new: bool, before: &str, after: &str) -> String {
+    TextDiff::from_lines(before, after)
+        .unified_diff()
+        .context_radius(3)
+        .header(if is_new { "/dev/null" } else { name }, name)
+        .to_string()
 }
 
 #[async_trait]
@@ -377,7 +381,7 @@ fn numbered(lines: &[&str], start: usize, end: usize) -> String {
 }
 
 /// Writes through a temporary file, so that a crash cannot leave half a file.
-fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
     let permissions = fs::metadata(path).map(|meta| meta.permissions()).ok();

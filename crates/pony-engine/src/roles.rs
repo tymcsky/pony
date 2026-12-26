@@ -24,7 +24,7 @@ const MAX_DESCRIPTION_BYTES: usize = 300;
 /// How much all names and descriptions may take. They are part of every request.
 const MAX_LIST_BYTES: usize = 3_000;
 /// Tools with which something can be changed.
-const CHANGING: [&str; 3] = ["edit_file", "write_file", "shell"];
+const CHANGING: [&str; 4] = ["edit_file", "write_file", "rename", "shell"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Role {
@@ -77,7 +77,7 @@ fn tools_named(name: &str) -> Vec<String> {
     let known: &[&str] = match name {
         "" => &[],
         "Read" | "NotebookRead" => &["read_file"],
-        "Edit" | "MultiEdit" => &["edit_file"],
+        "Edit" | "MultiEdit" => &["edit_file", "rename"],
         "Write" => &["write_file"],
         "Glob" | "LS" => &["glob"],
         "Grep" => &["grep"],

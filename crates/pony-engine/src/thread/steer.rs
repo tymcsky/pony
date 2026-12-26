@@ -350,7 +350,7 @@ impl Steer {
         self.shown.follow(name, input);
         self.acted |= !claims::only_looks(name);
         match name {
-            "edit_file" | "write_file" => self.changed = true,
+            "edit_file" | "write_file" | "rename" => self.changed = true,
             // Without a kind, an agent only looks.
             "agent" if input["kind"].as_str().is_some_and(|kind| kind != "explore") => {
                 (self.changed, self.delegated) = (true, true);

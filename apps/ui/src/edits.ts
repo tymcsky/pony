@@ -1,5 +1,5 @@
 // Turns the edits of a session into one change for each file.
-import { countLines, type DiffLine, parseDiff } from "./diff";
+import { countLines, type DiffLine, parseDiff, splitFiles } from "./diff";
 import type { Entry, ToolEntry } from "./session";
 
 export interface EditedFile {
@@ -32,8 +32,7 @@ export function editedFiles(edits: Pick<ToolEntry, "input" | "diff">[]): EditedF
   const files = new Map<string, string[]>();
   for (const { input, diff } of edits) {
     if (!diff) continue;
-    const path = pathOf(diff) ?? String(input?.path);
-    files.set(path, [...(files.get(path) ?? []), diff]);
+    for (const [path, patch] of patchesOf(diff, String(input?.path))) files.set(path, [...(files.get(path) ?? []), patch]);
   }
   return [...files].flatMap(([path, patches]) => {
     const patch = combine(patches);
@@ -41,6 +40,13 @@ export function editedFiles(edits: Pick<ToolEntry, "input" | "diff">[]): EditedF
     if (!patch) return [];
     return [{ path, status: creates(patches[0]!) ? "added" : "modified", patch, ...countLines(patch) } as const];
   });
+}
+
+/** The diff for each file of an edit. A rename changes several at once, but never makes one. */
+function patchesOf(diff: string, path: string): [string, string][] {
+  const files = splitFiles(diff, path);
+  if (files.length < 2) return [[pathOf(diff) ?? path, diff]];
+  return files.map((file) => [file.path, `--- ${file.path}\n+++ ${file.path}\n${file.patch}`]);
 }
 
 /** The model can write the same path in several ways, but the header of the diff is always the same. */

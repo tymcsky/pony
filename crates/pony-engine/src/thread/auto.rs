@@ -69,6 +69,7 @@ impl Worker {
             }
             Access::Read(_) => "Reads a file outside the project",
             Access::Write(_) => "Changes a file outside the project",
+            Access::WriteAll(_) => "Changes files of the project",
             Access::Fetch(_) => "Loads something from the web",
             Access::Mcp { .. } => "Calls a tool of a server that the person has set up",
             Access::Remember => "Keeps a note for later conversations",

@@ -28,6 +28,7 @@ mod pipes;
 mod plan;
 mod process;
 mod read;
+mod rename;
 mod review;
 mod screen;
 mod script;
@@ -38,6 +39,7 @@ mod syntax;
 mod tasks;
 mod web;
 mod web_search;
+mod word;
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -259,6 +261,8 @@ pub enum Access {
     Read(PathBuf),
     /// Creates or changes a file.
     Write(PathBuf),
+    /// Changes several files.
+    WriteAll(Vec<PathBuf>),
     /// Runs a command. In the sandbox, or without one, as the context says.
     Shell(String),
     /// Runs a command outside the sandbox, where it can do anything the user can.
@@ -361,6 +365,7 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(search::Grep),
         Arc::new(edit::EditFile),
         Arc::new(edit::WriteFile),
+        Arc::new(rename::Rename),
         Arc::new(shell::RunCommand::new(shell, sandbox)),
         Arc::new(background::ReadBackground),
         Arc::new(background::StopBackground),

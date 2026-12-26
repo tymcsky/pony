@@ -8,6 +8,7 @@
 
 mod guarded;
 mod outside;
+mod several;
 #[cfg(test)]
 mod shared_files_tests;
 
@@ -385,6 +386,7 @@ impl Gate {
         match access {
             Access::Read(path) => self.check_read(path),
             Access::Write(path) => self.check_write(path),
+            Access::WriteAll(paths) => self.check_write_all(paths),
             Access::Shell(script) => self.check_shell(script),
             Access::Unsandboxed(script) => self.check_unsandboxed(script),
             Access::Fetch(site) => self.check_fetch(site),

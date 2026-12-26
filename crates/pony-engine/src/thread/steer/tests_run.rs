@@ -54,6 +54,18 @@ impl TestsRun {
                     self.changed = Some(path.to_owned());
                 }
             }
+            "rename" if !call.failed => {
+                // Below its heading, the result names each line that changed, with its file in front.
+                let paths = call
+                    .text
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| line.split_once(':'));
+                let mut paths = paths.map(|(path, _)| path);
+                if let Some(path) = paths.find(|path| is_code(path) && !is_only_seen(path)) {
+                    self.changed = Some(path.to_owned());
+                }
+            }
             "shell" => {
                 let command = call.input["command"].as_str().unwrap_or_default().trim();
                 if runs_tests(command) {
@@ -190,6 +202,23 @@ mod tests {
         let note = tests.note("Done.", dir.path()).unwrap();
         assert!(note.contains("npm test"), "{note}");
         assert_eq!(tests.note("Done.", dir.path()), None);
+    }
+
+    #[test]
+    fn a_rename_counts_if_it_changed_code() {
+        let result =
+            |line: &str| format!("Renamed a to b. These lines changed:\nREADME.md:1: b\n{line}");
+        for (text, counts) in [(result(""), false), (result("src/a.js:3: b();"), true)] {
+            let (dir, mut tests) = (project(), TestsRun::default());
+            tests.follow(&Done {
+                name: "rename",
+                input: &json!({"old_name": "a", "new_name": "b"}),
+                text: &text,
+                image: None,
+                failed: false,
+            });
+            assert_eq!(tests.note("Done.", dir.path()).is_some(), counts, "{text}");
+        }
     }
 
     #[test]
