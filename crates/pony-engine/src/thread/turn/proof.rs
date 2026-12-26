@@ -13,7 +13,8 @@ impl Worker {
 
     /// A small model that did not understand such a note after its edit goes on, and says that all is done.
     fn mistakes(&mut self) -> Option<String> {
-        if self.steer.asked_about_mistakes {
+        // A question about the work is not a wish to go on with it.
+        if self.steer.asked_about_mistakes || !self.steer.has_acted() {
             return None;
         }
         let open = self.config.context.mistakes()?;
