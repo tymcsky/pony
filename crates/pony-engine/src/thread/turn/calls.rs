@@ -19,7 +19,7 @@ use crate::{
     thread::{
         Approvals,
         auto::Checked,
-        steer::{Course, Done},
+        steer::{Course, Done, changed_code},
     },
 };
 
@@ -103,6 +103,9 @@ impl Worker {
             self.steer.lookup.follow(&done);
             self.steer.checks.follow(&done);
             self.steer.tests_run.follow(&done);
+            if let Some(file) = changed_code(&done) {
+                self.compiler.changed(file);
+            }
             if image.is_none() {
                 self.steer
                     .check_result(&call.name, &call.input, text, failed);

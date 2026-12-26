@@ -30,6 +30,7 @@ use lookup::Lookup;
 use request::Request;
 use shown::Shown;
 use tests_run::TestsRun;
+pub use tests_run::changed_code;
 
 /// How often in a row the model is asked to go on after it stopped too early.
 const MAX_NUDGES: u32 = 2;

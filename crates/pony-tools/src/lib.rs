@@ -6,6 +6,7 @@
 
 mod again;
 mod app;
+mod aside;
 mod ask;
 mod background;
 mod downloads;
@@ -61,6 +62,7 @@ use tokio_util::sync::CancellationToken;
 
 use app::Apps;
 pub use app::NAMES as APP_TOOLS;
+pub use aside::run_aside;
 pub use background::{Background, JobOutput, JobSummary};
 pub use input::parse;
 pub use kept::{clip_and_keep, keep};

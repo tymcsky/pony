@@ -52,37 +52,16 @@ pub struct TestsRun {
 impl TestsRun {
     /// Follows a call that ran or failed.
     pub fn follow(&mut self, call: &Done) {
-        match call.name {
-            "edit_file" | "write_file" if !call.failed => {
-                let path = call.input["path"].as_str().unwrap_or_default();
-                if is_code(path) && !is_only_seen(path) {
-                    self.changed = Some(path.to_owned());
-                }
+        if let Some(path) = changed_code(call) {
+            self.changed = Some(path);
+        }
+        if call.name == "shell" {
+            let command = call.input["command"].as_str().unwrap_or_default().trim();
+            if runs_tests(command) {
+                self.changed = None;
+                self.command = Some(command.to_owned());
+                self.failed = call.failed;
             }
-            "move_code" if !call.failed => {
-                self.changed = call.input["to"].as_str().map(str::to_owned);
-            }
-            "rename" if !call.failed => {
-                // Below its heading, the result names each line that changed, with its file in front.
-                let paths = call
-                    .text
-                    .lines()
-                    .skip(1)
-                    .filter_map(|line| line.split_once(':'));
-                let mut paths = paths.map(|(path, _)| path);
-                if let Some(path) = paths.find(|path| is_code(path) && !is_only_seen(path)) {
-                    self.changed = Some(path.to_owned());
-                }
-            }
-            "shell" => {
-                let command = call.input["command"].as_str().unwrap_or_default().trim();
-                if runs_tests(command) {
-                    self.changed = None;
-                    self.command = Some(command.to_owned());
-                    self.failed = call.failed;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -145,6 +124,25 @@ impl TestsRun {
             self.command.as_deref()?
         ))
     }
+}
+
+/// A file of code that this call changed, if it did. One is enough to know which tests and which compiler belong
+/// to the change.
+pub fn changed_code(call: &Done) -> Option<String> {
+    let is_ours = |path: &str| is_code(path) && !is_only_seen(path);
+    let path = match call.name {
+        _ if call.failed => return None,
+        "edit_file" | "write_file" => call.input["path"].as_str().filter(|path| is_ours(path)),
+        "move_code" => call.input["to"].as_str(),
+        "rename" => {
+            // Below its heading, the result names each line that changed, with its file in front.
+            let lines = call.text.lines().skip(1);
+            let mut paths = lines.filter_map(|line| Some(line.split_once(':')?.0));
+            paths.find(|path| is_ours(path))
+        }
+        _ => None,
+    };
+    path.map(str::to_owned)
 }
 
 /// Whether a change of this file rather has to be seen than tested.
