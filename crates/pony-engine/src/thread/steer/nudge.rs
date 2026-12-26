@@ -7,7 +7,7 @@ use super::{
     super::question::asks_person,
     App, MAX_NUDGES, NOT_REPORTED, Steer, Tasks,
     claims::claims_work,
-    ending::{announces, is_written_call},
+    ending::{announces, is_finished_list, is_written_call},
 };
 
 /// Takes a call that is only text out of a reply. Models go on in the form that they see from themselves, so one
@@ -54,6 +54,9 @@ impl Steer {
         } else if asks_person(text) {
             // It waits for the person.
             return None;
+        } else if self.is_written_call(text) && self.steps > 0 && is_finished_list(text) {
+            "The person cannot see your task list like that. If everything is done, say in a sentence or two \
+             what you did or found. Otherwise go on by calling the tools."
         } else if self.is_written_call(text) {
             self.must_call = true;
             // Models take a word about the form for a wish to have it.
@@ -110,6 +113,11 @@ mod tests {
         assert!(note.unwrap().contains("nothing ran"));
         assert!(steer.must_call);
         steer.after_calls();
+        assert!(!steer.must_call);
+        // Now there is work behind it.
+        let list = r#"{"tasks": [{"title": "Fix it", "status": "done"}]}"#;
+        let note = steer.nudge(list, false, App::None);
+        assert!(note.unwrap().contains("in a sentence"));
         assert!(!steer.must_call);
         let mut steer = Steer::default();
         steer.asked("Answer with JSON that lists the commands");

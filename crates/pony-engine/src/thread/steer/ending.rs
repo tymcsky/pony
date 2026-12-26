@@ -38,6 +38,20 @@ pub fn is_written_call(text: &str) -> bool {
     names.iter().any(|name| is_call(name))
 }
 
+/// Whether such an answer is a task list on which nothing is open. Then the work is done, and only the answer is
+/// missing.
+pub fn is_finished_list(text: &str) -> bool {
+    const DONE: [&str; 3] = ["done", "completed", "complete"];
+    let mut quoted = text.split('"').skip(1).step_by(2);
+    let mut statuses = Vec::new();
+    while let Some(word) = quoted.next() {
+        if word == "status" {
+            statuses.extend(quoted.next());
+        }
+    }
+    !statuses.is_empty() && statuses.iter().all(|status| DONE.contains(status))
+}
+
 fn pony_tool(name: &str) -> bool {
     [
         "update_tasks",
@@ -135,6 +149,18 @@ mod tests {
         ] {
             assert!(!announces(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_list_without_open_tasks_is_finished() {
+        let list = |last: &str| {
+            format!(
+                r#"{{"tasks": [{{"title": "a", "status": "done"}}, {{"title": "b", "status": "{last}"}}]}}"#
+            )
+        };
+        assert!(is_finished_list(&list("completed")));
+        assert!(!is_finished_list(&list("pending")));
+        assert!(!is_finished_list(r#"{"plan": "Look around"}"#));
     }
 
     #[test]
