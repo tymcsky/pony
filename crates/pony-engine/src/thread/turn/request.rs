@@ -7,7 +7,7 @@ use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuni
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::sync::CancellationToken;
 
-use super::{SMALL_CONTEXT, Worker, answer};
+use super::{SMALL_CONTEXT, Worker, answer, garbled};
 use crate::{
     prompt,
     server::Server,
@@ -77,6 +77,7 @@ impl Worker {
         };
         let (mut retries, mut ruts) = (0, 0);
         let mut must_call = false;
+        let mut thrown_away = 0;
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
             let (server, name) = self.config.server(&model).map_err(|message| Failure {
@@ -146,6 +147,16 @@ impl Worker {
                         permit.keep();
                     }
                     self.asker.record_usage(&self.shared, &model, &reply, false);
+                    let is_garbled = reply
+                        .message
+                        .tool_uses()
+                        .any(|call| garbled::is_garbled(&self.understand(call), &tools));
+                    if is_garbled && purpose == Purpose::Turn && thrown_away < garbled::MAX {
+                        thrown_away += 1;
+                        let message = "The model wrote a garbled call. Asking it once more.";
+                        hub.notice(NoticeLevel::Warning, message);
+                        continue;
+                    }
                     return Ok(Some(reply));
                 }
                 Some(Err(error)) => error,

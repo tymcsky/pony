@@ -5,6 +5,7 @@ mod before;
 pub(super) mod calls;
 mod compile;
 mod examples;
+mod garbled;
 mod inside;
 mod named;
 mod news;
