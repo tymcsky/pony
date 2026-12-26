@@ -6,6 +6,7 @@ use pony_providers::{ErrorKind, ProviderError, Stop, StreamPart, calls_without_w
 use super::{
     repeats::{self, Repeats},
     rethinking::Rethinking,
+    turn::answer,
 };
 
 const DECIDE: &str = "<note>\nYou went over the same thoughts again and again, so your thinking was \
@@ -44,6 +45,9 @@ impl Rut {
 /// How much more of an answer there has to be before Pony looks for calls in it again.
 const STEP: usize = 100;
 
+/// Other data can stand around an answer that is written as data, but not so much of it.
+const MAX_BEHIND_ANSWER: usize = 1_000;
+
 /// Follows one reply.
 #[derive(Default)]
 pub struct Watch<'a> {
@@ -76,10 +80,8 @@ impl<'a> Watch<'a> {
             }
             StreamPart::Text(text) => {
                 self.answer.push_str(text);
-                if self.does_not_wait() {
-                    return Some(Rut::Calls);
-                }
-                self.repeats.add(text).then_some(Rut::Text)
+                let is_repeating = self.repeats.add(text);
+                self.is_over().or(is_repeating.then_some(Rut::Text))
             }
             StreamPart::ToolCall { .. } => {
                 *self = Self::new(self.tools);
@@ -88,11 +90,21 @@ impl<'a> Watch<'a> {
         }
     }
 
-    fn does_not_wait(&mut self) -> bool {
+    /// Whether something came that nothing useful can follow.
+    fn is_over(&mut self) -> Option<Rut> {
         if self.answer.len() < self.looked_at + STEP {
-            return false;
+            return None;
         }
         self.looked_at = self.answer.len();
+        if self.does_not_wait() {
+            return Some(Rut::Calls);
+        }
+        let answered = answer::in_data(&self.answer);
+        let goes_on = |text: String| self.answer.len() > text.len() + MAX_BEHIND_ANSWER;
+        answered.is_some_and(goes_on).then_some(Rut::Text)
+    }
+
+    fn does_not_wait(&mut self) -> bool {
         self.calls = calls_without_wait(&self.answer, self.tools);
         self.calls.is_some()
     }
@@ -114,13 +126,14 @@ impl Watch<'_> {
     /// The answer that the model gave before it began to repeat itself. Some small models do not find the end of
     /// their reply after it, and would do the same in the next try.
     fn answer_before_repeats(&self) -> Option<Message> {
-        let answer = repeats::before(&self.answer);
-        let answer = answer.trim();
-        (answer.len() >= MIN_ANSWER && !self.writes_data()).then(|| Message {
+        let before = repeats::before(&self.answer);
+        let text = match self.writes_data() {
+            true => answer::in_data(&before)?,
+            false => before.trim().to_owned(),
+        };
+        (text.len() >= MIN_ANSWER).then(|| Message {
             role: Role::Assistant,
-            content: vec![Block::Text {
-                text: answer.into(),
-            }],
+            content: vec![Block::Text { text }],
             raw: None,
         })
     }
@@ -169,5 +182,14 @@ mod tests {
             "{\n  \"plan\": \"Read the file and then write the tests for it\",\n  \"steps\": [";
         assert!(watch(plan).is_none());
         assert!(watch(&format!("```json\n{plan}")).is_none());
+        let data = format!("{{\"final_answer\": \"{answer}\",\n");
+        assert_eq!(watch(&data).unwrap().text(), answer);
+        // It goes on with something else each time.
+        let mut watch = Watch::default();
+        let mut add = |text: String| watch.add(&StreamPart::Text(text));
+        assert_eq!(add(data), None);
+        let rut = (0..200).find_map(|i| add(format!("  \"note {i}\": \"All is done\",\n")));
+        assert_eq!(rut, Some(Rut::Text));
+        assert_eq!(watch.usable(Rut::Text).unwrap().0.text(), answer);
     }
 }
