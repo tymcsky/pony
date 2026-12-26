@@ -27,11 +27,21 @@ pub fn note(
     errors.map(|errors| format!("{errors}{again}"))
 }
 
+/// The mistake that the model has left in a file, for a change that could not be made.
+pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String> {
+    let is_broken = context.broken.lock().unwrap().contains(path);
+    is_broken.then(|| note(context, path, None, content))?
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use crate::{edit::WriteFile, read::ReadFile, testing::Project};
+    use crate::{
+        edit::{EditFile, WriteFile},
+        read::ReadFile,
+        testing::Project,
+    };
 
     #[tokio::test]
     async fn a_mistake_is_named_until_it_is_gone() {
@@ -51,6 +61,20 @@ mod tests {
         assert!(
             new.contains("syntax error") && !new.contains("wrong before too"),
             "{new}"
+        );
+
+        // The same again changes nothing, and an edit that fails does not hide it.
+        let same = write("a.js", "f(3;\n").await;
+        assert!(
+            same.contains("nothing changed") && same.contains("syntax error"),
+            "{same}"
+        );
+        let input = json!({"path": "a.js", "old_text": "f(2);", "new_text": "f(3;"});
+        let failed = project.call(&EditFile, input).await;
+        assert!(
+            failed.is_error && failed.text.contains("syntax error"),
+            "{}",
+            failed.text
         );
 
         // Somebody else wrote this one.
