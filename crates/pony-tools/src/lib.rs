@@ -101,6 +101,8 @@ pub struct ToolContext {
     broken: Mutex<HashSet<PathBuf>>,
     /// The names that a change took out of the file that defined them, while others still used them.
     gone: Mutex<BTreeSet<String>>,
+    /// What each file defined before the changes of the model.
+    former: Mutex<HashMap<PathBuf, edit::Former>>,
 }
 
 impl ToolContext {
@@ -120,6 +122,7 @@ impl ToolContext {
             made: Mutex::default(),
             broken: Mutex::default(),
             gone: Mutex::default(),
+            former: Mutex::default(),
         }
     }
 

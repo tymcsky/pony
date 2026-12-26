@@ -16,10 +16,14 @@ mod scopes;
 mod script;
 mod unimported;
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 pub use correct::{Correction, correct};
 pub use script::is_script;
+pub use unimported::correct as add_missing;
 
 use crate::{paths, search};
 
@@ -32,8 +36,8 @@ const MAX_LISTED: usize = 12;
 struct Place {
     /// The path in the project.
     file: String,
-    /// The import to write, if that is certain.
-    line: Option<String>,
+    /// How an import names the file, if that is certain.
+    source: Option<String>,
 }
 
 /// Describes the imports in a file that lead nowhere since a change. Only files below `root` are looked at.
@@ -123,6 +127,31 @@ pub fn copies(root: &Path, path: &Path, code: &str) -> Option<(PathBuf, Vec<Stri
 pub fn can_move(from: &Path, to: &Path) -> bool {
     let both = |is: fn(&Path) -> bool| is(from) && is(to);
     both(python::is_python) || (both(script::is_script) && script::is_module(from))
+}
+
+/// The names that a file uses, but neither defines nor imports. Empty if it cannot be told.
+pub fn unknown(path: &Path, content: &[u8]) -> BTreeSet<String> {
+    let is_known = script::is_script(path) || python::is_python(path);
+    let unknown = is_known.then(|| unimported::unknown(path, content));
+    unknown.flatten().unwrap_or_default()
+}
+
+/// The names that a file defines at its top level, each with the line that starts it.
+pub fn defined_in(path: &Path, content: &[u8]) -> Vec<(String, String)> {
+    let is_known = script::is_script(path) || python::is_python(path);
+    let code = std::str::from_utf8(content).ok().filter(|_| is_known);
+    let pieces = code.and_then(|code| Some((code, pieces::of(path, code)?)));
+    let Some((code, pieces)) = pieces else {
+        return Vec::new();
+    };
+    let names = pieces.into_iter().flat_map(|piece| {
+        let line = piece.first_line(code).to_owned();
+        piece
+            .names
+            .into_iter()
+            .map(move |name| (name, line.clone()))
+    });
+    names.collect()
 }
 
 /// The names that a file of JavaScript or TypeScript makes and exports. Empty for others.

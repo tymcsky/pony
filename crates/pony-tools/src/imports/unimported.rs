@@ -1,9 +1,15 @@
 //! Finds names that a file uses, but neither defines nor imports, although another file of the project has them.
 //! That is no syntax error either, and a program only stops at it once it gets there.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
-use super::{built_in, exports::text, python, script};
+use super::{
+    Correction, Place,
+    bindings::{self, Binding},
+    built_in,
+    exports::text,
+    python, script,
+};
 use crate::syntax;
 
 /// Each of them can take a search through the project.
@@ -25,12 +31,9 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     let unknown = unknown(path, content).unwrap_or_default();
     let unknown = unknown.into_iter().take(MAX_NAMES);
     let errors = unknown.filter_map(|name| {
-        let place = match script::is_script(path) {
-            true => script::place_of(root, path, content, &name),
-            false => python::place_of(root, path, &name),
-        }?;
-        let what = match &place.line {
-            Some(line) => format!("Add this line at the top: {line}"),
+        let place = place_of(root, path, content, &name)?;
+        let what = match &place.source {
+            Some(source) => format!("Add this line at the top: {}", line(path, &name, source)),
             None => "Import it from there.".into(),
         };
         Some(format!(
@@ -41,8 +44,71 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
     errors.collect()
 }
 
+/// The content of a file with the imports that it lacks. `is_sure` says whether a file is the one that the model
+/// means. `None` if there is nothing to add.
+pub fn correct(
+    root: &Path,
+    path: &Path,
+    content: &[u8],
+    is_sure: &dyn Fn(&Path) -> bool,
+) -> Option<Correction> {
+    if !script::is_script(path) && !python::is_python(path) {
+        return None;
+    }
+    let mut code = std::str::from_utf8(content).ok()?.to_owned();
+    let mut added = Vec::new();
+    for name in unknown(path, content)?.into_iter().take(MAX_NAMES) {
+        let Some(place) = place_of(root, path, content, &name) else {
+            continue;
+        };
+        let file = root.join(&place.file);
+        let (true, Some(source)) = (is_sure(&file), place.source) else {
+            continue;
+        };
+        // Two files that import each other can stop while they are loaded.
+        if takes_from(&file, path) {
+            continue;
+        }
+        let new = Binding::new(&name, source, "import");
+        code = bindings::with(path, &code, &new, "");
+        added.push(format!("{name} from \"{}\"", new.source));
+    }
+    (!added.is_empty()).then(|| Correction {
+        content: code.into_bytes(),
+        note: format!(
+            "[This file used names without an import, so Pony added it. Now it takes {}. Leave it like this, \
+             and go on.]\n",
+            added.join(" and ")
+        ),
+    })
+}
+
+/// Whether a file seems to import the other one, which may not be written yet.
+fn takes_from(path: &Path, other: &Path) -> bool {
+    let code = fs::read_to_string(path).unwrap_or_default();
+    let name = other.file_stem().and_then(|name| name.to_str());
+    let is_other = |source: &str| source.split(['/', '.']).any(|part| Some(part) == name);
+    bindings::of(path, &code)
+        .iter()
+        .any(|binding| is_other(&binding.source))
+}
+
+fn place_of(root: &Path, path: &Path, content: &[u8], name: &str) -> Option<Place> {
+    match script::is_script(path) {
+        true => script::place_of(root, path, content, name),
+        false => python::place_of(root, path, name),
+    }
+}
+
+fn line(path: &Path, name: &str, source: &str) -> String {
+    match script::is_script(path) {
+        true => format!("import {{ {name} }} from \"{source}\";"),
+        false => format!("from {source} import {name}"),
+    }
+}
+
 /// `None` if the file can have names that are not in its text.
-fn unknown(path: &Path, content: &[u8]) -> Option<BTreeSet<String>> {
+pub fn unknown(path: &Path, content: &[u8]) -> Option<BTreeSet<String>> {
     let known = match script::is_script(path) {
         true => built_in::IN_SCRIPTS,
         false => built_in::IN_PYTHON,
@@ -112,6 +178,7 @@ fn role_in_script(parent: &str, field: Option<&str>) -> Role {
         (
             "arguments"
             | "array"
+            | "augmented_assignment_expression"
             | "await_expression"
             | "binary_expression"
             | "call_expression"
@@ -128,7 +195,8 @@ fn role_in_script(parent: &str, field: Option<&str>) -> Role {
             | "spread_element"
             | "subscript_expression"
             | "template_substitution"
-            | "ternary_expression",
+            | "ternary_expression"
+            | "update_expression",
             _,
         )
         | ("arrow_function", Some("body"))
