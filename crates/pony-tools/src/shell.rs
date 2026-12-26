@@ -17,7 +17,7 @@ use crate::{
     downloads::Downloads,
     foreground::{self, Waited},
     hang::{self, Watch},
-    imports, missing, outcome, parse, pipes,
+    imports, missing, named_lines, outcome, parse, pipes,
     process::End,
     screen, sign_in,
 };
@@ -719,7 +719,8 @@ impl Action for Run {
             end_line(&mut text);
         }
         let hint = hint(&text);
-        ToolOutput::error(text + &note + &hint + &changes)
+        let lines = named_lines::shown(context, &text).unwrap_or_default();
+        ToolOutput::error(text + &note + &lines + &hint + &changes)
     }
 }
 

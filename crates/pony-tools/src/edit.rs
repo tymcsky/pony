@@ -14,6 +14,10 @@ use crate::{
     Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
 };
 
+pub use gone::Replaced;
+
+mod gone;
+mod merge;
 mod mistakes;
 mod nearly;
 
@@ -113,7 +117,16 @@ impl Tool for EditFile {
         if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
         }
-        let after = replace(text, &input).map_err(|error| {
+        let after = replace(text, &input).or_else(|error| {
+            let mut replaced = context.replaced.lock().unwrap();
+            match replaced.get_mut(&path) {
+                Some(replaced) => replaced
+                    .instead(text, &input.old_text, |before| replace(before, &input))
+                    .map_err(|why| error + why),
+                None => Err(error),
+            }
+        });
+        let after = after.map_err(|error| {
             let open = mistakes::open(context, &path, &before);
             error + &open.map_or_else(String::new, |open| format!("\n{open}"))
         })?;
@@ -283,6 +296,7 @@ impl Action for Change {
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
+            result.push_str(&gone::note(&self.path, before, &self.after).unwrap_or_default());
         }
         let before = self.before.as_deref();
         if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {

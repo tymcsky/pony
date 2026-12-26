@@ -74,6 +74,10 @@ sees short texts at once and reads the others when it needs them. Of a PDF, it g
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
+If code changed and the tests of the project did not run after that, Pony sends the model back once to run
+them. It does the same if they failed and the answer does not say so. This works for projects in JavaScript,
+TypeScript, Python, Rust and Go whose tests Pony can find.
+
 Before Pony ends work that changed files, it compares the result with your whole request, in a request
 to the model that does not know the conversation. This request also shows all that changed in the files, so
 that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
@@ -399,8 +403,9 @@ the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
 
 The Android app shows the sessions of your computer. You can start one in a folder that already has a
 session, read along, answer, allow or refuse what the agent asks, stop it, and look at the changes and
-files. It tells you when an agent needs you or is done. All work stays on the computer, which has to be
-on and [awake](#keep-the-computer-awake).
+files. It tells you when an agent needs you or is done. Its settings also start and stop the
+[local models](#local-models) that you have set up on the computer. All work stays on the computer, which
+has to be on and [awake](#keep-the-computer-awake).
 
 1. Install the APK from the [latest release](https://github.com/tymcsky/pony/releases/latest) on the phone, or
    build it as [apps/android](apps/android) says.
@@ -417,9 +422,9 @@ or an open port. They talk directly if they can. If the network does not allow t
 iroh's makers passes the data on. It is encrypted between the two devices, so a relay sees their
 addresses and the times, but not the content. `PONY_RELAY` names a relay of your own.
 
-A phone can do nothing else on the computer: it cannot change settings, trust a project, open a
-terminal, edit files or pair another phone. But what it asks the agent to do runs with the permissions
-of that session, so treat a paired phone like a key.
+A phone can do nothing else on the computer: it cannot change settings, add models, trust a project,
+open a terminal, edit files or pair another phone. But what it asks the agent to do runs with the
+permissions of that session, so treat a paired phone like a key.
 
 To save the battery, the app is only connected while you look at it or while an agent works, for up to
 an hour. Otherwise it looks about every 15 minutes, so news about work that began at the computer can be

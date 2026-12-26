@@ -10,6 +10,7 @@ mod ask;
 mod background;
 mod downloads;
 mod edit;
+mod errors_in;
 mod foreground;
 mod github;
 mod hang;
@@ -17,8 +18,10 @@ mod imports;
 mod input;
 mod kept;
 mod missing;
+mod named_lines;
 pub mod names;
 mod outcome;
+mod overview;
 mod passages;
 pub mod paths;
 mod pipes;
@@ -38,6 +41,7 @@ mod web_search;
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -56,6 +60,7 @@ pub use app::NAMES as APP_TOOLS;
 pub use background::{Background, JobOutput, JobSummary};
 pub use input::parse;
 pub use kept::{clip_and_keep, keep};
+pub use overview::overview;
 pub use pony_apps::find_browser;
 pub use pony_sandbox::{Keeps, Sandbox, check_host};
 pub use read::Attached;
@@ -83,6 +88,8 @@ pub struct ToolContext {
     max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// What the last change of a tool replaced in each file.
+    replaced: Mutex<HashMap<PathBuf, edit::Replaced>>,
     /// The files that were not there before a tool wrote them.
     made: Mutex<HashSet<PathBuf>>,
     /// The files in which the last change of a tool left a mistake.
@@ -102,6 +109,7 @@ impl ToolContext {
             sees: AtomicBool::new(false),
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
+            replaced: Mutex::default(),
             made: Mutex::default(),
             broken: Mutex::default(),
         }
@@ -151,7 +159,11 @@ impl ToolContext {
         if is_new {
             self.made.lock().unwrap().insert(path.into());
         }
-        self.seen.lock().unwrap().insert(path.into(), bytes);
+        let before = self.seen.lock().unwrap().insert(path.into(), bytes);
+        if let Some(before) = before {
+            let replaced = edit::Replaced::new(before);
+            self.replaced.lock().unwrap().insert(path.into(), replaced);
+        }
     }
 
     /// The files that are still as the model last saw them.
@@ -359,11 +371,8 @@ pub fn clip(text: &str, max: usize) -> String {
     clip_with(text, max, "")
 }
 
-/// The same with a remark at the place where something is missing.
-fn clip_with(text: &str, max: usize, remark: &str) -> String {
-    if text.len() <= max {
-        return text.into();
-    }
+/// What is left out of a text that is too long. The end of an output says more than its start.
+fn middle(text: &str, max: usize) -> Range<usize> {
     let mut head = max / 3;
     while !text.is_char_boundary(head) {
         head -= 1;
@@ -372,6 +381,18 @@ fn clip_with(text: &str, max: usize, remark: &str) -> String {
     while !text.is_char_boundary(tail) {
         tail += 1;
     }
+    head..tail
+}
+
+/// The same with a remark at the place where something is missing.
+fn clip_with(text: &str, max: usize, remark: &str) -> String {
+    if text.len() <= max {
+        return text.into();
+    }
+    let Range {
+        start: head,
+        end: tail,
+    } = middle(text, max);
     let left_out = tail - head;
     format!(
         "{}\n\n[{left_out} bytes left out{remark}]\n\n{}",
