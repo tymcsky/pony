@@ -93,6 +93,9 @@ pub struct Steer {
     pub asked_about_mistakes: bool,
     /// The same for code that is in the project twice.
     pub asked_about_copies: bool,
+    /// The files that the person named in this request and that were not there. The model hears once if it
+    /// wants to end without them.
+    pub not_there: Vec<String>,
     nudges: u32,
     /// Whether the next reply has to be a call, because the model only wrote about one.
     pub must_call: bool,
@@ -222,6 +225,7 @@ impl Steer {
             self.checks = Checks::default();
             self.tests_run = TestsRun::default();
             (self.asked_about_mistakes, self.asked_about_copies) = (false, false);
+            self.not_there.clear();
         }
         self.listed = false;
         // More about the same request does not end the review.

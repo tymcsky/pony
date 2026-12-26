@@ -64,7 +64,7 @@ pub use app::NAMES as APP_TOOLS;
 pub use background::{Background, JobOutput, JobSummary};
 pub use input::parse;
 pub use kept::{clip_and_keep, keep};
-pub use named::{named_files, shown};
+pub use named::{Named, named_files, shown};
 pub use overview::overview;
 pub use pony_apps::find_browser;
 pub use pony_sandbox::{Keeps, Sandbox, check_host};
