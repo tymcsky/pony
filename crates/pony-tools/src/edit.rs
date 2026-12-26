@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths, syntax,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, imports, missing, parse,
+    paths, syntax,
 };
 
 mod nearly;
@@ -278,7 +279,10 @@ impl Action for Change {
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
         }
-        if let Some(errors) = syntax::new_errors(&self.path, self.before.as_deref(), &self.after) {
+        let before = self.before.as_deref();
+        let errors = syntax::new_errors(&self.path, before, &self.after)
+            .or_else(|| imports::new_errors(&context.root, &self.path, before, &self.after));
+        if let Some(errors) = errors {
             result.push('\n');
             result.push_str(&errors);
         }
