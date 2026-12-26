@@ -24,8 +24,12 @@ impl Exports {
         if path.metadata().ok()?.len() > syntax::MAX_BYTES as u64 {
             return None;
         }
-        let content = std::fs::read(path).ok()?;
-        let (tree, code) = syntax::parse(path, &content)?;
+        Self::in_text(path, &std::fs::read(path).ok()?)
+    }
+
+    /// Like [`Exports::of`], for a content that the file may not have any more.
+    pub fn in_text(path: &Path, content: &[u8]) -> Option<Self> {
+        let (tree, code) = syntax::parse(path, content)?;
         if tree.root_node().has_error() {
             return None;
         }
@@ -67,6 +71,12 @@ impl Exports {
     /// Whether the name is made in this file. One that is only passed on may be so by mistake.
     pub fn makes(&self, name: &str) -> bool {
         self.own.contains(name)
+    }
+
+    /// All that this file makes itself, apart from the default export, which has no name.
+    pub fn into_own(self) -> Vec<String> {
+        let names = self.own.into_iter();
+        names.filter(|name| name != "default").collect()
     }
 
     pub fn list(&self) -> Option<String> {

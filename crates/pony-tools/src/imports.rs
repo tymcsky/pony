@@ -41,6 +41,13 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
     ))
 }
 
+/// The names that a file of JavaScript or TypeScript makes and exports. Empty for others.
+pub fn made(path: &Path, content: &[u8]) -> Vec<String> {
+    let exports = script::is_script(path).then(|| exports::Exports::in_text(path, content));
+    let names = exports.flatten().map(exports::Exports::into_own);
+    names.unwrap_or_default()
+}
+
 /// What to tell the model if the output of a command says that a name cannot be imported. Small models then
 /// doubt the way in which the language does imports, and do not look at the file.
 pub fn hint(root: &Path, output: &str) -> Option<String> {

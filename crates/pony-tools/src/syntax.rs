@@ -84,6 +84,8 @@ pub fn definitions(path: &Path, text: &[u8]) -> Vec<String> {
     };
     let mut cursor = tree.walk();
     let parts = tree.root_node().named_children(&mut cursor);
+    // An import has a name too, but that is made elsewhere.
+    let parts = parts.filter(|part| !part.kind().starts_with("import"));
     let names = parts.filter_map(|part| {
         // `export` and decorators stand around what they are for.
         let inner = ["declaration", "definition"];
@@ -176,7 +178,7 @@ mod tests {
             ),
             (
                 "a.py",
-                "@x\ndef a():\n    def inner(): pass\nclass B: pass\n",
+                "from x import y\n@x\ndef a():\n    def inner(): pass\nclass B: pass\n",
                 vec!["a", "B"],
             ),
             ("a.rs", "pub fn a() {}\nstruct B;\n", vec!["a", "B"]),
