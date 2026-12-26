@@ -6,7 +6,7 @@ use pony_protocol::{
     model::{Block, ToolUse},
     new_id,
 };
-use pony_tools::{Access, Prepared, Running, ToolOutput, clip, names};
+use pony_tools::{Access, Prepared, Running, ToolOutput, clip, escapes, names};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -35,6 +35,7 @@ impl Worker {
         };
         let mut input = call.input.clone();
         names::fields(name, &mut input);
+        escapes::restore(name, &mut input);
         Call {
             id: call.id.into(),
             name: name.into(),

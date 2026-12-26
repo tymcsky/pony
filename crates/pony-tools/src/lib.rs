@@ -12,6 +12,7 @@ mod background;
 mod downloads;
 mod edit;
 mod errors_in;
+pub mod escapes;
 pub mod examples;
 mod failing;
 mod foreground;
