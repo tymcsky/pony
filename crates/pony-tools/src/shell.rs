@@ -731,6 +731,9 @@ impl Action for Run {
         }
         let hint = hint(&text);
         let lines = named_lines::shown(context, &text).unwrap_or_default();
+        if !lines.is_empty() {
+            *context.failure.lock().unwrap() = Some(text.clone() + &lines);
+        }
         ToolOutput::error(text + &note + &lines + &hint + &changes)
     }
 }

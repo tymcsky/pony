@@ -114,6 +114,8 @@ pub struct ToolContext {
     gone: Mutex<BTreeSet<String>>,
     /// What each file defined before the changes of the model.
     former: Mutex<HashMap<PathBuf, edit::Former>>,
+    /// What the last command that failed in code of the project printed, until a tool changes a file.
+    failure: Mutex<Option<String>>,
 }
 
 impl ToolContext {
@@ -154,6 +156,7 @@ impl ToolContext {
             broken: Mutex::default(),
             gone: Mutex::default(),
             former: Mutex::default(),
+            failure: Mutex::default(),
         }
     }
 
@@ -205,6 +208,9 @@ impl ToolContext {
 
     /// Notes what a tool wrote. `is_new` says that there was no such file before.
     fn mark_written(&self, path: &Path, bytes: Vec<u8>, is_new: bool) {
+        if self.seen.lock().unwrap().get(path) != Some(&bytes) {
+            *self.failure.lock().unwrap() = None;
+        }
         if is_new {
             self.made.lock().unwrap().insert(path.into());
         }
