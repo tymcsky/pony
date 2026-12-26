@@ -60,6 +60,17 @@ fn rescaled(found: &[&str], old: &[&str], new: &str) -> Option<String> {
         let times = wants.len() / wanted_step.len();
         (wants == wanted_step.repeat(times)).then(|| step.repeat(times))
     };
+    // A line can go further in by some spaces, to stand below a part of the one above it.
+    let rescaled_line = |line: &str| {
+        let wants = indentation(line);
+        let aligned = wants.len() - wants.trim_end_matches(' ').len();
+        let extra = match wanted_step.contains(' ') {
+            true => wants.len() % wanted_step.len(),
+            false => aligned,
+        };
+        let (steps, rest) = line.split_at_checked(wants.len() - extra)?;
+        rescale(steps).map(|steps| steps + rest)
+    };
     if !pairs
         .iter()
         .all(|(has, wants)| rescale(wants).as_deref() == Some(has))
@@ -71,8 +82,7 @@ fn rescaled(found: &[&str], old: &[&str], new: &str) -> Option<String> {
         if line.trim().is_empty() {
             text.push_str(line);
         } else {
-            text.push_str(&rescale(indentation(line))?);
-            text.push_str(line.trim_start());
+            text.push_str(&rescaled_line(line)?);
         }
     }
     Some(text)
@@ -134,6 +144,11 @@ mod tests {
         assert_eq!(fitted(&found, &old, new).unwrap(), expected);
         let old = ["fn a() {\n", "    b();\n", "}\n"];
         let new = "fn a() {\n    if c {\n        b();\n    }\n}";
+        assert_eq!(fitted(&found, &old, new).unwrap(), expected);
+
+        let new = "fn a() {\n\tb(c\n\t\t  ? 1\n\t\t  : 2);\n}";
+        let expected = "fn a() {\n  b(c\n      ? 1\n      : 2);\n}";
+        let old = ["fn a() {\n", "\tb();\n", "}\n"];
         assert_eq!(fitted(&found, &old, new).unwrap(), expected);
 
         // A line without indentation shows no step.
