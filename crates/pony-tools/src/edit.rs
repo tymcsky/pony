@@ -30,6 +30,7 @@ mod merge;
 pub mod mistakes;
 mod nearly;
 mod no_old_text;
+mod same;
 pub mod several;
 mod split_off;
 mod taken_out;
@@ -172,6 +173,7 @@ impl Tool for EditFile {
                 None => Err(error),
             }
         });
+        let is_same = input.old_text == input.new_text;
         let after = after.or_else(|error| {
             // The same change again, so it is time to correct what is wrong with it.
             let new = input.new_text.trim();
@@ -179,8 +181,11 @@ impl Tool for EditFile {
             if is_there && mistakes::correct(context, &path, Some(&before), &before).is_some() {
                 return Ok(text.to_owned());
             }
-            let open = mistakes::open(context, &path, &before);
-            Err(error + &open.map_or_else(String::new, |open| format!("\n{open}")))
+            Err(match mistakes::open(context, &path, &before) {
+                Some(open) => format!("{error}\n{open}"),
+                None if is_same => same::answer(context, &name),
+                None => error,
+            })
         })?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
