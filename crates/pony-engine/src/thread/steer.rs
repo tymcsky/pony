@@ -3,6 +3,7 @@
 
 mod checks;
 mod circles;
+mod ending;
 mod lookup;
 mod request;
 mod shown;
@@ -21,6 +22,7 @@ use super::question::asks_person;
 use checks::Checks;
 use circles::Circles;
 pub use circles::Done;
+use ending::{announces, is_written_call};
 use lookup::Lookup;
 use request::Request;
 use shown::Shown;
@@ -460,6 +462,11 @@ impl Steer {
         Course::Fine
     }
 
+    /// Whether the person may want such an answer.
+    fn wants_json(&self) -> bool {
+        self.request.text().to_lowercase().contains("json")
+    }
+
     /// What to tell a model that stopped without a call although it does not seem to be done.
     /// `app` is what the model could open.
     pub fn nudge(&mut self, text: &str, cut_off: bool, app: App) -> Option<String> {
@@ -477,6 +484,9 @@ impl Steer {
         } else if asks_person(text) {
             // It waits for the person.
             return None;
+        } else if is_written_call(text) && !self.wants_json() {
+            "You wrote your next steps as text, so nothing ran, and the person cannot use such an \
+             answer. Do not write JSON. Call the tools themselves now, beginning with the first step."
         } else if announces(text) {
             "You said what you would do next, but did not do it. Do it now by calling the tool. If \
              you are done, give your final answer instead."
@@ -512,76 +522,11 @@ fn hash(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// Whether an answer ends by saying what comes next, such as "Now let me read the parser:".
-fn announces(text: &str) -> bool {
-    const STARTS: [&str; 7] = [
-        "let me ",
-        "let's ",
-        "i'll ",
-        "i will ",
-        "i'm going to ",
-        "i am going to ",
-        "i need to ",
-    ];
-    const LEAD_INS: [&str; 7] = ["now", "next", "first", "then", "so", "ok", "okay"];
-    /// These offer something, or leave the next step to the person.
-    const OFFERS: [&str; 8] = [
-        "let me know",
-        " if you",
-        " when you",
-        " once you",
-        " after you",
-        " until you",
-        " wait ",
-        " you to ",
-    ];
-
-    let line = text.lines().rev().find(|line| !line.trim().is_empty());
-    let line = line.unwrap_or_default().trim().to_lowercase();
-    let line = line.replace('’', "'");
-    let ends = [". ", "! ", "? "].iter().filter_map(|end| line.rfind(end));
-    let mut last = line[ends.max().map_or(0, |end| end + 2)..].trim();
-    if last.ends_with('?') || OFFERS.iter().any(|offer| last.contains(offer)) {
-        return false;
-    }
-    while let Some((word, rest)) = last.split_once(' ') {
-        if !LEAD_INS.contains(&word.trim_end_matches(',')) {
-            break;
-        }
-        last = rest;
-    }
-    STARTS.iter().any(|start| last.starts_with(start))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn an_announced_step_is_told_from_an_answer() {
-        for text in [
-            "Let me look at the parser:",
-            "The gate is fine. Now let me check the sandbox.",
-            "I found two files.\n\nNext, I’ll read `turn.rs`.",
-            "OK, I need to see the tests first.",
-        ] {
-            assert!(announces(text), "{text}");
-        }
-        for text in [
-            "The bug is in `turn.rs`:12.",
-            "Fixed. Let me know what you think.",
-            "I'll wait for your answer.",
-            "I will change it if you agree.",
-            "Should I go on? Let me ask: do you want both?",
-            "Let me explain. The parser reads one line at a time.",
-            "These files changed:\n- a.rs\n- b.rs",
-            "",
-        ] {
-            assert!(!announces(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_result_that_came_before_is_replaced() {
@@ -703,6 +648,18 @@ mod tests {
         assert_eq!(steer.after_calls(), Course::Fine);
         steer.start_turn(false);
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
+    }
+
+    #[test]
+    fn a_call_written_as_text_leads_to_a_note() {
+        let call = r#"{"commands": [{"action": "ls"}]}"#;
+        let mut steer = Steer::default();
+        steer.asked("Fix the bug");
+        let note = steer.nudge(call, false, App::None);
+        assert!(note.unwrap().contains("nothing ran"));
+        let mut steer = Steer::default();
+        steer.asked("Answer with JSON that lists the commands");
+        assert_eq!(steer.nudge(call, false, App::None), None);
     }
 
     #[test]
