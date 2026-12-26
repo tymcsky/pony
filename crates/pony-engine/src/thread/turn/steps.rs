@@ -65,7 +65,10 @@ impl Worker {
     /// The lines that ran in the tests that failed, with their values.
     async fn show_steps(&mut self, cancel: &CancellationToken) -> Option<String> {
         let (command, output) = self.steps.failed.take()?;
-        if !self.can_test() || !self.may_run_aside(&command, cancel).await {
+        if !self.config.finish_check
+            || !self.can_test()
+            || !self.may_run_aside(&command, cancel).await
+        {
             return None;
         }
         let message = "Running the failed tests step by step".to_owned();

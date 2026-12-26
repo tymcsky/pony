@@ -75,12 +75,20 @@ short files of the project at once if your message names them and Pony may read 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
+The model sees which files your project has, and the content of those that you name. If the whole project has at most
+8 files with 6,000 bytes together, it sees all of them at the start.
+
 If your request is about tests that fail, or begins with a command for tests, such as "Run `npm test`", Pony runs
 them before the model says anything, if that needs no permission from you.
 
 If tests of a project in JavaScript, TypeScript, Python, Ruby, PHP or Go fail after a change, Pony runs them once
 more on a copy of the files as they were before your request, and tells the model which of them failed there too. It
 leaves this out if it takes longer than a minute, or if it would need a permission from you.
+
+If tests in JavaScript, TypeScript or Python fail, Pony also runs them once more, step by step, and shows the model
+which lines ran and which values they read. A small model otherwise works that out in its head, and is often wrong.
+Pony uses the debugger that is part of Node and Python, so nothing in your project changes. It does this again only
+after the code changed, for 30 seconds at most, and only if the tests need no permission from you.
 
 If code changed and the tests of the project did not run after that, Pony runs them itself before the end, if
 that needs no permission from you, and sends the model back if they fail. Otherwise it asks the model once to run
