@@ -173,6 +173,7 @@ impl Provider for OpenAi {
             for (name, value) in request.tuning.for_llama() {
                 body[name.as_str()] = value;
             }
+            request.demand_call(&mut body, "required".into());
         }
         let mut response = self.answer(&request, body).await?;
         let mut reply = Reply::default();

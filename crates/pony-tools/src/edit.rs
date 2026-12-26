@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths, syntax,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths, syntax,
 };
 
 mod nearly;
@@ -101,8 +101,11 @@ impl Tool for EditFile {
                 (path, name)
             }
         };
-        let before = existing(&path, &name)?
-            .ok_or_else(|| format!("{name} does not exist. Use write_file."))?;
+        let before = existing(&path, &name)?.ok_or_else(|| {
+            let instead = missing::same_name(context, &path);
+            let instead = instead.unwrap_or_else(|| "Use write_file for a new file.".into());
+            format!("{name} does not exist. {instead}")
+        })?;
         let text =
             std::str::from_utf8(&before).map_err(|_| format!("{name} is not UTF-8 text."))?;
         let seen = context.was_seen(&path, &before);

@@ -3,7 +3,10 @@
 use pony_protocol::model::{Block, Message, Role};
 use pony_providers::{ErrorKind, ProviderError, StreamPart};
 
-use super::{repeats::Repeats, rethinking::Rethinking};
+use super::{
+    repeats::{self, Repeats},
+    rethinking::Rethinking,
+};
 
 const DECIDE: &str = "<note>\nYou went over the same thoughts again and again, so your thinking was \
                       stopped. Do not weigh it up once more. Take the simplest option that does what was \
@@ -40,6 +43,8 @@ impl Rut {
 pub struct Watch {
     repeats: Repeats,
     thoughts: Rethinking,
+    /// What the model wrote as its answer.
+    answer: String,
 }
 
 impl Watch {
@@ -51,12 +56,34 @@ impl Watch {
                 }
                 self.thoughts.add(text).then_some(Rut::Thoughts)
             }
-            StreamPart::Text(text) => self.repeats.add(text).then_some(Rut::Text),
+            StreamPart::Text(text) => {
+                self.answer.push_str(text);
+                self.repeats.add(text).then_some(Rut::Text)
+            }
             StreamPart::ToolCall { .. } => {
                 *self = Self::default();
                 None
             }
         }
+    }
+}
+
+/// The least that counts as an answer.
+const MIN_ANSWER: usize = 40;
+
+impl Watch {
+    /// The answer that the model gave before it began to repeat itself. Some small models do not find the end of
+    /// their reply after it, and would do the same in the next try.
+    pub fn answer_before_repeats(&self) -> Option<Message> {
+        let answer = repeats::before(&self.answer);
+        let answer = answer.trim();
+        (answer.len() >= MIN_ANSWER).then(|| Message {
+            role: Role::Assistant,
+            content: vec![Block::Text {
+                text: answer.into(),
+            }],
+            raw: None,
+        })
     }
 }
 
@@ -70,5 +97,26 @@ pub fn tell(messages: &mut Vec<Message>) {
         Some(last) if last.content.contains(&note) => {}
         Some(last) if last.role == Role::User => last.content.push(note),
         _ => messages.push(Message::user(vec![note])),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_with_repeats_behind_it_still_counts() {
+        let answer = "The last page was missing, because the number of pages was rounded down.";
+        let watch = |start: &str| {
+            let mut watch = Watch::default();
+            let mut texts = std::iter::once(start).chain(std::iter::repeat("\n\nAll done now."));
+            while watch
+                .add(&StreamPart::Text(texts.next().unwrap().into()))
+                .is_none()
+            {}
+            watch.answer_before_repeats()
+        };
+        assert_eq!(watch(answer).unwrap().text(), answer);
+        assert!(watch("Hm.").is_none());
     }
 }

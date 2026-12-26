@@ -687,10 +687,10 @@ impl Agents {
             Some(copy) => (&copy.files.root, &copy.sandbox),
             None => (&base.root, &base.sandbox),
         };
-        let contained = sandbox.as_ref().is_some_and(|s| s.keeps_in_project());
+        let keeps = sandbox.as_ref().map(|sandbox| sandbox.keeps());
         let gate = base.gate.for_agent(read_only);
         let gate = gate
-            .with_contained(contained)
+            .with_kept(keeps.unwrap_or_default())
             .with_sandbox(sandbox.is_some());
         let context = ToolContext::new(root.clone(), base.shell.clone(), base.hidden_env.clone());
         let config = ThreadConfig {
