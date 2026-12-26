@@ -8,7 +8,7 @@ use super::{
     Place,
     correct::{Wrong, only_file},
     exports::{Exports, children, quoted, text},
-    other_file,
+    of_itself, other_file,
 };
 use crate::syntax;
 
@@ -80,6 +80,9 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
                     " {other} does. Take {name} out of that line, and add this one: \
                      {verb} {{ {name} }} from \"{source}\";"
                 ),
+                None if of_itself::is_itself(root, path, &source) => {
+                    format!(" It is this file itself. Define {name} here, or take the import out.")
+                }
                 None => what_else(&exports),
             };
             errors.push(format!("\"{source}\" {what}.{hint}"));
@@ -420,6 +423,16 @@ mod tests {
         let error = check(&[MEAN, MEDIAN, index], "test/median.test.js", text).unwrap();
         assert!(
             error.contains("does not export median. src/median.js does."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_import_from_the_file_itself_is_named() {
+        let text = "import { gone } from './shop.js';\nexport const cost = gone;\n";
+        let error = check(&[("shop.js", "export const cost = 1;\n")], "shop.js", text).unwrap();
+        assert!(
+            error.contains("It is this file itself. Define gone here"),
             "{error}"
         );
     }

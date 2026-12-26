@@ -100,9 +100,10 @@ pub fn correct(
     after: &[u8],
 ) -> Option<Correction> {
     let mut all: Option<Correction> = None;
-    let steps: [&Step; 5] = [
+    let steps: [&Step; 6] = [
         &|content| correct_signs(context, path, before, content),
         &|content| imports::node::correct(&context.root, path, content),
+        &|content| correct_imports(context, path, content, imports::without_itself),
         &|content| correct_imports(context, path, content, imports::correct_paths),
         &|content| correct_imports(context, path, content, imports::correct),
         &|content| correct_imports(context, path, content, imports::add_missing),
