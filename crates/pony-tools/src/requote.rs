@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::{Shell, ShellKind, syntax::count_errors};
+use crate::{Shell, ShellKind, imports::is_script, syntax::count_errors};
 
 pub const NOTE: &str = "\n[The code in this command had the same quotes inside that are around it, and the shell \
                         would have ended it there. Pony escaped them.]";
@@ -40,6 +40,12 @@ pub fn requoted(command: &str, shell: &Shell) -> Option<String> {
     };
     let (before, after) = (&command[..start - 1], &command[end + 1..]);
     Some(format!("{before}'{escaped}'{after}"))
+}
+
+/// Where the code for Node begins in a command that has some.
+pub fn start_of_script(command: &str) -> Option<usize> {
+    let (start, _, file) = code_start(command)?;
+    is_script(Path::new(file)).then_some(start)
 }
 
 /// Where the code of a command begins, the quote in front of it, and the name of a file in its language.

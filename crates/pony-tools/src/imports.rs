@@ -4,6 +4,7 @@
 pub mod bindings;
 mod built_in;
 mod correct;
+pub mod endings;
 mod exports;
 pub mod loose;
 pub mod mentioned;

@@ -36,6 +36,7 @@ mod process;
 mod read;
 mod relocate;
 mod rename;
+mod repaired;
 mod requote;
 mod retyped;
 mod review;
