@@ -183,7 +183,8 @@ if the sandbox keeps it from changing or sending anything outside the project, a
 refuses a call that deletes something for good, pushes, publishes, changes something outside the project,
 could send data away, or is not what you asked for, and also if the check gives no clear answer twice. The
 agent then goes on without it, and says in its answer what it left out. If you tell it to do that after all, the
-check takes this into account. What only you may allow is refused without a check: calls that one of your `ask`
+check takes this into account. A command that it does not let out of the sandbox runs inside instead, if it would be
+allowed there. What only you may allow is refused without a check: calls that one of your `ask`
 rules names, and access to files that usually hold secrets, `.git` and `.pony`. For those, choose another mode. The
 [project's folders](#projects) for downloaded tools and artifacts are open to the agent, and so is what programs
 printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. Pony still passes

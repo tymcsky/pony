@@ -1000,6 +1000,8 @@ mod copy_tests;
 #[cfg(test)]
 mod finish_tests;
 #[cfg(test)]
+mod inside_tests;
+#[cfg(test)]
 mod lookup_tests;
 #[cfg(test)]
 mod loop_tests;
