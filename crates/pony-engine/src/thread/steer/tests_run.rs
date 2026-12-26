@@ -55,8 +55,12 @@ impl TestsRun {
                 }
             }
             "rename" if !call.failed => {
-                // The result names each line that changed, with its file in front.
-                let paths = call.text.lines().filter_map(|line| line.split_once(':'));
+                // Below its heading, the result names each line that changed, with its file in front.
+                let paths = call
+                    .text
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| line.split_once(':'));
                 let mut paths = paths.map(|(path, _)| path);
                 if let Some(path) = paths.find(|path| is_code(path) && !is_only_seen(path)) {
                     self.changed = Some(path.to_owned());
