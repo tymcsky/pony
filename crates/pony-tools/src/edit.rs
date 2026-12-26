@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, imports::moved_out, missing,
+    parse, paths,
 };
 
 pub use gone::Replaced;
@@ -350,11 +351,11 @@ impl Action for Change {
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
-            // Both would say that a name is gone, and this one knows if that is a problem.
-            let note = match left::note(context, &self.path, before, &self.after).await {
-                None => gone::note(&self.path, before, &self.after),
-                left => left,
-            };
+            // All would say that a name is gone, and the first ones know if that is a problem.
+            let note = left::note(context, &self.path, before, &self.after)
+                .await
+                .or_else(|| moved_out::note(&context.root, &self.path, before, &self.after))
+                .or_else(|| gone::note(&self.path, before, &self.after));
             result.push_str(&note.unwrap_or_default());
         } else {
             let note = copied::note(context, &self.path, &self.after).await;
