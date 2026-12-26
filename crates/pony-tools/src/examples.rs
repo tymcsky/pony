@@ -3,6 +3,7 @@
 
 mod found;
 mod literal;
+mod other_values;
 mod script;
 
 use std::{
@@ -12,7 +13,10 @@ use std::{
 
 use tokio_util::sync::CancellationToken;
 
-pub use self::found::{Example, all as in_request};
+pub use self::{
+    found::{Example, all as in_request},
+    other_values::others,
+};
 use crate::{
     ToolContext,
     aside::run_aside,

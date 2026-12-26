@@ -674,7 +674,7 @@ impl Worker {
                 let turn_id = &self.history.turn_id;
                 self.looks.begin_request(self.messages.len(), turn_id);
                 self.compiler = Compiler::default();
-                self.examples = Examples::of(&asked);
+                self.examples.begin_request(&asked);
                 self.before = Before::default();
                 self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
