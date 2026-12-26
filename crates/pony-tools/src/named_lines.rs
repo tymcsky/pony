@@ -1,7 +1,7 @@
 //! Shows the lines of code that the output of a failed command only names by number. A model remembers a test
 //! file roughly, so it takes `a.test.js:13` for the line that it finds most likely, and fixes the wrong thing.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use crate::{ToolContext, clip, paths};
 
@@ -22,13 +22,14 @@ const OF_OTHERS: [&str; 6] = [
 /// The lines of the project's files that an output names, if it does not show them itself.
 pub fn shown(context: &ToolContext, output: &str) -> Option<String> {
     let mut found: Vec<String> = Vec::new();
-    for (path, number) in output.lines().flat_map(places) {
+    for (path, number, _) in output.lines().flat_map(places) {
         if found.len() == MAX_LINES {
             break;
         }
-        let Some((name, line)) = line_of(context, path, number) else {
+        let Some((path, line)) = line_of(context, path, number) else {
             continue;
         };
+        let name = paths::display(&context.root, &path);
         let entry = format!("{name}:{number}: {}", clip(line.trim(), LINE_BYTES));
         if !output.contains(line.trim()) && !found.contains(&entry) {
             found.push(entry);
@@ -42,8 +43,31 @@ pub fn shown(context: &ToolContext, output: &str) -> Option<String> {
     })
 }
 
-/// The files with line numbers in a line of an output: `a.js:3:5`, `a.ts(3,5)` or `File "a.py", line 3`.
-fn places(line: &str) -> Vec<(&str, usize)> {
+/// The places in code of the project that an output names, in its order.
+pub fn in_project(context: &ToolContext, output: &str) -> impl Iterator<Item = Named> {
+    let places = output.lines().flat_map(places);
+    places.filter_map(|(path, number, column)| {
+        let (path, text) = line_of(context, path, number)?;
+        Some(Named {
+            path,
+            number,
+            column,
+            text,
+        })
+    })
+}
+
+/// A line of the project that an output names.
+pub struct Named {
+    pub path: PathBuf,
+    pub number: usize,
+    /// Counts from 1, and is 0 if the output does not say it.
+    pub column: usize,
+    pub text: String,
+}
+
+/// The files with line numbers, and columns or 0, in a line of an output: `a.js:3:5`, `a.ts(3,5)` or `File "a.py", line 3`.
+fn places(line: &str) -> Vec<(&str, usize, usize)> {
     const PYTHON: &str = "\", line ";
     let mut places = Vec::new();
     for (at, sign) in line.match_indices([':', '(']) {
@@ -53,13 +77,17 @@ fn places(line: &str) -> Vec<(&str, usize)> {
                 i + line[i..].chars().next().map_or(1, char::len_utf8)
             });
         let rest = &line[at + sign.len()..];
-        places.extend(number(rest).map(|number| (&line[start..at], number)));
+        places.extend(number(rest).map(|line_number| {
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            let column = rest.strip_prefix([':', ',']).and_then(number);
+            (&line[start..at], line_number, column.unwrap_or(0))
+        }));
     }
     if let Some((before, rest)) = line.split_once(PYTHON) {
         let path = before.rsplit('"').next().unwrap_or_default();
-        places.extend(number(rest).map(|number| (path, number)));
+        places.extend(number(rest).map(|number| (path, number, 0)));
     }
-    places.retain(|(path, number)| path.contains('.') && *number > 0);
+    places.retain(|(path, number, _)| path.contains('.') && *number > 0);
     places
 }
 
@@ -70,8 +98,8 @@ fn number(text: &str) -> Option<usize> {
     text[..end].parse().ok()
 }
 
-/// The name of a file in the project, and one of its lines.
-fn line_of(context: &ToolContext, path: &str, number: usize) -> Option<(String, String)> {
+/// The path of a file in the project, and one of its lines.
+fn line_of(context: &ToolContext, path: &str, number: usize) -> Option<(PathBuf, String)> {
     let path = path.strip_prefix("file://").unwrap_or(path);
     // On Windows, one more stands before the letter of the drive.
     let path = match path.strip_prefix('/') {
@@ -91,7 +119,7 @@ fn line_of(context: &ToolContext, path: &str, number: usize) -> Option<(String, 
     let text = std::fs::read_to_string(&path).ok()?;
     let line = text.lines().nth(number - 1)?;
     let is_code = line.chars().any(char::is_alphanumeric);
-    is_code.then(|| (paths::display(&context.root, Path::new(&path)), line.into()))
+    is_code.then(|| (path.clone(), line.into()))
 }
 
 fn is_skipped(part: &std::ffi::OsStr) -> bool {
@@ -111,13 +139,13 @@ mod tests {
         for (line, expected) in [
             (
                 "  at a (file:///p/a.test.js:13:10)",
-                ("file:///p/a.test.js", 13),
+                ("file:///p/a.test.js", 13, 10),
             ),
-            ("  location: '/p/a.js:5:1'", ("/p/a.js", 5)),
-            ("src/a.ts(3,5): error TS1005", ("src/a.ts", 3)),
-            ("  --> src/a.rs:7:9", ("src/a.rs", 7)),
-            ("C:\\p\\a.cs:4: error", ("C:\\p\\a.cs", 4)),
-            ("  File \"/p/a.py\", line 12, in f", ("/p/a.py", 12)),
+            ("  location: '/p/a.js:5:1'", ("/p/a.js", 5, 1)),
+            ("src/a.ts(3,5): error TS1005", ("src/a.ts", 3, 5)),
+            ("  --> src/a.rs:7:9", ("src/a.rs", 7, 9)),
+            ("C:\\p\\a.cs:4: error", ("C:\\p\\a.cs", 4, 0)),
+            ("  File \"/p/a.py\", line 12, in f", ("/p/a.py", 12, 0)),
         ] {
             assert!(places(line).contains(&expected), "{line}");
         }
