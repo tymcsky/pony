@@ -292,3 +292,35 @@ async fn a_server_gets_the_effort_unless_it_refuses_it() {
     assert_eq!(ask(Effort::Max).await, [Value::Null]);
     assert_eq!(ask(Effort::Low).await, ["low"]);
 }
+
+#[test]
+fn a_call_is_only_demanded_with_tools() {
+    let tool = ToolSpec {
+        name: "shell".into(),
+        description: String::new(),
+        input_schema: json!({}),
+    };
+    let choice = |tools: &[ToolSpec], must_call| {
+        let request = ModelRequest {
+            model: "m",
+            effort: Effort::High,
+            system: "",
+            tools,
+            messages: &[],
+            max_output: None,
+            tuning: Tuning {
+                must_call,
+                ..Tuning::default()
+            },
+        };
+        let mut body = json!({});
+        request.demand_call(&mut body, "required".into());
+        body.get("tool_choice").cloned()
+    };
+    assert_eq!(
+        choice(std::slice::from_ref(&tool), true),
+        Some("required".into())
+    );
+    assert_eq!(choice(&[tool], false), None);
+    assert_eq!(choice(&[], true), None);
+}

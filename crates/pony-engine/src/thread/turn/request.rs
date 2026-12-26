@@ -217,6 +217,7 @@ impl Worker {
                 tuning.last_thought = Some(prompt::WRITE_SUMMARY);
             }
         }
+        tuning.must_call = purpose == Purpose::Turn && self.steer.must_call;
         tuning
     }
 }

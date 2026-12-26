@@ -180,6 +180,7 @@ impl ModelSettings {
             presence_penalty: self.presence_penalty,
             max_thinking_tokens: self.max_thinking_tokens,
             last_thought: None,
+            must_call: false,
         }
     }
 }
