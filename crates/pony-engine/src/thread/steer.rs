@@ -5,6 +5,7 @@ mod alone;
 mod checks;
 mod circles;
 mod lookup;
+mod reminder;
 mod request;
 mod shown;
 
@@ -445,6 +446,9 @@ impl Steer {
                 ));
             }
         }
+        if let Some(note) = self.request_again() {
+            return Course::Note(note);
+        }
         if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.request.is_empty() {
             let left = match self.tasks.as_ref().filter(|tasks| tasks.is_current()) {
                 Some(tasks) => format!("\nThese tasks are open in your list:\n{}", tasks.left()),
@@ -655,6 +659,7 @@ mod tests {
         steer.asked("Finish the game");
         steer.asked("Be quick");
         steer.asked("Add sound");
+        steer.follow("write_file", &json!({"path": "sound.js"}));
         for _ in 1..STEPS_BETWEEN_REMINDERS {
             assert_eq!(steer.after_calls(), Course::Fine);
         }
@@ -743,6 +748,7 @@ mod tests {
         steer.start_turn(false);
         assert!(steer.asked("Run the game for me"));
         assert!(steer.old_tasks().unwrap().contains("Add sound"));
+        steer.follow("write_file", &json!({"path": "start.sh"}));
         for _ in 1..STEPS_BETWEEN_REMINDERS {
             assert_eq!(steer.after_calls(), Course::Fine);
         }

@@ -153,25 +153,26 @@ You write summaries of the work of a coding agent, which goes on with only your 
 transcript shows its conversation with a person, where \"You\" is the agent. Long parts are \
 shortened. Think briefly, and answer with nothing but the summary.";
 
-/// What the model is told when the mode changes.
+/// What the model is told at the beginning, and when the mode changes. It must not sound like news about
+/// permissions, because small models take that for what the work is about.
 pub fn mode(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => {
-            "The permission mode is now \"ask\": you may change things again, and the person approves \
+            "You are in the permission mode \"ask\": you may change things, and the person approves \
              each change and command."
         }
         Mode::AcceptEdits => {
-            "The permission mode is now \"accept edits\": you may change files in the project without \
+            "You are in the permission mode \"accept edits\": you may change files in the project without \
              asking. The person still approves commands, unless the sandbox keeps them in the \
              project."
         }
         Mode::Auto => {
-            "The permission mode is now \"auto\": you may change files in the project without \
+            "You are in the permission mode \"auto\": you may change files in the project without \
              asking. Everything else is checked before it runs, and the person is never asked for \
              permission. A call that could do harm is refused, and you go on without it."
         }
         Mode::Plan => {
-            "The permission mode is now \"plan\": change nothing yet. Read what you need, ask the \
+            "You are in the permission mode \"plan\": change nothing yet. Read what you need, ask the \
              person about anything that is unclear, and then show your plan with present_plan. If \
              they only want an answer and no change, just answer."
         }
