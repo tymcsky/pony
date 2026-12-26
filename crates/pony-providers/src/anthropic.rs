@@ -26,7 +26,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots, silence::Silence,
+    mend, model_info, server_context, server_file, server_slots,
+    silence::{Piece, Silence},
 };
 
 const NAME: &str = "anthropic";
@@ -37,6 +38,8 @@ pub struct Anthropic {
     client: Client,
     /// Whether the server is a llama-server, which has fields of its own.
     is_llama: AtomicBool,
+    /// Whether it sent the input of a call in pieces.
+    passes_calls: AtomicBool,
 }
 
 impl Anthropic {
@@ -45,6 +48,7 @@ impl Anthropic {
             name: NAME.into(),
             client,
             is_llama: AtomicBool::new(false),
+            passes_calls: AtomicBool::new(false),
         }
     }
 
@@ -104,7 +108,7 @@ impl Provider for Anthropic {
         }
         let mut stream = call.unvalidated().await.map_err(call_error)?;
         let mut message = BetaMessageAccumulator::new();
-        let mut silence = Silence::default();
+        let mut silence = Silence::new(&self.passes_calls);
         while let Some(event) = silence
             .wait(stream.try_next())
             .await?
@@ -190,12 +194,11 @@ impl Provider for Anthropic {
 }
 
 fn listen(silence: &mut Silence, event: &StreamEvent) {
-    match event {
-        StreamEvent::ContentBlockDelta(event) if matches!(event.delta, Delta::InputJson(_)) => {
-            silence.piece();
-        }
-        StreamEvent::ContentBlockStop(_) => silence.end(),
-        _ => {}
+    if let StreamEvent::ContentBlockDelta(event) = event {
+        silence.piece(match event.delta {
+            Delta::InputJson(_) => Piece::Call,
+            _ => Piece::Text,
+        });
     }
 }
 
