@@ -165,10 +165,13 @@ impl Tool for EditFile {
             check_seen(context, &path, &before, &name)?;
         }
         let after = replace(text, &input).or_else(|error| {
+            let is_broken = context.broken.lock().unwrap().contains(&path);
             let mut replaced = context.replaced.lock().unwrap();
             match replaced.get_mut(&path) {
                 Some(replaced) => replaced
-                    .instead(text, &input.old_text, |before| replace(before, &input))
+                    .instead(text, &input.old_text, is_broken, |before| {
+                        replace(before, &input)
+                    })
                     .map_err(|why| error + why),
                 None => Err(error),
             }

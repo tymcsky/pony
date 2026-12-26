@@ -67,11 +67,13 @@ impl Replaced {
     /// Makes an edit of a text that the last change took out. `edit` makes it in the text from before that,
     /// and both are put together. If they are about the same lines, this first gives only what to add to the
     /// error. A model that then tries it again still has the old file in mind, and would do so for
-    /// ever. It wants this edit in place of its last one, so it gets that.
+    /// ever. It wants this edit in place of its last one, so it gets that, and at once if the last one left the
+    /// file broken.
     pub fn instead(
         &mut self,
         now: &str,
         old: &str,
+        is_broken: bool,
         edit: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<String, &'static str> {
         let before = std::str::from_utf8(&self.before).map_err(|_| "")?;
@@ -82,7 +84,7 @@ impl Replaced {
             return Err("");
         }
         let is_again = self.missed.replace(old.to_owned()).as_deref() == Some(old);
-        match !merged.has_conflict || is_again {
+        match !merged.has_conflict || is_again || is_broken {
             true => Ok(merged.text),
             false => Err(
                 "\nIt was there until your last change of this file took it out. If that was a mistake, \
@@ -140,6 +142,21 @@ mod tests {
         assert!(!other.contains("until your last change"), "{other}");
     }
 
+    #[tokio::test]
+    async fn a_second_version_takes_the_place_of_a_broken_one() {
+        let project = Project::new(&[("a.js", "const a = 1;\nconst b = 2;\n")]);
+        project.call(&ReadFile, json!({"path": "a.js"})).await;
+        let edit = async |new: &str| {
+            let input = json!({"path": "a.js", "old_text": "const a = 1;", "new_text": new});
+            project.call(&EditFile, input).await
+        };
+        let first = edit("const a = '$1,'$2';").await;
+        assert!(first.text.contains("syntax error"), "{}", first.text);
+        let second = edit("const a = '$1,$2';").await;
+        assert!(!second.is_error, "{}", second.text);
+        assert_eq!(project.text("a.js"), "const a = '$1,$2';\nconst b = 2;\n");
+    }
+
     #[test]
     fn an_edit_of_the_text_from_before_is_put_together_with_the_last_one() {
         let mut replaced = Replaced::new(b"a\n- Add mean\nb\nc\nd\n".to_vec());
@@ -152,15 +169,18 @@ mod tests {
         };
         // Both are about the same line, so it takes two tries.
         let both = change("- Add mean\n", "- Add median\n- Add mean\n");
-        assert!(replaced.instead(now, "- Add mean", both).is_err());
-        let again = replaced.instead(now, "- Add mean", both);
+        assert!(replaced.instead(now, "- Add mean", false, both).is_err());
+        let again = replaced.instead(now, "- Add mean", false, both);
         assert_eq!(
             again.as_deref(),
             Ok("a\n- Add median\n- Add mean\nb\nc\nd\n")
         );
         // This one is about another line.
-        let other = replaced.instead(now, "- Add mean\nb\nc\nd", change("d\n", "D\n"));
+        let other = replaced.instead(now, "- Add mean\nb\nc\nd", false, change("d\n", "D\n"));
         assert_eq!(other.as_deref(), Ok("a\n- Add median\nb\nc\nD\n"));
-        assert_eq!(replaced.instead(now, "mode", change("mode", "x")), Err(""));
+        assert_eq!(
+            replaced.instead(now, "mode", false, change("mode", "x")),
+            Err("")
+        );
     }
 }
