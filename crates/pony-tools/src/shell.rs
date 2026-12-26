@@ -19,7 +19,7 @@ use crate::{
     hang::{self, Watch},
     imports, missing, named_lines, outcome, parse, pipes,
     process::End,
-    retyped, screen, sign_in,
+    requote, retyped, screen, sign_in,
 };
 
 /// In the result of a command that is not done yet.
@@ -85,7 +85,7 @@ impl Shell {
     }
 
     /// Whether this is the PowerShell that comes with Windows.
-    fn is_old_powershell(&self) -> bool {
+    pub(crate) fn is_old_powershell(&self) -> bool {
         self.kind == ShellKind::PowerShell && self.name().eq_ignore_ascii_case("powershell")
     }
 
@@ -484,6 +484,8 @@ struct Input {
 
 struct Run {
     command: String,
+    /// Whether Pony repaired its quotes.
+    is_requoted: bool,
     outside: bool,
     /// What the user sees of it in the list of background commands.
     title: String,
@@ -527,7 +529,10 @@ impl Tool for RunCommand {
     }
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
-        let input: Input = parse(input)?;
+        let mut input: Input = parse(input)?;
+        let requoted = requote::requoted(&input.command, &context.shell);
+        let is_requoted = requoted.is_some();
+        input.command = requoted.unwrap_or(input.command);
         if input.command.trim().is_empty() || input.command.contains('\0') {
             return Err("The command is empty or contains a null character.".into());
         }
@@ -566,6 +571,7 @@ impl Tool for RunCommand {
             diff: None,
             action: Box::new(Run {
                 command: input.command,
+                is_requoted,
                 outside,
                 title: listed,
                 in_background: input.background,
@@ -662,7 +668,8 @@ impl Action for Run {
             text.push_str(&format!("\n[{} more bytes were dropped]", printed.dropped));
         }
         let changes = context.report_changes(&known).unwrap_or_default()
-            + &retyped::hint(&context.root, &self.command).unwrap_or_default();
+            + &retyped::hint(&context.root, &self.command).unwrap_or_default()
+            + if self.is_requoted { requote::NOTE } else { "" };
         let hint = |text: &str| {
             let hint = failure_hint(context, self.outside, text);
             hint.map_or(String::new(), |hint| format!("\n{hint}"))

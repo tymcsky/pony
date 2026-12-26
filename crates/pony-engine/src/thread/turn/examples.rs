@@ -90,11 +90,11 @@ impl Worker {
         let next = match wrong {
             0 => "",
             _ => {
-                "\nThis is what the real code gives, so there is no need to try it again. Correct the code now."
+                "\nThis is what your code gives, so there is no need to try it again. Correct it now."
             }
         };
         Some(format!(
-            "Pony tried the examples of the request with the code as it is now:\n{}{next}",
+            "Pony tried the examples of the request with your last change in the code:\n{}{next}",
             described(tried)
         ))
     }
