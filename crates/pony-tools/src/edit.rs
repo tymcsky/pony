@@ -56,6 +56,8 @@ struct Change {
     seen: Option<bool>,
     /// Whether the new content got the line ends that the file had.
     kept_line_ends: bool,
+    /// What Pony corrected in it, for the model.
+    corrected: Option<String>,
 }
 
 impl Change {
@@ -66,6 +68,7 @@ impl Change {
             after,
             seen: Some(true),
             kept_line_ends: false,
+            corrected: None,
         }
     }
 }
@@ -126,9 +129,15 @@ impl Tool for EditFile {
                 None => Err(error),
             }
         });
-        let after = after.map_err(|error| {
+        let after = after.or_else(|error| {
+            // The same change again, so it is time to correct what is wrong with it.
+            let new = input.new_text.trim();
+            let is_there = !new.is_empty() && text.contains(new);
+            if is_there && mistakes::correct(context, &path, &before).is_some() {
+                return Ok(text.to_owned());
+            }
             let open = mistakes::open(context, &path, &before);
-            error + &open.map_or_else(String::new, |open| format!("\n{open}"))
+            Err(error + &open.map_or_else(String::new, |open| format!("\n{open}")))
         })?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
@@ -252,7 +261,12 @@ fn replace(text: &str, input: &EditInput) -> Result<String, String> {
     }
 }
 
-fn prepared(context: &ToolContext, change: Change) -> Prepared {
+fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
+    // Here, so that the person sees it before it is done.
+    if let Some(correction) = mistakes::correct(context, &change.path, &change.after) {
+        change.after = correction.content;
+        change.corrected = Some(correction.note);
+    }
     let name = paths::display(&context.root, &change.path);
     let is_new = change.before.is_none();
     let old = String::from_utf8_lossy(change.before.as_deref().unwrap_or_default());
@@ -298,6 +312,7 @@ impl Action for Change {
             ));
             result.push_str(&gone::note(&self.path, before, &self.after).unwrap_or_default());
         }
+        result.push_str(self.corrected.as_deref().unwrap_or_default());
         let before = self.before.as_deref();
         if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');

@@ -1,11 +1,14 @@
 //! Finds imports that lead nowhere, right after a change. A small model often takes a new function from the
 //! wrong file, or a name that nobody defines. That is no syntax error, and without a run nobody notices.
 
+mod correct;
 mod exports;
 mod python;
 mod script;
 
 use std::path::{Path, PathBuf};
+
+pub use correct::{Correction, correct};
 
 use crate::{paths, search};
 
@@ -32,8 +35,8 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
         return None;
     }
     Some(format!(
-        "[An import in this file leads nowhere, so the program would stop there. Fix it next, unless you \
-         are about to write what is missing:]\n{}\n",
+        "[The change was made, but an import that you wrote leads nowhere, so the program would stop there. \
+         Write another one next, unless you are about to write what is missing:]\n{}\n",
         errors.join("\n")
     ))
 }
@@ -65,20 +68,24 @@ fn other_file(
     name: &str,
     has_name: impl Fn(&Path) -> bool,
 ) -> Option<String> {
+    let found = files_with(root, path, name).find(|path| has_name(path))?;
+    Some(paths::display(root, &found).replace('\\', "/"))
+}
+
+/// The files of the project that have a word. Those in the folder of `path` come first, and again at the end.
+fn files_with(root: &Path, path: &Path, word: &str) -> impl Iterator<Item = PathBuf> {
     let beside = path.parent().and_then(|folder| folder.read_dir().ok());
     let beside = beside.into_iter().flatten().flatten();
     let mut beside: Vec<_> = beside.map(|entry| entry.path()).collect();
     beside.sort();
     let is_code = |path: &PathBuf| script::is_script(path) || python::is_python(path);
-    let found = beside
+    beside
         .into_iter()
         .chain(search::walk(root))
         .filter(is_code)
         .take(MAX_FILES)
         // Most files do not have the word at all, so they need not be read as code.
-        .filter(|path| std::fs::read(path).is_ok_and(|text| has_bytes(&text, name.as_bytes())))
-        .find(|path| has_name(path))?;
-    Some(paths::display(root, &found).replace('\\', "/"))
+        .filter(|path| std::fs::read(path).is_ok_and(|text| has_bytes(&text, word.as_bytes())))
 }
 
 fn has_bytes(text: &[u8], part: &[u8]) -> bool {

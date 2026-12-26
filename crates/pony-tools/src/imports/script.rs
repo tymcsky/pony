@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use tree_sitter::Node;
 
 use super::{
+    correct::{Wrong, only_file},
     exports::{Exports, children, quoted, text},
     other_file,
 };
@@ -194,10 +195,76 @@ fn candidates(target: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The file of the project that exports a name. One next to `target` comes first.
+/// The file of the project that has a name. One next to `target` comes first.
 pub fn file_with(root: &Path, target: &Path, name: &str) -> Option<String> {
-    let has_name = |path: &Path| Exports::of(path).is_some_and(|exports| exports.has(name));
-    other_file(root, target, name, has_name)
+    other_file(root, target, name, |path| makes(path, name))
+}
+
+fn makes(path: &Path, name: &str) -> bool {
+    Exports::of(path).is_some_and(|exports| exports.makes(name))
+}
+
+/// The first name in a file that comes from the wrong place, if it is clear where it is. `is_sure` says so of the
+/// file that has it.
+pub fn wrong(
+    root: &Path,
+    path: &Path,
+    is_sure: &dyn Fn(&Path) -> bool,
+    (tree, code): (Node, &str),
+) -> Option<Wrong> {
+    children(tree).into_iter().find_map(|statement| {
+        let from = statement.child_by_field_name("source")?;
+        let source = quoted(from, code);
+        let target = source
+            .starts_with('.')
+            .then(|| below(root, path.parent()?, &source))??;
+        let known = Exports::of_any(&candidates(&target))?;
+        let parts = children(statement);
+        let list = parts.iter().find_map(|part| match part.kind() {
+            "export_clause" => Some(*part),
+            "import_clause" => {
+                (children(*part).into_iter()).find(|part| part.kind() == "named_imports")
+            }
+            _ => None,
+        })?;
+        // What stands beside the braces, such as a default import, stays with its file.
+        let is_alone = text(statement, code)
+            .split_once('{')
+            .is_some_and(|(before, _)| !before.contains(','));
+        let names = children(list).into_iter();
+        let names: Vec<Node> = names
+            .filter(|part| part.child_by_field_name("name").is_some())
+            .collect();
+        names.iter().enumerate().find_map(|(at, node)| {
+            let name = text(node.child_by_field_name("name")?, code);
+            if name == "default" || known.has(name) {
+                return None;
+            }
+            let file = only_file(root, path, &target, name, |file| makes(file, name))
+                .filter(|file| is_sure(file))?;
+            let source = source_of(path.parent()?, &file, &target)?;
+            let written = text(from, code);
+            let quote = &written[..1];
+            let whole = text(statement, code);
+            let verb = ["import type", "export type", "import", "export"]
+                .into_iter()
+                .find(|verb| whole.starts_with(verb))?;
+            let end = if whole.ends_with(';') { ";" } else { "" };
+            Some(Wrong {
+                name: name.into(),
+                line: format!(
+                    "{verb} {{ {} }} from {quote}{source}{quote}{end}",
+                    text(*node, code)
+                ),
+                source,
+                from: from.start_byte() + 1..from.end_byte() - 1,
+                names: names.iter().map(Node::byte_range).collect(),
+                at,
+                is_alone,
+                statement: statement.byte_range(),
+            })
+        })
+    })
 }
 
 /// How `path` can take a name from the file that has it, and which file that is. A small model that only
