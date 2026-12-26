@@ -1,13 +1,17 @@
 //! Edits whose old text is not quite what the file has. Small models often get the indentation
-//! wrong, copy the line numbers, or type a plain quote where the file has a curly one. If it is clear what they mean, the edit is made anyway, and
-//! otherwise they see the place that comes closest.
+//! wrong, copy the line numbers, type a plain quote where the file has a curly one, or lose signs. If it is
+//! clear what they mean, the edit is made anyway, and otherwise they see the place that comes closest.
 
+mod indentation;
+mod replay;
 mod signs;
 
 use super::numbered;
 
 /// An old text with fewer letters than this could match by accident.
 const MIN_LETTERS: usize = 8;
+/// A line has to have so many words of the old text to be shown for it, and four of five of them.
+const MIN_WORDS: usize = 3;
 
 /// Replaces `old`, which does not occur in `text` exactly. The error is a message for the model.
 pub fn replace(text: &str, old: &str, new: &str) -> Result<String, String> {
@@ -48,7 +52,7 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
     if let (Some(start), None) = (starts.next(), starts.next())
         && letters_in(old) >= MIN_LETTERS
         && let found = &lines[start..start + wanted.len()]
-        && let Some(new) = indented(found, &wanted, new)
+        && let Some(new) = indentation::fitted(found, &wanted, new)
     {
         let before = lines[..start].concat();
         let mut after = lines[start + wanted.len()..].concat();
@@ -59,11 +63,13 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         return Ok(format!("{before}{new}{after}"));
     }
 
-    // Lines such as `}` are everywhere and say nothing about the place.
-    let score = |start: usize| {
+    if let Some(changed) = replay::replace(text, old, new) {
+        return Ok(changed);
+    }
+
+    let score = |start: usize| -> usize {
         let pairs = lines[start..].iter().zip(&wanted);
-        let same = pairs.filter(|(line, old)| line.trim() == old.trim() && old.trim().len() > 3);
-        same.count()
+        pairs.map(|(line, old)| likeness(line, old)).sum()
     };
     let mut best = (0, 0);
     for start in 0..lines.len() {
@@ -85,7 +91,8 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         ));
     }
     let shown: Vec<&str> = text.lines().collect();
-    let end = (best.1 + wanted.len()).min(shown.len());
+    // The model may have left out a line.
+    let end = (best.1 + wanted.len() + 1).min(shown.len());
     Err(format!(
         "{advice}. This part of the file comes closest. Copy the text from here, without the line \
          numbers:\n{}",
@@ -93,43 +100,30 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
     ))
 }
 
+/// How much a line is like the one that the model wrote. Lines such as `}` are everywhere and say nothing
+/// about the place.
+fn likeness(line: &str, old: &str) -> usize {
+    let (line, old) = (line.trim(), old.trim());
+    if old.len() <= 3 {
+        return 0;
+    }
+    if line == old {
+        return 3;
+    }
+    // Small models leave out signs, such as a semicolon or the quotes around a text.
+    let (has, wants) = (words(line), words(old));
+    let same = wants.iter().filter(|word| has.contains(word)).count();
+    let is_like = same >= MIN_WORDS && same * 5 >= has.len().max(wants.len()) * 4;
+    usize::from(is_like)
+}
+
+fn words(text: &str) -> Vec<&str> {
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.filter(|word| !word.is_empty()).collect()
+}
+
 fn letters_in(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphanumeric()).count()
-}
-
-/// Gives the new text the indentation of the file, if the old text was off by the same amount in
-/// every line.
-fn indented(found: &[&str], old: &[&str], new: &str) -> Option<String> {
-    let mut shift = None;
-    for (line, old) in found.iter().zip(old) {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let (has, wants) = (indentation(line), indentation(old));
-        let one = match (has.strip_suffix(wants), wants.strip_suffix(has)) {
-            (Some(more), _) => (more, ""),
-            (_, Some(less)) => ("", less),
-            _ => return None,
-        };
-        if *shift.get_or_insert(one) != one {
-            return None;
-        }
-    }
-    let (more, less) = shift?;
-    let mut text = String::new();
-    for line in new.split_inclusive('\n') {
-        if line.trim().is_empty() {
-            text.push_str(line);
-        } else {
-            text.push_str(more);
-            text.push_str(line.strip_prefix(less)?);
-        }
-    }
-    Some(text)
-}
-
-fn indentation(line: &str) -> &str {
-    &line[..line.len() - line.trim_start().len()]
 }
 
 #[cfg(test)]
@@ -174,6 +168,20 @@ mod tests {
     }
 
     #[test]
+    fn a_line_with_other_signs_is_shown() {
+        let file =
+            "import x from \"./x.js\";\n\nexport const line = (id) => `${x.get(id).name}`;\n";
+        let old = "export const line = (id) => ${x.get(id).name};";
+        let error = replace(file, old, "gone").unwrap_err();
+        assert!(
+            error.contains("3\texport const line = (id) => `$"),
+            "{error}"
+        );
+        let error = replace(file, "export const other = 5;", "gone").unwrap_err();
+        assert!(error.contains("Find the place with grep"), "{error}");
+    }
+
+    #[test]
     fn an_edit_that_was_made_before_is_named() {
         let error = replace("let count = 2;\n", "let count = 1;", "let count = 2;").unwrap_err();
         assert!(error.contains("already in the file"), "{error}");
@@ -181,8 +189,8 @@ mod tests {
 
     #[test]
     fn an_unclear_edit_is_refused() {
-        // The lines are not off by the same amount.
-        let error = replace(FILE, "if ready {\n        start();\n}", "x").unwrap_err();
+        // The same indentation stands for two in the file.
+        let error = replace(FILE, "if ready {\n    start();\n    }", "x").unwrap_err();
         assert!(error.contains("3\t        start();"), "{error}");
         let error = replace(FILE, "fn start() {\n    println!(\"go\");\n}", "x").unwrap_err();
         assert!(error.contains("8\t    println!(\"started\");"), "{error}");

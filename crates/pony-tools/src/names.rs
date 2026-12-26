@@ -13,7 +13,10 @@ pub fn tool(name: &str, exists: impl Fn(&str) -> bool) -> Option<&'static str> {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    let known = match plain.as_str() {
+    // They also say what to do with it, as in `use_shell` or `grep_tool`.
+    let plain = plain.strip_prefix("use").unwrap_or(&plain);
+    let plain = plain.strip_suffix("tool").unwrap_or(plain);
+    let known = match plain {
         "bash" | "sh" | "shell" | "powershell" | "terminal" | "execute" | "exec" | "runcommand"
         | "executecommand" | "runshellcommand" | "runterminalcmd" | "shellcommand"
         | "runinterminal" => "shell",
@@ -84,6 +87,8 @@ mod tests {
         assert_eq!(all("functions.Read"), Some("read_file"));
         assert_eq!(all("ReadFile"), Some("read_file"));
         assert_eq!(all("str_replace"), Some("edit_file"));
+        assert_eq!(all("use_shell"), Some("shell"));
+        assert_eq!(all("grep_tool"), Some("grep"));
         assert_eq!(all("delete_everything"), None);
         // An agent that may not run commands does not get them this way.
         assert_eq!(tool("bash", |name| name != "shell"), None);

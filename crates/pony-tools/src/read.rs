@@ -1,6 +1,6 @@
 use std::{
     fmt::Write,
-    fs,
+    fs, io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
 };
@@ -12,11 +12,15 @@ use pony_protocol::model::{FileData, ImageData, ToolSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths};
+use crate::{
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
+};
 
 const MAX_LINES: usize = 2000;
 const MAX_LINE_CHARS: usize = 2000;
 const MAX_OUTPUT_BYTES: usize = 100_000;
+/// How many names of a folder come back.
+const MAX_NAMES: usize = 200;
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
@@ -34,7 +38,8 @@ struct Input {
 struct Read {
     path: PathBuf,
     offset: usize,
-    limit: usize,
+    /// How many lines the model asked for.
+    limit: Option<usize>,
 }
 
 impl Tool for ReadFile {
@@ -80,7 +85,7 @@ impl Tool for ReadFile {
             action: Box::new(Read {
                 path,
                 offset,
-                limit: input.limit.unwrap_or(MAX_LINES).clamp(1, MAX_LINES),
+                limit: input.limit.map(|lines| lines.clamp(1, MAX_LINES)),
             }),
         })
     }
@@ -96,9 +101,17 @@ impl Action for Read {
 impl Read {
     fn read(&self, context: &ToolContext) -> Result<ToolOutput, String> {
         let name = paths::display(&context.root, &self.path);
-        let meta = fs::metadata(&self.path).map_err(|e| format!("Cannot read {name}: {e}"))?;
+        let meta = fs::metadata(&self.path).map_err(|error| {
+            let instead = match error.kind() {
+                io::ErrorKind::NotFound => missing::same_name(context, &self.path),
+                _ => None,
+            };
+            let instead = instead.map_or(String::new(), |instead| format!(". {instead}"));
+            format!("Cannot read {name}: {error}{instead}")
+        })?;
         if meta.is_dir() {
-            return Err(format!("{name} is a folder. Use glob to list its files."));
+            let list = names_in(&self.path).map_err(|e| format!("Cannot read {name}: {e}"))?;
+            return Ok(ToolOutput::ok(format!("{name} is a folder with:\n{list}")));
         }
         // Reading a pipe or a device could block forever.
         if !meta.is_file() {
@@ -121,7 +134,7 @@ impl Read {
         if bytes.starts_with(b"%PDF-") {
             let text = pdf_text(&bytes).map_err(|why| format!("Cannot read {name}: {why}"))?;
             let max = context.result_limit(MAX_OUTPUT_BYTES);
-            let text = number_lines(&text, self.offset, self.limit, max, &name);
+            let text = self.numbered(&text, max, &name);
             return Ok(ToolOutput::ok(text));
         }
         let text = match utf16(&bytes) {
@@ -133,11 +146,53 @@ impl Read {
         };
         let output = {
             let max = context.result_limit(MAX_OUTPUT_BYTES);
-            number_lines(&text, self.offset, self.limit, max, &name)
+            self.numbered(&text, max, &name)
         };
         context.mark_seen(&self.path, bytes);
         Ok(ToolOutput::ok(output))
     }
+
+    /// The lines that the model gets. If it opens a very long file without saying which part it needs, it only
+    /// gets enough to see what the lines look like.
+    fn numbered(&self, text: &str, max: usize, name: &str) -> String {
+        let is_first_look = self.offset == 1 && self.limit.is_none();
+        let max = match is_first_look && text.len() / max.max(1) > MANY_PARTS {
+            true => max.min(FIRST_LOOK_BYTES),
+            false => max,
+        };
+        number_lines(
+            text,
+            self.offset,
+            self.limit.unwrap_or(MAX_LINES),
+            max,
+            name,
+        )
+    }
+}
+
+/// What is in a folder, in the order of the names. Folders end with a slash.
+fn names_in(folder: &Path) -> io::Result<String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let end = if entry.path().is_dir() { "/" } else { "" };
+        names.push(format!("{}{end}\n", entry.file_name().to_string_lossy()));
+    }
+    names.sort_unstable();
+    let more = names.len().saturating_sub(MAX_NAMES);
+    names.truncate(MAX_NAMES);
+    let mut list = names.concat();
+    if more > 0 {
+        writeln!(
+            list,
+            "[There are {more} more. Use glob to find some of them.]"
+        )
+        .unwrap();
+    }
+    Ok(match list.is_empty() {
+        true => "(nothing)\n".into(),
+        false => list,
+    })
 }
 
 /// The text of a PDF, page by page.
@@ -198,6 +253,12 @@ fn utf16(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+/// From how many more parts on a model should not read a file to its end. A small one would, until its
+/// conversation is full of lines that say the same.
+const MANY_PARTS: usize = 5;
+/// How much of such a file the model gets at first.
+const FIRST_LOOK_BYTES: usize = 5_000;
+
 fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
     let total = text.lines().count();
     if total == 0 {
@@ -220,11 +281,21 @@ fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str)
         }
     }
     if last < total {
+        let rest: usize = text.lines().skip(last).map(|line| line.len() + 1).sum();
+        let next = match rest / max.max(1) {
+            MANY_PARTS.. => format!(
+                "The rest has {} KB, so do not read it all. Find lines with grep. To count, compare or \
+                 sort them, write a short script and run it.",
+                rest / 1000
+            ),
+            _ => format!(
+                "For more, continue with offset {}, or search the file with grep.",
+                last + 1
+            ),
+        };
         writeln!(
             output,
-            "[These are lines {offset} to {last} of {total}. For more, continue with offset {}, or \
-             search the file with grep.]",
-            last + 1
+            "[These are lines {offset} to {last} of {total}. {next}]"
         )
         .unwrap();
     }
@@ -328,6 +399,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_file_with_very_many_lines_is_for_a_script() {
+        let text = "req-1 connection taken\n".repeat(1000);
+        let start = number_lines(&text, 1, MAX_LINES, 2_000, "a.log");
+        assert!(start.contains("write a short script"), "{start}");
+        // The end is worth reading.
+        let end = number_lines(&text, 900, 10, 2_000, "a.log");
+        assert!(end.contains("continue with offset 910"), "{end}");
+    }
+
+    #[tokio::test]
+    async fn a_very_long_file_begins_with_a_short_look() {
+        let text = "req-1 connection taken\n".repeat(10_000);
+        let project = Project::new(&[("a.log", &text)]);
+        project.context.limit_results(20_000);
+        let read = async |input| project.call(&ReadFile, input).await.text.len();
+        let look = read(json!({"path": "a.log"})).await;
+        assert!((5_000..6_000).contains(&look), "{look}");
+        // It gets what it asks for.
+        assert!(read(json!({"path": "a.log", "offset": 100})).await > 20_000);
+        assert!(read(json!({"path": "a.log", "limit": 700})).await > 15_000);
+    }
+
+    #[tokio::test]
+    async fn a_file_in_another_folder_is_named() {
+        let project = Project::new(&[("src/page.js", "")]);
+        let output = project.call(&ReadFile, json!({"path": "page.js"})).await;
+        assert!(output.is_error);
+        assert!(
+            output.text.ends_with("Did you mean src/page.js?"),
+            "{}",
+            output.text
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_listed() {
+        let project = Project::new(&[("b.txt", ""), ("a/deep.txt", "")]);
+        let output = project.call(&ReadFile, json!({"path": "."})).await;
+        assert!(!output.is_error);
+        assert!(
+            output.text.ends_with("is a folder with:\na/\nb.txt\n"),
+            "{}",
+            output.text
+        );
+        std::fs::create_dir(project.dir.path().join("empty")).unwrap();
+        let output = project.call(&ReadFile, json!({"path": "empty"})).await;
+        assert_eq!(output.text, "empty is a folder with:\n(nothing)\n");
+    }
+
     #[tokio::test]
     async fn utf16_is_text() {
         let project = Project::new(&[]);
@@ -418,7 +539,6 @@ mod tests {
                 .await
                 .is_error
         );
-        assert!(project.call(&ReadFile, json!({"path": "."})).await.is_error);
         assert!(
             project
                 .call(&ReadFile, json!({"path": "none"}))

@@ -37,15 +37,35 @@ impl Repeats {
     }
 
     fn is_repeating(&self) -> bool {
-        (1..=MAX_PART).any(|part| {
-            let length = MIN_CHARS.max(part * MIN_TIMES);
-            let Some(start) = self.last.len().checked_sub(length) else {
-                return false;
-            };
-            let end = &self.last[start..];
-            end[part..] == end[..length - part]
-        })
+        repeated_part(&self.last).is_some()
     }
+}
+
+/// How long the part is that `text` repeats at its end.
+fn repeated_part(text: &[char]) -> Option<usize> {
+    (1..=MAX_PART).find(|part| {
+        let length = MIN_CHARS.max(part * MIN_TIMES);
+        let Some(start) = text.len().checked_sub(length) else {
+            return false;
+        };
+        let end = &text[start..];
+        end[*part..] == end[..length - part]
+    })
+}
+
+/// What stands before the part that `text` repeats at its end.
+pub fn before(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let Some(part) = repeated_part(&chars) else {
+        return text.into();
+    };
+    let places = (0..chars.len() - part).rev();
+    let same = places.take_while(|place| chars[*place] == chars[place + part]);
+    let end = chars.len() - part - same.count();
+    // The full stop before it can belong to both.
+    let signs = chars[end..].iter();
+    let signs = signs.take_while(|sign| sign.is_ascii_punctuation() && **sign != '<');
+    chars[..end + signs.count()].iter().collect()
 }
 
 #[cfg(test)]
@@ -59,6 +79,14 @@ mod tests {
         chars
             .chunks(7)
             .any(|part| repeats.add(&part.iter().collect::<String>()))
+    }
+
+    #[test]
+    fn what_came_before_the_repetition_is_known() {
+        let answer = "The id is req-7.\n\n";
+        let text = format!("{answer}{}", "It is done now. ".repeat(300));
+        assert_eq!(before(&text), answer);
+        assert_eq!(before(answer), answer);
     }
 
     #[test]

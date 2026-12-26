@@ -1,9 +1,14 @@
 //! Keeps the model on course: notices when it repeats itself, or stops before it is done. Large
 //! models rarely need this, but small ones that run locally do.
 
+mod alone;
 mod checks;
 mod circles;
+mod claims;
+mod ending;
 mod lookup;
+pub mod nudge;
+mod reminder;
 mod request;
 mod shown;
 
@@ -17,7 +22,6 @@ use serde_json::Value;
 
 pub use shown::App;
 
-use super::question::asks_person;
 use checks::Checks;
 use circles::Circles;
 pub use circles::Done;
@@ -83,11 +87,15 @@ pub struct Steer {
     pub lookup: Lookup,
     pub checks: Checks,
     nudges: u32,
+    /// Whether the next reply has to be a call, because the model only wrote about one.
+    pub must_call: bool,
     /// How many replies with calls there were for this request.
     steps: u32,
     request: Request,
     /// Whether agents changed something for this request.
     delegated: bool,
+    /// Whether anything ran for this request that does more than look.
+    acted: bool,
     /// Whether files changed since somebody looked at the result as a whole.
     changed: bool,
     /// Whether the model wrote a task list since the last message of the person.
@@ -108,6 +116,8 @@ pub struct Steer {
     round_done: bool,
     /// The files that the model read, the latest last.
     files: Vec<String>,
+    /// Whether the model asked something in this turn although nobody is there.
+    asked_nobody: bool,
     /// The file whose edits fail, and how many did in a row.
     failed_edits: Option<(String, u32)>,
 }
@@ -164,7 +174,8 @@ impl Steer {
     pub fn start_turn(&mut self, has_agents: bool) {
         self.alone = has_agents.then(HashSet::new);
         self.circles = Circles::default();
-        self.nudges = 0;
+        (self.nudges, self.must_call) = (0, false);
+        self.asked_nobody = false;
         self.failed_edits = None;
         self.request.end_turn();
         if let Some(tasks) = &mut self.tasks {
@@ -192,6 +203,7 @@ impl Steer {
         let is_new = self.request.add(text);
         if is_new {
             (self.steps, self.changed, self.delegated) = (0, false, false);
+            self.acted = false;
             (self.open, self.round_done) = (0, false);
             if let Some(tasks) = &mut self.tasks {
                 tasks.is_old = true;
@@ -322,6 +334,7 @@ impl Steer {
     /// Notes what a call that succeeded did.
     pub fn follow(&mut self, name: &str, input: &Value) {
         self.shown.follow(name, input);
+        self.acted |= !claims::only_looks(name);
         match name {
             "edit_file" | "write_file" => self.changed = true,
             // Without a kind, an agent only looks.
@@ -385,7 +398,7 @@ impl Steer {
 
     /// Follows a reply with calls, after `circles` and `lookup` saw each of them.
     pub fn after_calls(&mut self) -> Course {
-        self.nudges = 0;
+        (self.nudges, self.must_call) = (0, false);
         self.steps += 1;
         match self.circles.end_reply() {
             Course::Fine => {}
@@ -441,6 +454,9 @@ impl Steer {
                 ));
             }
         }
+        if let Some(note) = self.request_again() {
+            return Course::Note(note);
+        }
         if self.steps.is_multiple_of(STEPS_BETWEEN_REMINDERS) && !self.request.is_empty() {
             let left = match self.tasks.as_ref().filter(|tasks| tasks.is_current()) {
                 Some(tasks) => format!("\nThese tasks are open in your list:\n{}", tasks.left()),
@@ -459,51 +475,6 @@ impl Steer {
         }
         Course::Fine
     }
-
-    /// What to tell a model that stopped without a call although it does not seem to be done.
-    /// `app` is what the model could open.
-    pub fn nudge(&mut self, text: &str, cut_off: bool, app: App) -> Option<String> {
-        if self.nudges >= MAX_NUDGES {
-            return None;
-        }
-        let text = text.trim();
-        let note = if text.is_empty() && cut_off {
-            "Your thinking took up all the room for this reply. Think only briefly now. Then make \
-             the next call, or give your answer."
-        } else if text.is_empty() {
-            "Your reply had no answer and no call. Make the next call now, or give your answer."
-        } else if cut_off {
-            "Your answer was cut off because it was too long. Go on exactly where it stopped."
-        } else if asks_person(text) {
-            // It waits for the person.
-            return None;
-        } else if announces(text) {
-            "You said what you would do next, but did not do it. Do it now by calling the tool. If \
-             you are done, give your final answer instead."
-        } else {
-            if self.owes_findings && self.can_report {
-                self.owes_findings = false;
-                self.nudges += 1;
-                return Some(NOT_REPORTED.into());
-            }
-            let open = |tasks: &&mut Tasks| tasks.is_current() && !tasks.asked && tasks.age > 0;
-            let Some(tasks) = self.tasks.as_mut().filter(open) else {
-                let note = self.shown.note(app)?;
-                self.nudges += 1;
-                return Some(note.into());
-            };
-            tasks.asked = true;
-            self.nudges += 1;
-            return Some(format!(
-                "You stopped, but your task list still has open tasks:\n{}\nGo on with the next \
-                 one. If they are done, or you cannot go on without the person, update the list \
-                 and say so.",
-                tasks.left()
-            ));
-        };
-        self.nudges += 1;
-        Some(note.into())
-    }
 }
 
 fn hash(value: &impl Hash) -> u64 {
@@ -512,76 +483,11 @@ fn hash(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// Whether an answer ends by saying what comes next, such as "Now let me read the parser:".
-fn announces(text: &str) -> bool {
-    const STARTS: [&str; 7] = [
-        "let me ",
-        "let's ",
-        "i'll ",
-        "i will ",
-        "i'm going to ",
-        "i am going to ",
-        "i need to ",
-    ];
-    const LEAD_INS: [&str; 7] = ["now", "next", "first", "then", "so", "ok", "okay"];
-    /// These offer something, or leave the next step to the person.
-    const OFFERS: [&str; 8] = [
-        "let me know",
-        " if you",
-        " when you",
-        " once you",
-        " after you",
-        " until you",
-        " wait ",
-        " you to ",
-    ];
-
-    let line = text.lines().rev().find(|line| !line.trim().is_empty());
-    let line = line.unwrap_or_default().trim().to_lowercase();
-    let line = line.replace('’', "'");
-    let ends = [". ", "! ", "? "].iter().filter_map(|end| line.rfind(end));
-    let mut last = line[ends.max().map_or(0, |end| end + 2)..].trim();
-    if last.ends_with('?') || OFFERS.iter().any(|offer| last.contains(offer)) {
-        return false;
-    }
-    while let Some((word, rest)) = last.split_once(' ') {
-        if !LEAD_INS.contains(&word.trim_end_matches(',')) {
-            break;
-        }
-        last = rest;
-    }
-    STARTS.iter().any(|start| last.starts_with(start))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn an_announced_step_is_told_from_an_answer() {
-        for text in [
-            "Let me look at the parser:",
-            "The gate is fine. Now let me check the sandbox.",
-            "I found two files.\n\nNext, I’ll read `turn.rs`.",
-            "OK, I need to see the tests first.",
-        ] {
-            assert!(announces(text), "{text}");
-        }
-        for text in [
-            "The bug is in `turn.rs`:12.",
-            "Fixed. Let me know what you think.",
-            "I'll wait for your answer.",
-            "I will change it if you agree.",
-            "Should I go on? Let me ask: do you want both?",
-            "Let me explain. The parser reads one line at a time.",
-            "These files changed:\n- a.rs\n- b.rs",
-            "",
-        ] {
-            assert!(!announces(text), "{text}");
-        }
-    }
 
     #[test]
     fn a_result_that_came_before_is_replaced() {
@@ -651,6 +557,7 @@ mod tests {
         steer.asked("Finish the game");
         steer.asked("Be quick");
         steer.asked("Add sound");
+        steer.follow("write_file", &json!({"path": "sound.js"}));
         for _ in 1..STEPS_BETWEEN_REMINDERS {
             assert_eq!(steer.after_calls(), Course::Fine);
         }
@@ -703,112 +610,6 @@ mod tests {
         assert_eq!(steer.after_calls(), Course::Fine);
         steer.start_turn(false);
         assert_eq!(read(&mut steer, FILES_FOR_AGENTS), Course::Fine);
-    }
-
-    #[test]
-    fn open_tasks_are_brought_up() {
-        let mut steer = Steer::default();
-        let list = |status| json!({"tasks": [{"title": "Fix it", "status": status}]});
-        steer.update_tasks(&list("in_progress"));
-        // The list alone does not mean that the work began.
-        assert_eq!(steer.nudge("Here is my plan.", false, App::None), None);
-        for _ in 1..TASKS_ARE_STALE {
-            assert_eq!(steer.after_calls(), Course::Fine);
-        }
-        assert!(matches!(steer.after_calls(), Course::Note(note) if note.contains("Fix it")));
-        assert_eq!(
-            steer.nudge("Which one do you want?", false, App::None),
-            None
-        );
-        assert!(steer.nudge("Halfway there.", false, App::None).is_some());
-        assert_eq!(steer.nudge("Halfway there.", false, App::None), None);
-        steer.update_tasks(&list("done"));
-        steer.after_calls();
-        assert_eq!(steer.nudge("All done.", false, App::None), None);
-        assert_eq!(steer.state(), "");
-    }
-
-    #[test]
-    fn tasks_of_an_earlier_request_do_not_interrupt() {
-        let mut steer = Steer::default();
-        let list = |status| json!({"tasks": [{"title": "Add sound", "status": status}]});
-        steer.asked("Improve the game");
-        assert_eq!(steer.old_tasks(), None);
-        steer.update_tasks(&list("pending"));
-        steer.after_calls();
-        steer.start_turn(false);
-        assert!(steer.asked("Run the game for me"));
-        assert!(steer.old_tasks().unwrap().contains("Add sound"));
-        for _ in 1..STEPS_BETWEEN_REMINDERS {
-            assert_eq!(steer.after_calls(), Course::Fine);
-        }
-        let Course::Note(note) = steer.after_calls() else {
-            panic!("no reminder");
-        };
-        assert!(!note.contains("Add sound") && note.contains("- Improve the game"));
-        assert_eq!(steer.nudge("It is open.", false, App::None), None);
-        assert!(steer.state().contains("from an earlier request"));
-        // The model takes it up again.
-        steer.update_tasks(&list("in_progress"));
-        steer.after_calls();
-        let note = steer.nudge("It is open.", false, App::None);
-        assert!(note.unwrap().contains("Add sound"));
-        assert!(!steer.take_round_done());
-        steer.update_tasks(&list("done"));
-        assert!(steer.take_round_done() && !steer.take_round_done());
-        // It was finished before.
-        steer.update_tasks(&list("done"));
-        assert!(!steer.take_round_done());
-    }
-
-    #[test]
-    fn the_findings_of_a_review_are_asked_for_once() {
-        let mut steer = Steer::default();
-        let nudge = |steer: &mut Steer| steer.nudge("I found two bugs.", false, App::None);
-        steer.can_report = true;
-        steer.asked("Review it. Use report_findings.");
-        steer.asked("Also look at the tests.");
-        // The answers of its agents start a new turn.
-        steer.start_turn(false);
-        assert_eq!(nudge(&mut steer).as_deref(), Some(NOT_REPORTED));
-        assert_eq!(nudge(&mut steer), None);
-
-        steer.asked("Review it. Use report_findings.");
-        steer.follow(REPORT, &json!({}));
-        assert_eq!(nudge(&mut steer), None);
-        // Something else in a later turn.
-        steer.asked("Review it. Use report_findings.");
-        steer.start_turn(false);
-        steer.asked("What is this?");
-        assert_eq!(nudge(&mut steer), None);
-        steer.can_report = false;
-        steer.asked("Review it. Use report_findings.");
-        assert_eq!(nudge(&mut steer), None);
-    }
-
-    #[test]
-    fn what_was_changed_has_to_be_opened() {
-        let mut steer = Steer::default();
-        steer.asked("Change it");
-        let nudge = |steer: &mut Steer| steer.nudge("All done.", false, App::Page).is_some();
-        steer.follow("write_file", &json!({"path": "js/Game.js"}));
-        assert_eq!(steer.nudge("Is that right?", false, App::Page), None);
-        // It must not hear to go on right after it asked the person, whatever it says after that.
-        let asks = "Do you want me to repair the scene file too? I left the rest as it was.";
-        assert_eq!(steer.nudge(asks, false, App::Page), None);
-        assert!(nudge(&mut steer));
-        assert!(!nudge(&mut steer));
-        // The work of agents counts too, also if their answers start a new turn.
-        steer.start_turn(true);
-        steer.asked("Go on");
-        steer.follow("agent", &json!({"kind": "explore"}));
-        assert!(!nudge(&mut steer));
-        steer.follow("agent", &json!({"kind": "work"}));
-        steer.start_turn(true);
-        assert!(nudge(&mut steer));
-        assert!(!steer.is_small());
-        assert!(steer.take_changed());
-        assert!(!steer.take_changed());
     }
 
     #[test]

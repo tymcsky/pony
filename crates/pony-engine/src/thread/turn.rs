@@ -27,12 +27,13 @@ use self::{
 };
 use super::{
     Approvals, History, Input, Shared, ThreadConfig, Totals,
+    advice::Moment,
     asker::Asker,
     finish::{Finish, Looks},
     offer::Offers,
     own_turns::OwnTurns,
     pictures,
-    steer::{App, Course, REPORT, Steer},
+    steer::{App, Course, REPORT, Steer, nudge},
 };
 use crate::{
     agents::TOOL_NAMES,
@@ -80,6 +81,8 @@ pub struct Worker {
     pub last_input: String,
     pub steer: Steer,
     pub looks: Looks,
+    /// Whether the advisor has seen the plan for this request.
+    pub was_advised: bool,
     pub asker: Arc<Asker>,
     /// What the check of auto mode has said about calls since the user wrote something. The error is why
     /// it refused one.
@@ -87,10 +90,10 @@ pub struct Worker {
     pub own_turns: OwnTurns,
 }
 
-struct Call {
+pub struct Call {
     id: String,
-    name: String,
-    input: Value,
+    pub name: String,
+    pub input: Value,
 }
 
 impl Worker {
@@ -188,7 +191,7 @@ impl Worker {
                 }),
                 reply => reply,
             };
-            let reply = match reply {
+            let mut reply = match reply {
                 Ok(Some(reply)) => reply,
                 Ok(None) => return Ok(TurnStatus::Interrupted),
                 Err(error) if error.cause == Cause::TooLong && !rescued => {
@@ -226,8 +229,15 @@ impl Worker {
                 }
                 Err(error) => return Err(error.message),
             };
-            self.used = reply.usage.context() + reply.usage.output;
+            // An answer that Pony cut off comes without a count.
+            if reply.usage.context() > 0 {
+                self.used = reply.usage.context() + reply.usage.output;
+            }
             rescued = false;
+            let text = reply.message.text();
+            if self.steer.is_written_call(&text) {
+                nudge::forget_written_call(&mut reply.message);
+            }
             let calls: Vec<Call> = reply
                 .message
                 .tool_uses()
@@ -283,6 +293,10 @@ impl Worker {
                             Finish::Open(note) => self.notes.push(note),
                         }
                     }
+                    if self.has_planned(&calls, &statuses) && self.has_requests(requests) {
+                        requests += 1;
+                        self.take_advice(Moment::Plan, cancel).await;
+                    }
                     match course {
                         Course::Fine => {}
                         Course::Note(note) => self.notes.push(note),
@@ -315,7 +329,6 @@ impl Worker {
                 }
                 Stop::EndTurn | Stop::ToolUse | Stop::MaxTokens => {
                     let cut_off = reply.stop == Stop::MaxTokens;
-                    let text = reply.message.text();
                     // Providers reject a message without content.
                     if !reply.message.content.is_empty() {
                         self.push(reply.message)?;
@@ -335,6 +348,17 @@ impl Worker {
                         true => App::of(&self.config.context.root),
                         false => App::None,
                     };
+                    // Who gave an agent its task can answer.
+                    let is_alone =
+                        self.config.approvals == Approvals::Decline && self.config.parent.is_none();
+                    if !waits
+                        && is_alone
+                        && let Some(note) = self.steer.send_on_alone(&text)
+                    {
+                        let text = format!("<note>\n{note}\n</note>");
+                        results = vec![Block::Text { text }];
+                        continue;
+                    }
                     if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
@@ -399,7 +423,13 @@ impl Worker {
         let message = "The model went in circles, so it starts again with a summary of its work.";
         self.shared.hub.notice(NoticeLevel::Info, message);
         self.steer.start_fresh();
-        self.compact(cancel, Why::Circles).await
+        self.take_advice(Moment::Stuck, cancel).await;
+        let status = self.compact(cancel, Why::Circles).await?;
+        // Nothing else follows the summary that could carry the advice.
+        if let Some(notes) = self.take_notes() {
+            self.push(Message::user(vec![notes]))?;
+        }
+        Ok(status)
     }
 
     /// Whether there may be a request for a check, and one more to go on after it.
@@ -592,6 +622,7 @@ impl Worker {
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;
                 self.looks.begin_request(self.messages.len(), turn_id);
+                self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());
@@ -618,10 +649,18 @@ impl Worker {
             let message = "This model cannot see pictures, so it only hears that there was one.";
             self.shared.hub.notice(NoticeLevel::Warning, message);
         }
+        let mut is_first = true;
         for (input, files) in inputs.into_iter().zip(attached) {
             if let Some(text) = self.opening.take() {
                 blocks.push(Block::Text { text });
             }
+            // Behind all of that, small models take the message for one more part of it.
+            let is_below_text = is_first && matches!(blocks.last(), Some(Block::Text { .. }));
+            if is_below_text && !input.text.is_empty() && self.config.parent.is_none() {
+                let text = prompt::MESSAGE_FOLLOWS.into();
+                blocks.push(Block::Text { text });
+            }
+            is_first = false;
             blocks.extend(files.iter().map(|file| Block::Text {
                 text: file.for_model(),
             }));

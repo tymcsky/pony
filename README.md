@@ -86,16 +86,21 @@ small request in between, or pressing stop, does not end that. It ends when you 
 changes nothing, or after 50 rounds without a message from you. `finish_check = false` in the settings
 turns all of this off.
 
-A small model overlooks some of its own mistakes. `advisor` lets a stronger one make this comparison, while the
-model of the session still does all the work. It is only asked once or twice for a request, and a few times
-more in long work, so a model in the cloud costs little here:
+A small model writes code well enough, but it plans badly and overlooks its own mistakes. `advisor` names a
+stronger model that helps it at a few moments, while the model of the session still does all the work:
+
+- when the model has looked around and written its task list, the advisor says how to do the work
+- when it goes in circles, the advisor says what it probably got wrong
+- before the work ends, the advisor makes the comparison above
+
+That is a handful of requests, so a model in the cloud costs little here:
 
 ```toml
 advisor = "cloud"     # a table [models.cloud], or a name that the main server knows
 ```
 
 The server of that model then gets your messages, the work on them and what changed in the files. If it
-does not answer, the model of the session makes the comparison, and Pony tells you so.
+does not answer, the model of the session goes on alone, and Pony tells you so.
 
 When Pony is done, it suggests what you could write next. Tab or the right arrow puts that into the prompt box, and in
 the app a click does too. If Pony came across other work, such as a bug in another place, it lists that
@@ -154,7 +159,8 @@ the mode that you chose last for one, unless its project has its own.
 
 The sandbox keeps commands in the project on Windows after `pony sandbox --setup`, as long as the
 settings open no `hosts`, `network` or `write` folders. Then `accept-edits` runs builds, tests and
-scripts without asking. It still asks before a command that leaves the sandbox, uses Git for more
+scripts without asking. It still asks before a command that leaves the sandbox for more
+than reading, uses Git for more
 than looking, or names `.git`, `.pony` (apart from logs in it) or a file that usually holds secrets. `/undo` takes back what
 commands change in the project, except for files that Git ignores. To be asked about every command,
 add the rule `ask = ["shell"]`.
@@ -167,7 +173,8 @@ sandbox gives a session can be read in every mode.
 
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
 you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as
-building, testing, or installing the project's packages. Pony never asks you for permission in this mode. It
+building, testing, or installing the project's packages. On Linux and macOS, a command runs without this check
+if the sandbox keeps it from changing or sending anything outside the project, and it names no file there. Pony never asks you for permission in this mode. It
 refuses a call that deletes something for good, pushes, publishes, changes something outside the project,
 could send data away, or is not what you asked for, and also if the check gives no clear answer twice. The
 agent then goes on without it, and says in its answer what it left out. If you tell it to do that after all, the
