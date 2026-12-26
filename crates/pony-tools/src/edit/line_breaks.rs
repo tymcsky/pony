@@ -1,9 +1,12 @@
-//! Writes `\n` for a line break that stands in the middle of a quoted text. Models mix up the two when they write
+//! Writes `\n` for a line break that stands in the middle of a quoted text or a pattern. Models mix up the two when they write
 //! code inside of a call, where `\n` has a meaning of its own, and most languages do not allow it.
 
 use std::path::Path;
 
-use crate::{imports::Correction, syntax};
+use crate::{
+    imports::{Correction, is_script},
+    syntax,
+};
 
 /// Over how many lines a quoted text may go on.
 const MAX_LINES: usize = 6;
@@ -16,10 +19,11 @@ pub fn correct(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<Corre
     syntax::new_errors(path, before, after)?;
     let mut text = std::str::from_utf8(after).ok()?.to_owned();
     let mut errors = syntax::count_errors(path, &text)?;
+    let has_patterns = is_script(path);
     let mut corrected = Vec::new();
     let mut at = 0;
     while at < text.lines().count() && corrected.len() < MAX_TEXTS {
-        if let Some(joined) = joined(&text, at) {
+        if let Some(joined) = joined(&text, at, has_patterns) {
             let fewer = syntax::count_errors(path, &joined)?;
             if fewer < errors {
                 (text, errors) = (joined, fewer);
@@ -31,7 +35,7 @@ pub fn correct(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<Corre
     (!corrected.is_empty()).then(|| Correction {
         content: text.into_bytes(),
         note: format!(
-            "[A text in quotes cannot go on in the next line, so the line break in it was written as \\n for \
+            "[A text in quotes or a pattern cannot go on in the next line, so the line break in it was written as \\n for \
              you, in line {}. Leave it like this, and go on.]\n",
             corrected.join(" and ")
         ),
@@ -39,16 +43,16 @@ pub fn correct(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<Corre
 }
 
 /// The text with this line and the next ones as one, if its last quotes only end there.
-fn joined(text: &str, at: usize) -> Option<String> {
+fn joined(text: &str, at: usize, has_patterns: bool) -> Option<String> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut whole = without_end(lines[at]).to_owned();
-    if !is_open(&whole) {
+    if !is_open(&whole, has_patterns) {
         return None;
     }
     for last in at + 1..lines.len().min(at + MAX_LINES) {
         whole.push_str("\\n");
         whole.push_str(without_end(lines[last]));
-        if !is_open(&whole) {
+        if !is_open(&whole, has_patterns) {
             let line_end = &lines[last][without_end(lines[last]).len()..];
             return Some(
                 [
@@ -68,11 +72,14 @@ fn without_end(line: &str) -> &str {
     line.trim_end_matches(['\r', '\n'])
 }
 
-/// Whether the line ends in the middle of a quoted text. A comment can have a sign that looks like the start of one.
-fn is_open(line: &str) -> bool {
+/// Whether the line ends in the middle of a quoted text or a pattern such as `/a/g`. A comment can have a sign that
+/// looks like the start of one.
+fn is_open(line: &str, has_patterns: bool) -> bool {
     let mut open = None;
     let mut last = ' ';
-    let mut signs = line.chars();
+    // Behind these a slash does not divide.
+    let mut can_be_pattern = has_patterns;
+    let mut signs = line.chars().peekable();
     while let Some(sign) = signs.next() {
         let is_comment = sign == '#' && last.is_whitespace() || (last, sign) == ('/', '/');
         if open.is_none() && is_comment {
@@ -84,8 +91,14 @@ fn is_open(line: &str) -> bool {
                 signs.next();
             }
             ('"' | '\'', None) => open = Some(sign),
+            ('/', None) if can_be_pattern && !matches!(signs.peek(), Some('/' | '*')) => {
+                open = Some(sign);
+            }
             (_, Some(quote)) if sign == quote => open = None,
             _ => {}
+        }
+        if !sign.is_whitespace() {
+            can_be_pattern = has_patterns && "(=,:[!&|?{};".contains(sign);
         }
     }
     open.is_some()
@@ -112,6 +125,11 @@ mod tests {
                 "a.py",
                 "print(\"a\r\n\")\r\nb = 1\r\n",
                 "print(\"a\\n\")\r\nb = 1\r\n",
+            ),
+            (
+                "a.js",
+                "const b = 6 / 2; // a / b\nf(b.replace(/\n/g, ' ')); /* c\n*/\n",
+                "const b = 6 / 2; // a / b\nf(b.replace(/\\n/g, ' ')); /* c\n*/\n",
             ),
             ("a.json", "{\"a\": \"b\nc\"}", "{\"a\": \"b\\nc\"}"),
             // Another mistake is left for the model.
