@@ -331,7 +331,7 @@ fn can_be_between(statement: Node, code: &str) -> bool {
 }
 
 /// Where the first import can stand: behind what has to be at the very top.
-fn top(path: &Path, code: &str) -> usize {
+pub fn top(path: &Path, code: &str) -> usize {
     let Some((tree, _)) = syntax::parse(path, code.as_bytes()) else {
         return 0;
     };
