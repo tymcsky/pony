@@ -35,8 +35,8 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
         return None;
     }
     Some(format!(
-        "[An import in this file leads nowhere, so the program would stop there. Fix it next, unless you \
-         are about to write what is missing:]\n{}\n",
+        "[The change was made, but an import that you wrote leads nowhere, so the program would stop there. \
+         Write another one next, unless you are about to write what is missing:]\n{}\n",
         errors.join("\n")
     ))
 }

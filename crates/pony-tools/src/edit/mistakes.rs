@@ -46,11 +46,14 @@ pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String
     is_broken.then(|| errors(context, path, None, content))?
 }
 
-/// Corrects the imports of a file if the model already heard that one of them leads nowhere, and writes one
-/// again that does.
+/// Corrects imports that lead nowhere. The first time only if the model made the file itself that has the name,
+/// because otherwise it may be about to write what is missing. After that it had its chance.
 pub fn correct(context: &ToolContext, path: &Path, after: &[u8]) -> Option<Correction> {
     let was_told = context.broken.lock().unwrap().contains(path);
-    was_told.then(|| imports::correct(&context.root, path, after))?
+    let made = context.made.lock().unwrap();
+    imports::correct(&context.root, path, after, &|file| {
+        was_told || made.contains(file)
+    })
 }
 
 /// All files that the model has left with a mistake, and what is wrong in them now. One that was corrected in
@@ -95,9 +98,20 @@ mod tests {
                 Err(write) => project.call(&WriteFile, write).await,
             };
             assert_eq!(project.text("index.js"), right, "{}", again.text);
-            assert!(again.text.contains("It is corrected now"), "{}", again.text);
+            assert!(again.text.contains("was corrected"), "{}", again.text);
             assert!(!again.text.contains("does not export"), "{}", again.text);
         }
+
+        // Here it is clear at once, because the model just made the file.
+        let project = Project::new(&[("mean.js", "export const mean = 1;\n")]);
+        for (path, content) in [
+            ("median.js", "export const median = 1;\n"),
+            ("index.js", wrong),
+        ] {
+            let input = json!({"path": path, "content": content});
+            project.call(&WriteFile, input).await;
+        }
+        assert_eq!(project.text("index.js"), right);
     }
 
     use serde_json::json;

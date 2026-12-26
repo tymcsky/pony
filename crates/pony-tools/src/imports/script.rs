@@ -195,17 +195,23 @@ fn candidates(target: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The file of the project that exports a name. One next to `target` comes first.
+/// The file of the project that has a name. One next to `target` comes first.
 pub fn file_with(root: &Path, target: &Path, name: &str) -> Option<String> {
-    other_file(root, target, name, |path| exports(path, name))
+    other_file(root, target, name, |path| makes(path, name))
 }
 
-fn exports(path: &Path, name: &str) -> bool {
-    Exports::of(path).is_some_and(|exports| exports.has(name))
+fn makes(path: &Path, name: &str) -> bool {
+    Exports::of(path).is_some_and(|exports| exports.makes(name))
 }
 
-/// The first name in a file that comes from the wrong place, if it is clear where it is.
-pub fn wrong(root: &Path, path: &Path, tree: Node, code: &str) -> Option<Wrong> {
+/// The first name in a file that comes from the wrong place, if it is clear where it is. `is_sure` says so of the
+/// file that has it.
+pub fn wrong(
+    root: &Path,
+    path: &Path,
+    is_sure: &dyn Fn(&Path) -> bool,
+    (tree, code): (Node, &str),
+) -> Option<Wrong> {
     children(tree).into_iter().find_map(|statement| {
         let from = statement.child_by_field_name("source")?;
         let source = quoted(from, code);
@@ -234,7 +240,8 @@ pub fn wrong(root: &Path, path: &Path, tree: Node, code: &str) -> Option<Wrong> 
             if name == "default" || known.has(name) {
                 return None;
             }
-            let file = only_file(root, path, &target, name, |file| exports(file, name))?;
+            let file = only_file(root, path, &target, name, |file| makes(file, name))
+                .filter(|file| is_sure(file))?;
             let source = source_of(path.parent()?, &file, &target)?;
             let written = text(from, code);
             let quote = &written[..1];
