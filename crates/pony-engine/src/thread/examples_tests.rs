@@ -13,8 +13,11 @@ fn write(text: &str) -> Step {
 }
 
 /// What the model was told last in each request.
-async fn told(mode: Mode, steps: Vec<Step>) -> Vec<String> {
+async fn told(mode: Mode, steps: Vec<Step>, before: Option<&str>) -> Vec<String> {
     let f = Fixture::new(steps);
+    if let Some(before) = before {
+        std::fs::write(f.root.join("double.mjs"), before).unwrap();
+    }
     let mut config = f.config();
     config.finish_check = true;
     config.gate.set_mode(mode);
@@ -38,7 +41,8 @@ async fn an_example_that_is_wrong_goes_back_to_the_model() {
         // Work with several steps is compared with the request.
         Step::Say("Nothing is open."),
     ];
-    let told = told(Mode::Auto, steps).await;
+    let told = told(Mode::Auto, steps, None).await;
+    assert!(!told[0].contains("Pony tried"), "{}", told[0]);
     let wrong = "- double(2) gives 3, but it has to give 4.";
     assert!(told[1].contains(wrong), "{}", told[1]);
     assert!(told[2].contains("not done yet"), "{}", told[2]);
@@ -52,7 +56,19 @@ async fn nothing_runs_that_the_person_would_have_to_allow() {
         write("export const double = (x) => x + 1;\n"),
         Step::Say("Done."),
     ];
-    let told = told(Mode::AcceptEdits, steps).await;
+    let told = told(Mode::AcceptEdits, steps, None).await;
     assert_eq!(told.len(), 2);
     assert!(!told[1].contains("double(2)"), "{}", told[1]);
+}
+
+#[tokio::test]
+async fn the_model_hears_what_the_code_gives_before_it_begins() {
+    let before = "export const double = (x) => x + 1;\n";
+    let told = told(Mode::Auto, vec![Step::Say("I see.")], Some(before)).await;
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains("before any change:\n- double(2) gives 3"),
+        "{}",
+        told[0]
+    );
 }

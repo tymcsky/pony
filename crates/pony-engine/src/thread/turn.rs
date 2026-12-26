@@ -183,6 +183,10 @@ impl Worker {
             if held_back && inputs.is_empty() && results.is_empty() {
                 return Ok(TurnStatus::Completed);
             }
+            for input in &inputs {
+                let examples = self.examples_before(&input.text, cancel).await;
+                self.notes.extend(examples);
+            }
             let agents = self.agents().cloned();
             if let (Some(opening), Some(agents)) = (&mut self.opening, agents) {
                 opening.push_str(&prompt::at_once(agents.at_once().await));

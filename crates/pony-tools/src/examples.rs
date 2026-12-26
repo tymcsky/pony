@@ -20,7 +20,7 @@ use crate::{
     paths,
 };
 
-const MAX_TIME: Duration = Duration::from_secs(10);
+const MAX_TIME: Duration = Duration::from_secs(30);
 
 /// What an example gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
