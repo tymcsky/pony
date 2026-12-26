@@ -16,6 +16,7 @@ mod hang;
 mod input;
 mod kept;
 mod missing;
+mod named_lines;
 pub mod names;
 mod outcome;
 mod passages;
