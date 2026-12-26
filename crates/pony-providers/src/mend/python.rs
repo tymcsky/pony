@@ -9,12 +9,12 @@
 use pony_protocol::model::ToolSpec;
 use serde_json::{Map, Value};
 
+use super::Call;
+
 const START: &str = "<|tool_call_start|>";
-const END: &str = "<|tool_call_end|>";
+pub(super) const END: &str = "<|tool_call_end|>";
 /// Lists in lists beyond this are no call.
 const MAX_DEPTH: usize = 32;
-
-type Call = (String, Value);
 
 /// The calls at the end of a text, and the text in front of them.
 pub fn calls(text: &str, tools: &[ToolSpec]) -> Option<(String, Vec<Call>)> {

@@ -8,13 +8,11 @@
 use pony_protocol::model::ToolSpec;
 use serde_json::{Map, Value};
 
-use super::json;
+use super::{Call, json};
 
 pub(super) const OPEN: &str = "<tool_call>";
 pub(super) const CLOSE: &str = "</tool_call>";
 const FUNCTION: &str = "<function=";
-
-type Call = (String, Value);
 
 /// The calls at the end of a text, and the text in front of them. Calls that something follows, or that
 /// are in a code block, are examples. If one of them cannot be read, none counts.

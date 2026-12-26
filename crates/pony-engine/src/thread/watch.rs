@@ -1,7 +1,7 @@
 //! Watches a reply while it arrives, and ends it if the model does not get out of a rut by itself.
 
 use pony_protocol::model::{Block, Message, Role, ToolSpec};
-use pony_providers::{ErrorKind, ProviderError, Stop, StreamPart, before_same_call};
+use pony_providers::{ErrorKind, ProviderError, Stop, StreamPart, calls_without_wait};
 
 use super::{
     repeats::{self, Repeats},
@@ -18,7 +18,7 @@ const DECIDE: &str = "<note>\nYou went over the same thoughts again and again, s
 pub enum Rut {
     /// It writes the same text over and over.
     Text,
-    /// It writes the same calls as text over and over.
+    /// It writes calls as text and does not wait for their results.
     Calls,
     /// It goes round in its thoughts, in other words each time.
     Thoughts,
@@ -29,7 +29,7 @@ impl Rut {
     pub fn error(self) -> ProviderError {
         let message = match self {
             Rut::Text => "The model wrote the same text over and over",
-            Rut::Calls => "The model wrote the same calls over and over",
+            Rut::Calls => "The model did not wait for the results of its calls",
             Rut::Thoughts => "The model went round in circles in its thoughts",
         };
         ProviderError {
@@ -54,7 +54,7 @@ pub struct Watch<'a> {
     answer: String,
     /// How long the answer was when Pony last looked for calls in it.
     looked_at: usize,
-    /// The reply up to where its calls began to repeat.
+    /// The reply up to where it should have waited.
     calls: Option<Message>,
 }
 
@@ -76,7 +76,7 @@ impl<'a> Watch<'a> {
             }
             StreamPart::Text(text) => {
                 self.answer.push_str(text);
-                if self.has_same_calls() {
+                if self.does_not_wait() {
                     return Some(Rut::Calls);
                 }
                 self.repeats.add(text).then_some(Rut::Text)
@@ -88,12 +88,12 @@ impl<'a> Watch<'a> {
         }
     }
 
-    fn has_same_calls(&mut self) -> bool {
+    fn does_not_wait(&mut self) -> bool {
         if self.answer.len() < self.looked_at + STEP {
             return false;
         }
         self.looked_at = self.answer.len();
-        self.calls = before_same_call(&self.answer, self.tools);
+        self.calls = calls_without_wait(&self.answer, self.tools);
         self.calls.is_some()
     }
 }
