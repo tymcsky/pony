@@ -184,7 +184,8 @@ In `accept-edits` and `auto`, Pony also deletes a file in the project without as
 itself in this session and nobody else has changed it since, such as a test script. In `auto`, PowerShell
 commands that only list the names of files can look anywhere on the computer, except in `.pony` and
 where a rule is against it. What is in files outside the project still asks. The temporary folder that the
-sandbox gives a session can be read in every mode.
+sandbox gives a session can be read in every mode, and in these two modes Pony can also write there without
+asking, for example a script for a try. Commands can do that anyway, and the folder is deleted with the session.
 
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
 you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as

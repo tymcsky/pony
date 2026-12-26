@@ -111,6 +111,17 @@ impl Worker {
         self.steer.after_calls()
     }
 
+    /// Where the model can write without a permission, if that is what was refused.
+    fn own_place(&self, access: &Access) -> String {
+        match (access, &self.config.context.sandbox) {
+            (Access::Write(_), Some(sandbox)) => format!(
+                " A file of your own, such as a script for a try, can go to {}, which needs no permission.",
+                sandbox.temp().display()
+            ),
+            _ => String::new(),
+        }
+    }
+
     async fn run_call(&self, call: &Call, cancel: &CancellationToken) -> (Block, ToolStatus) {
         let mut item = ToolItem {
             id: new_id(),
@@ -286,7 +297,7 @@ impl Worker {
                 Checked::Stopped => return None,
                 Checked::Refused(why) if gate.mode() == Mode::Auto => {
                     return Some(Decision::Deny {
-                        reason: Some(prompt::refused(&why)),
+                        reason: Some(prompt::refused(&why) + &self.own_place(&prepared.access)),
                     });
                 }
                 // The person chose another mode in the meantime.

@@ -72,7 +72,7 @@ impl Tool for ReadFile {
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: Input = parse(input)?;
-        let path = paths::resolve(&context.root, &input.path)?;
+        let path = context.resolve(&input.path)?;
         let offset = input.offset.unwrap_or(1).max(1);
         let mut title = format!("Read {}", paths::display(&context.root, &path));
         if offset > 1 {

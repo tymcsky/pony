@@ -226,6 +226,8 @@ pub struct Gate {
     tools: Option<PathBuf>,
     /// The project's folder for what the agent saves for the person, which is in `home` too.
     artifacts: Option<PathBuf>,
+    /// The temporary folder of the commands, which belongs to this session alone.
+    temp: Option<PathBuf>,
     /// What `~` means in a command, if that is known.
     user_folder: Option<String>,
     rules: Rules,
@@ -252,6 +254,7 @@ impl Gate {
             shell,
             tools: None,
             artifacts: None,
+            temp: None,
             user_folder: None,
             rules,
             grants: Arc::default(),
@@ -285,6 +288,7 @@ impl Gate {
             shell: self.shell,
             tools: self.tools.clone(),
             artifacts: self.artifacts.clone(),
+            temp: self.temp.clone(),
             user_folder: self.user_folder.clone(),
             rules: self.rules.clone(),
             grants: self.grants.clone(),
@@ -352,6 +356,14 @@ impl Gate {
     /// Says where the project's artifacts are. They can be changed like the files of the project.
     pub fn with_artifacts(mut self, folder: Option<PathBuf>) -> Self {
         self.artifacts = folder;
+        self
+    }
+
+    /// Says where commands have their temporary files. Commands may write there anyway, so the agent may do the
+    /// same with its other tools. The path must have its links resolved.
+    pub fn with_temp(mut self, folder: Option<PathBuf>) -> Self {
+        self.readable.extend(folder.clone());
+        self.temp = folder;
         self
     }
 
@@ -507,7 +519,9 @@ impl Gate {
         };
         let in_tools = within(&self.tools);
         let in_artifacts = within(&self.artifacts);
-        let guarded = match in_tools.as_ref().or(in_artifacts.as_ref()) {
+        let in_temp = within(&self.temp);
+        let own = in_tools.as_ref().or(in_artifacts.as_ref());
+        let guarded = match own.or(in_temp.as_ref()) {
             Some(rest) => guarded::is_in_own_folder(rest),
             None => path.starts_with(&self.home) || guarded::is_in_own_folder(path),
         };
@@ -517,7 +531,8 @@ impl Gate {
         if self.free && path.starts_with(&self.root) {
             return Verdict::Allow;
         }
-        let inside = path.starts_with(&self.root) || in_artifacts.is_some();
+        let is_own = in_artifacts.is_some() || in_temp.is_some();
+        let inside = path.starts_with(&self.root) || is_own;
         if let Some(verdict) = restricted {
             return verdict;
         }
@@ -1079,6 +1094,34 @@ mod tests {
         // Elsewhere, this is a plain name of a file in the project.
         #[cfg(windows)]
         assert_eq!(f.check("shell", r"ls \\server\share"), "ask");
+    }
+
+    #[test]
+    fn the_temporary_folder_of_commands_is_like_the_project() {
+        let mut f = fixture(&[], &[], &[]);
+        let temp = f.gate.root.parent().unwrap().join("temp");
+        let gate = f.gate.for_agent(false);
+        f.gate = gate.with_temp(Some(temp.clone()));
+        let check = |f: &Fixture, name: &str| f.gate.check(&Access::Write(temp.join(name)));
+        assert!(matches!(check(&f, "try.js"), Verdict::Ask { .. }));
+        f.gate.set_mode(Mode::Auto);
+        assert_eq!(check(&f, "try.js"), Verdict::Allow);
+        let beside = Access::Write(temp.with_file_name("temporary").join("a.js"));
+        assert!(matches!(f.gate.check(&beside), Verdict::Ask { .. }));
+        assert!(matches!(
+            check(&f, ".git/config"),
+            Verdict::Ask { person: true, .. }
+        ));
+        assert_eq!(
+            f.gate.for_agent(false).check_write(&temp.join("a")),
+            Verdict::Allow
+        );
+        assert_ne!(
+            f.gate.for_agent(true).check_write(&temp.join("a")),
+            Verdict::Allow
+        );
+        f.gate.set_mode(Mode::Plan);
+        assert!(matches!(check(&f, "try.js"), Verdict::Deny { .. }));
     }
 
     #[test]

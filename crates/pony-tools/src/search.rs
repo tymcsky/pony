@@ -90,7 +90,7 @@ impl Tool for Glob {
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: GlobInput = parse(input)?;
-        let base = paths::resolve(&context.root, input.path.as_deref().unwrap_or("."))?;
+        let base = context.resolve(input.path.as_deref().unwrap_or("."))?;
         Ok(Prepared {
             access: Access::Read(base.clone()),
             title: title("Find files", &input.pattern, input.path.as_deref()),
@@ -133,7 +133,7 @@ impl Tool for Grep {
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: GrepInput = parse(input)?;
-        let base = paths::resolve(&context.root, input.path.as_deref().unwrap_or("."))?;
+        let base = context.resolve(input.path.as_deref().unwrap_or("."))?;
         let regex = RegexMatcherBuilder::new()
             .case_insensitive(input.ignore_case)
             .build(&input.pattern)
