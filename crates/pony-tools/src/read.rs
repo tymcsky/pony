@@ -12,7 +12,9 @@ use pony_protocol::model::{FileData, ImageData, ToolSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, parse, paths};
+use crate::{
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths,
+};
 
 const MAX_LINES: usize = 2000;
 const MAX_LINE_CHARS: usize = 2000;
@@ -98,7 +100,14 @@ impl Action for Read {
 impl Read {
     fn read(&self, context: &ToolContext) -> Result<ToolOutput, String> {
         let name = paths::display(&context.root, &self.path);
-        let meta = fs::metadata(&self.path).map_err(|e| format!("Cannot read {name}: {e}"))?;
+        let meta = fs::metadata(&self.path).map_err(|error| {
+            let instead = match error.kind() {
+                io::ErrorKind::NotFound => missing::same_name(context, &self.path),
+                _ => None,
+            };
+            let instead = instead.map_or(String::new(), |instead| format!(". {instead}"));
+            format!("Cannot read {name}: {error}{instead}")
+        })?;
         if meta.is_dir() {
             let list = names_in(&self.path).map_err(|e| format!("Cannot read {name}: {e}"))?;
             return Ok(ToolOutput::ok(format!("{name} is a folder with:\n{list}")));
@@ -353,6 +362,18 @@ mod tests {
         assert_eq!(
             project.call(&ReadFile, input).await.text,
             "2500\tline 2500\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_in_another_folder_is_named() {
+        let project = Project::new(&[("src/page.js", "")]);
+        let output = project.call(&ReadFile, json!({"path": "page.js"})).await;
+        assert!(output.is_error);
+        assert!(
+            output.text.ends_with("Did you mean src/page.js?"),
+            "{}",
+            output.text
         );
     }
 

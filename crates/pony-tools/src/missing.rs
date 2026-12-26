@@ -3,7 +3,7 @@
 
 use std::{fs, path::Path};
 
-use crate::{ToolContext, paths};
+use crate::{ToolContext, paths, search::walk};
 
 /// What shells and programs say about a file that is not there.
 const SIGNS: [&str; 5] = [
@@ -15,6 +15,9 @@ const SIGNS: [&str; 5] = [
 ];
 /// Folders with more than this are not searched for a name that is close.
 const MAX_NAMES: usize = 2_000;
+/// How many files of the project are looked at for one with the same name, and how many of them are named.
+const MAX_WALKED: usize = 20_000;
+const MAX_SAME: usize = 3;
 
 /// What to tell the model about the first such file in the project or among its tools. Elsewhere the
 /// names of other files are not for the model.
@@ -50,6 +53,18 @@ pub(crate) fn hint(context: &ToolContext, output: &str) -> Option<String> {
         "[There is no file {}.{close}]",
         paths::display(&context.root, missing)
     ))
+}
+
+/// Says where files with this name are, for a path that leads to none. Models often forget a folder.
+pub(crate) fn same_name(context: &ToolContext, path: &Path) -> Option<String> {
+    let name = path.file_name()?;
+    let found = walk(&context.root).take(MAX_WALKED);
+    let found = found.filter(|file| file.file_name() == Some(name));
+    let found: Vec<_> = found
+        .take(MAX_SAME)
+        .map(|file| paths::display(&context.root, &file))
+        .collect();
+    (!found.is_empty()).then(|| format!("Did you mean {}?", found.join(" or ")))
 }
 
 fn is_real_folder(path: &Path) -> bool {
@@ -111,6 +126,15 @@ mod tests {
         let other = folder.join("zzz").display().to_string();
         let hint = hint(&project.context, &format!("'{other}' does not exist")).unwrap();
         assert!(!hint.contains("closest"), "{hint}");
+    }
+
+    #[test]
+    fn a_forgotten_folder_is_named() {
+        let project = Project::new(&[("src/page.js", ""), ("test/page.js", ""), ("a.js", "")]);
+        let same = |name: &str| same_name(&project.context, &project.context.root.join(name));
+        let found = same("page.js").unwrap();
+        assert_eq!(found, "Did you mean src/page.js or test/page.js?");
+        assert_eq!(same("b.js"), None);
     }
 
     #[test]

@@ -176,7 +176,7 @@ fn matcher(pattern: &str) -> Result<GlobMatcher, String> {
 
 /// The files below `base`. Links are not followed, so a walk stays inside the folder that the
 /// permission gate allowed.
-fn walk(base: &Path) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn walk(base: &Path) -> impl Iterator<Item = PathBuf> {
     WalkBuilder::new(base)
         .require_git(false)
         .sort_by_file_path(Path::cmp)
