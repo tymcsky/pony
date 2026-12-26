@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { VERSION } from "../platform";
 import { attempt, call, closeSettings, type Theme, toast, useStore } from "../store";
 import { IconButton } from "./parts";
+import { PhoneModels } from "./PhoneModels";
 import { Confirm, Row, Section, Select, Toggle } from "./settings/fields";
 
 /** What the app on a phone shows until it knows a computer. */
@@ -56,7 +57,7 @@ export function PairPage() {
   );
 }
 
-/** The settings of the app itself. Those of Pony are only on the computer. */
+/** The settings of the app itself, and the models of the computer. Pony's own settings are only on the computer. */
 export function PhoneSettings() {
   const { theme, computer, connection } = useStore();
   const [background, setBackground] = useState<boolean>();
@@ -99,6 +100,7 @@ export function PhoneSettings() {
             </div>
           </div>
         </Section>
+        {connection === "ready" && <PhoneModels />}
         <Section title="Notifications" hint="You hear about work that goes on when you leave the app. What starts on your computer later shows up within about 15 minutes.">
           <Row label="Sounds and kinds">
             {(id) => (
