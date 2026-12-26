@@ -16,7 +16,9 @@ use pony_protocol::{
 use pony_tools::clip;
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, advice::Aside, question::asks_person, transcript::whole, turn::Worker};
+use super::{
+    Approvals, Shared, advice::Aside, question::waits_for_person, transcript::whole, turn::Worker,
+};
 use crate::{instructions, prompt};
 use patch::Patch;
 
@@ -114,7 +116,7 @@ impl Worker {
         let is_possible = self.may_look()
             // It may be waiting for the person.
             && !answer.is_empty()
-            && !asks_person(answer);
+            && !(waits_for_person(answer) && self.config.approvals != Approvals::Decline);
         if !is_possible {
             return false;
         }

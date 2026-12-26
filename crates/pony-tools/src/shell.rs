@@ -17,7 +17,7 @@ use crate::{
     downloads::Downloads,
     foreground::{self, Waited},
     hang::{self, Watch},
-    missing, named_lines, outcome, parse, pipes,
+    imports, missing, named_lines, outcome, parse, pipes,
     process::End,
     screen, sign_in,
 };
@@ -265,6 +265,7 @@ fn and_then(script: &str) -> Option<String> {
 pub(crate) fn failure_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
     // The sandbox looks like the cause of a wrong name too.
     missing::hint(context, output)
+        .or_else(|| imports::hint(&context.root, output))
         .or_else(|| sign_in::hint(context, outside, output))
         .or_else(|| pipes::hint(context, outside, output))
         .or_else(|| sandbox_hint(context, outside, output))
