@@ -21,6 +21,8 @@ use super::{
 
 /// The person may wait for this, so it is only for quick tests.
 const MAX_TIME: Duration = Duration::from_secs(60);
+/// A project that takes longer to copy is too large for this.
+const MAX_COPY_TIME: Duration = Duration::from_secs(15);
 /// How many tests are named at most.
 const MAX_NAMES: usize = 10;
 
@@ -98,7 +100,9 @@ impl Worker {
         };
         // Without a copy, the model only does not hear this.
         let folder = folder.ok()?;
-        checkpoints.at(folder.path()).fill(files).await.ok()?;
+        let copy = checkpoints.at(folder.path());
+        let filled = tokio::time::timeout(MAX_COPY_TIME, copy.fill(files)).await;
+        filled.ok()?.ok()?;
         let project = context.root.strip_prefix(checkpoints.top()).ok()?;
         let copy = folder.path().join(project);
         let ended = run_in_copy(context, &copy, command, MAX_TIME, cancel.child_token()).await?;
