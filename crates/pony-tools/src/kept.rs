@@ -10,11 +10,13 @@ use std::{
 
 use pony_protocol::new_id;
 
-use crate::{ToolContext, clip, clip_with, paths};
+use crate::{ToolContext, clip, clip_with, errors_in::errors_in, middle, paths};
 
 const OUTPUT_FOLDER: &str = ".pony/output";
 /// After this time a file is removed when something new is kept.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Which part of the room can go to errors from the middle of an output.
+const ERRORS_SHARE: usize = 3;
 /// How long the names of the folders for single files are.
 const ID_LENGTH: usize = 8;
 
@@ -42,17 +44,25 @@ pub fn keep(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Strin
 }
 
 /// Shortens what a program printed. If something is left out, the whole text goes into a file, so that
-/// the model can look there instead of running the program again.
+/// the model can look there instead of running the program again, and it sees what looks like an error.
 pub fn clip_and_keep(context: &ToolContext, text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.into();
     }
     match keep(&context.root, OUTPUT_FOLDER, "output.txt", text.as_bytes()) {
         Ok(path) => {
-            let remark = format!(
+            let room = max / ERRORS_SHARE;
+            let errors = errors_in(text, middle(text, max - room), room);
+            let mut remark = format!(
                 ". The whole output is in {path}. Search it with grep, or read a part of it with \
                  read_file, instead of running this again."
             );
+            if let Some(errors) = &errors {
+                remark.push_str(&format!(
+                    " These lines in the part that is left out look like errors:\n{errors}"
+                ));
+            }
+            let max = max - errors.map_or(0, |errors| errors.len().min(room));
             clip_with(text, max, &remark)
         }
         // The shortened text is what the model would get anyway.
@@ -107,6 +117,19 @@ mod tests {
         assert_eq!(clip_and_keep(&project.context, "short", 1_000), "short");
         let files = fs::read_dir(project.context.root.join(OUTPUT_FOLDER)).unwrap();
         assert_eq!(files.count(), 2);
+    }
+
+    #[test]
+    fn an_error_in_the_middle_is_shown() {
+        let project = Project::new(&[]);
+        let mut lines: Vec<_> = (1..=500).map(|n| format!("test {n} ... ok")).collect();
+        lines[249] = "error: it broke".into();
+        let short = clip_and_keep(&project.context, &lines.join("\n"), 1_000);
+        assert!(
+            short.contains("look like errors:\n250\terror: it broke\n"),
+            "{short}"
+        );
+        assert!(short.len() < 1_500, "{}", short.len());
     }
 
     #[test]
