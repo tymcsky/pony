@@ -11,6 +11,7 @@ pub mod nudge;
 mod reminder;
 mod request;
 mod shown;
+mod tests_run;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -28,6 +29,7 @@ pub use circles::Done;
 use lookup::Lookup;
 use request::Request;
 use shown::Shown;
+use tests_run::TestsRun;
 
 /// How often in a row the model is asked to go on after it stopped too early.
 const MAX_NUDGES: u32 = 2;
@@ -86,6 +88,7 @@ pub struct Steer {
     pub circles: Circles,
     pub lookup: Lookup,
     pub checks: Checks,
+    pub tests_run: TestsRun,
     nudges: u32,
     /// Whether the next reply has to be a call, because the model only wrote about one.
     pub must_call: bool,
@@ -211,6 +214,7 @@ impl Steer {
             self.shown.start();
             self.lookup.start();
             self.checks = Checks::default();
+            self.tests_run = TestsRun::default();
         }
         self.listed = false;
         // More about the same request does not end the review.
