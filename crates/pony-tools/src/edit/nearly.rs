@@ -3,7 +3,7 @@
 //! clear what they mean, the edit is made anyway, and otherwise they see the place that comes closest.
 
 mod from_memory;
-mod indentation;
+pub(super) mod indentation;
 mod one_sign;
 mod replay;
 mod signs;

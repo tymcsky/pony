@@ -30,6 +30,7 @@ mod merge;
 pub mod mistakes;
 mod nearly;
 mod no_old_text;
+mod own_function;
 mod same;
 pub mod several;
 mod split_off;
@@ -168,11 +169,12 @@ impl Tool for EditFile {
             let is_broken = context.broken.lock().unwrap().contains(&path);
             let mut replaced = context.replaced.lock().unwrap();
             match replaced.get_mut(&path) {
-                Some(replaced) => replaced
-                    .instead(text, &input.old_text, is_broken, |before| {
-                        replace(before, &input)
-                    })
-                    .map_err(|why| error + why),
+                Some(replaced) => {
+                    let texts = (&*input.old_text, &*input.new_text);
+                    let again = |before: &str| replace(before, &input);
+                    let after = replaced.instead(&path, text, texts, is_broken, again);
+                    after.map_err(|why| error + why)
+                }
                 None => Err(error),
             }
         });
