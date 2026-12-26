@@ -23,7 +23,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::effort::Levels;
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots,
+    mend, model_info,
+    notes::arrange,
+    server_context, server_file, server_slots,
     silence::{Piece, Silence},
 };
 
@@ -303,7 +305,13 @@ fn model_sees(list: &Value, model: &str) -> Option<bool> {
 fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": request.system })];
     for message in request.messages {
-        add_message(&mut messages, message, name);
+        if first_party {
+            add_message(&mut messages, message, name);
+            continue;
+        }
+        for message in arrange(message) {
+            add_message(&mut messages, &message, name);
+        }
     }
     let mut body = json!({
         "model": request.model,
