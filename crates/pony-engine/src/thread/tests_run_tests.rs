@@ -167,6 +167,6 @@ async fn a_plan_at_the_end_is_answered_with_the_command_for_the_tests() {
     client.say("Write a test");
     client.turn().await;
     let last = texts(f.requests()[2].last().unwrap()).concat();
-    assert!(last.contains("Call the tool for it now. If all"), "{last}");
+    assert!(last.contains("its next step now. If all"), "{last}");
     assert!(last.contains("node --test"), "{last}");
 }

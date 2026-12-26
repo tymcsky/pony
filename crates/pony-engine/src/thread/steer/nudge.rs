@@ -60,7 +60,16 @@ impl Steer {
         } else if self.is_written_call(text) {
             self.must_call = true;
             // Models take a word about the form for a wish to have it.
-            "You only wrote about your next step, so nothing ran. Call the tool for it now."
+            match self.acted {
+                false => {
+                    "You only wrote about your next step, so nothing ran. Call the tool for it now."
+                }
+                // A small model took the words above for its work before, and began to doubt that.
+                true => {
+                    "What you did before is in place. But your last reply was only a plan, so none of it ran. \
+                     Call the tool for its next step now."
+                }
+            }
         } else if !self.acted && self.nudges == 0 && claims_work(text) && !self.is_question() {
             "Your answer says that you changed something, but for this request nothing was changed, and no \
              command ran. If the work is still to do, do it now by calling the tools. If you meant \
@@ -112,8 +121,11 @@ mod tests {
         let note = steer.nudge(call, false, App::None);
         assert!(note.unwrap().contains("nothing ran"));
         assert!(steer.must_call);
+        steer.follow("edit_file", &json!({"path": "a.js"}));
         steer.after_calls();
         assert!(!steer.must_call);
+        let note = steer.nudge(call, false, App::None);
+        assert!(note.unwrap().contains("before is in place"));
         // Now there is work behind it.
         let list = r#"{"tasks": [{"title": "Fix it", "status": "done"}]}"#;
         let note = steer.nudge(list, false, App::None);

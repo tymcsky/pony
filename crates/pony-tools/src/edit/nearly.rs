@@ -108,10 +108,10 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         }
     }
     let advice = "old_text was not found";
-    if letters_in(new) >= MIN_LETTERS && text.contains(new.trim()) {
+    if let Some(line) = line_of(new, text, &lines).filter(|_| letters_in(new) >= MIN_LETTERS) {
         return Err(format!(
-            "{advice}, but new_text is already in the file. If you made this change before, go on \
-             with the next step."
+            "{advice}, but new_text is already in the file, from line {line} on. So this change is in \
+             place, and you can go on with the next step."
         ));
     }
     if best.0 == 0 {
@@ -127,6 +127,17 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
          numbers:\n{}",
         numbered(&shown, best.1, end)
     ))
+}
+
+/// The number of the line where this text is, whatever indentation it has there.
+fn line_of(wanted: &str, text: &str, lines: &[&str]) -> Option<usize> {
+    if let Some(at) = text.find(wanted.trim()) {
+        return Some(text[..at].matches('\n').count() + 1);
+    }
+    let wanted: Vec<&str> = wanted.trim().lines().map(str::trim).collect();
+    let is_there = |place: &[&str]| place.iter().zip(&wanted).all(|(a, b)| a.trim() == *b);
+    let start = lines.windows(wanted.len()).position(is_there)?;
+    Some(start + 1)
 }
 
 /// How much a line is like the one that the model wrote. Lines such as `}` are everywhere and say nothing
@@ -224,7 +235,14 @@ mod tests {
     #[test]
     fn an_edit_that_was_made_before_is_named() {
         let error = replace("let count = 2;\n", "let count = 1;", "let count = 2;").unwrap_err();
-        assert!(error.contains("already in the file"), "{error}");
+        assert!(
+            error.contains("already in the file, from line 1"),
+            "{error}"
+        );
+        // The model wrote it with tabs, and Pony took over the spaces of the file.
+        let new = "fn start() {\n\tprintln!(\"started\");\n}";
+        let error = replace(FILE, "fn start() {\n\tprint(1);\n}", new).unwrap_err();
+        assert!(error.contains("from line 7 on"), "{error}");
     }
 
     #[test]
