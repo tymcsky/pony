@@ -194,3 +194,21 @@ async fn a_plan_that_repeats_itself_is_no_answer() {
     assert_eq!(client.turn().await.0, TurnStatus::Completed);
     assert_eq!(*f.script.had_to_call.lock().unwrap(), [false, true, false]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn calls_that_are_written_again_and_again_are_made_once() {
+    let call = |path: &str| {
+        format!(
+            "<tool_call>{{\"name\": \"read_file\", \"arguments\": {{\"path\": \"{path}\"}}}}</tool_call>\n"
+        )
+    };
+    let calls = [call("a.txt"), call("b.txt")].concat().repeat(20);
+    let f = Fixture::new(vec![Step::Hang(calls.leak()), Step::Say("It says one.")]);
+    let mut client = client(&f);
+    client.say("What is in a.txt?");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = f.requests();
+    let made: Vec<_> = requests[1].iter().flat_map(Message::tool_uses).collect();
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[0].input["path"], "a.txt");
+}

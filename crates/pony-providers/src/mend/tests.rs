@@ -48,6 +48,7 @@ fn a_call_that_is_written_as_text_is_made() {
         "<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.py\", \"limit\": 5}}\n</tool_call>",
         "<tool_call>{\"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"a.py\\\", \\\"limit\\\": 5}\"}",
         "<tool_call>\n<function=read_file>\n<parameter=path>\na.py\n</parameter>\n<parameter=limit>\n5\n</parameter>\n</function>\n</tool_call>",
+        "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.py\", \"limit\": 5}}</tool_call>\n</final_answer>",
         "<function=read_file><parameter=path>a.py</parameter><parameter=limit>5</parameter></function></tool_call>",
         "<tool_call>read_file\n<arg_key>path</arg_key>\n<arg_value>a.py</arg_value>\n<arg_key>limit</arg_key><arg_value>5</arg_value></tool_call>",
     ] {

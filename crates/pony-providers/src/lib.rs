@@ -21,7 +21,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use catalog::{MODELS, ModelInfo, cost_usd, model_info};
 pub use describe::describe;
-pub use mend::{set_text, take_calls};
+pub use mend::{before_same_call, set_text, take_calls};
 
 /// One request. `system`, `tools` and earlier `messages` must not change during a session, because
 /// both caching and replayed reasoning depend on them.

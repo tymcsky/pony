@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 
 use super::json;
 
-const OPEN: &str = "<tool_call>";
-const CLOSE: &str = "</tool_call>";
+pub(super) const OPEN: &str = "<tool_call>";
+pub(super) const CLOSE: &str = "</tool_call>";
 const FUNCTION: &str = "<function=";
 
 type Call = (String, Value);
@@ -24,16 +24,30 @@ pub fn calls(text: &str, tools: &[ToolSpec]) -> Option<(String, Vec<Call>)> {
         .filter_map(|tag| text.find(tag))
         .min()?;
     let (before, mut rest) = text.split_at(start);
-    if !before.matches("```").count().is_multiple_of(2) || before.ends_with('`') {
+    if is_example(before) {
         return None;
     }
     let mut calls = Vec::new();
     while !rest.trim().is_empty() {
         let (call, after) = one(rest.trim_start())?;
         calls.push(read(call.trim(), tools)?);
-        rest = after;
+        rest = without_end_tag(after);
     }
     Some((before.trim_end().to_owned(), calls))
+}
+
+/// Models also close tags such as `<answer>` behind a call.
+fn without_end_tag(text: &str) -> &str {
+    let tag = text.trim_start().strip_prefix("</");
+    match tag.and_then(|tag| tag.split_once('>')) {
+        Some((name, after)) if is_name(name) => after,
+        _ => text,
+    }
+}
+
+/// Whether what comes after this text is in a code block or in quotes.
+pub(super) fn is_example(before: &str) -> bool {
+    !before.matches("```").count().is_multiple_of(2) || before.ends_with('`')
 }
 
 /// Splits off the inside of the first call. The last one may lack its closing tag.
@@ -52,7 +66,7 @@ fn one(text: &str) -> Option<(&str, &str)> {
     })
 }
 
-fn read(call: &str, tools: &[ToolSpec]) -> Option<Call> {
+pub(super) fn read(call: &str, tools: &[ToolSpec]) -> Option<Call> {
     if call.starts_with('{') {
         return from_json(call);
     }

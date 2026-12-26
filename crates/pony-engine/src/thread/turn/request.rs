@@ -107,7 +107,7 @@ impl Worker {
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
-            let mut watch = Watch::default();
+            let mut watch = Watch::new(&tools);
             let mut rut = None;
             // In a block of its own, so that the server hears at once if nobody waits any more.
             let outcome = {
@@ -161,13 +161,15 @@ impl Worker {
                 }
                 Some(Err(error)) => error,
             };
-            if rut == Some(Rut::Text)
-                && purpose == Purpose::Turn
-                && let Some(message) = watch.answer_before_repeats()
+            if purpose == Purpose::Turn
+                && let Some((message, stop)) = rut.and_then(|rut| watch.usable(rut))
             {
+                if stop == Stop::ToolUse {
+                    permit.keep();
+                }
                 return Ok(Some(ModelReply {
                     message,
-                    stop: Stop::EndTurn,
+                    stop,
                     usage: Usage::default(),
                     model: model.clone(),
                 }));
