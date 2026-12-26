@@ -1,10 +1,12 @@
 //! Finds imports that lead nowhere, right after a change. A small model often takes a new function from the
 //! wrong file, or a name that nobody defines. That is no syntax error, and without a run nobody notices.
 
+mod built_in;
 mod correct;
 mod exports;
 mod python;
 mod script;
+mod unimported;
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +19,14 @@ const MAX_SHOWN: usize = 5;
 const MAX_FILES: usize = 500;
 const MAX_LISTED: usize = 12;
 
+/// Where a file can get a name from.
+struct Place {
+    /// The path in the project.
+    file: String,
+    /// The import to write, if that is certain.
+    line: Option<String>,
+}
+
 /// Describes the imports in a file that lead nowhere since a change. Only files below `root` are looked at.
 pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8]) -> Option<String> {
     let find = match () {
@@ -24,6 +34,37 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
         () if python::is_python(path) => python::errors,
         () => return None,
     };
+    let errors = only_new(find, root, path, before, after)?;
+    Some(format!(
+        "[The change was made, but an import that you wrote leads nowhere, so the program would stop there. \
+         Write another one next, unless you are about to write what is missing:]\n{errors}\n"
+    ))
+}
+
+/// Describes the names that a file uses since a change without an import, although another file has them.
+pub fn new_unimported(
+    root: &Path,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    if !script::is_script(path) && !python::is_python(path) {
+        return None;
+    }
+    let errors = only_new(unimported::errors, root, path, before, after)?;
+    Some(format!(
+        "[The change was made, but an import is missing, so the program would stop there. Add it next:]\n\
+         {errors}\n"
+    ))
+}
+
+fn only_new(
+    find: fn(&Path, &Path, &[u8]) -> Vec<String>,
+    root: &Path,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
     let mut errors = find(root, path, after);
     if errors.is_empty() {
         return None;
@@ -31,14 +72,7 @@ pub fn new_errors(root: &Path, path: &Path, before: Option<&[u8]>, after: &[u8])
     let old = before.map_or(Vec::new(), |before| find(root, path, before));
     errors.retain(|error| !old.contains(error));
     errors.truncate(MAX_SHOWN);
-    if errors.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "[The change was made, but an import that you wrote leads nowhere, so the program would stop there. \
-         Write another one next, unless you are about to write what is missing:]\n{}\n",
-        errors.join("\n")
-    ))
+    (!errors.is_empty()).then(|| errors.join("\n"))
 }
 
 /// The names that a file of JavaScript or TypeScript makes and exports. Empty for others.
@@ -113,6 +147,16 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a String>) -> Option<String
 mod testing {
     use super::*;
 
+    pub fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
     /// What is wrong with a new file in a project with these files.
     pub fn check(files: &[(&str, &str)], name: &str, text: &str) -> Option<String> {
         check_change(files, name, None, text)
@@ -124,12 +168,7 @@ mod testing {
         before: Option<&str>,
         after: &str,
     ) -> Option<String> {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, text) in files {
-            let path = dir.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
+        let dir = project(files);
         let path = dir.path().join(name);
         new_errors(
             dir.path(),

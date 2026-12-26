@@ -8,6 +8,7 @@ use std::{
 use tree_sitter::Node;
 
 use super::{
+    Place,
     correct::{Wrong, only_file},
     exports::{children, text},
     listed, other_file,
@@ -184,7 +185,7 @@ impl Names {
         }
         let content = std::fs::read(file).ok()?;
         let (tree, code) = syntax::parse(file, &content)?;
-        if tree.root_node().has_error() || MAKES_NAMES.iter().any(|sign| code.contains(sign)) {
+        if tree.root_node().has_error() || makes_names(code) {
             return None;
         }
         let mut names = Self::default();
@@ -210,6 +211,28 @@ impl Names {
 /// The file of the project that defines a name. One next to `file` comes first.
 pub fn file_with(root: &Path, file: &Path, name: &str) -> Option<String> {
     other_file(root, file, name, |path| defines(path, name))
+}
+
+/// Where a file can get a name that it uses without an import. Which line does that is only certain for a file
+/// next to it.
+pub fn place_of(root: &Path, path: &Path, name: &str) -> Option<Place> {
+    let file = file_with(root, path, name)?;
+    let (folder, other) = (path.parent()?, root.join(&file));
+    let dot = match folder.join("__init__.py").exists() {
+        true => ".",
+        false => "",
+    };
+    let module = module_name(&other)
+        .filter(|module| other.parent() == Some(folder) && *module != "__init__");
+    Some(Place {
+        line: module.map(|module| format!("from {dot}{module} import {name}")),
+        file,
+    })
+}
+
+/// Whether a module can have names that are not in its text.
+pub fn makes_names(code: &str) -> bool {
+    MAKES_NAMES.iter().any(|sign| code.contains(sign))
 }
 
 fn defines(path: &Path, name: &str) -> bool {

@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use tree_sitter::Node;
 
 use super::{
+    Place,
     correct::{Wrong, only_file},
     exports::{Exports, children, quoted, text},
     other_file,
@@ -264,6 +265,26 @@ pub fn wrong(
                 statement: statement.byte_range(),
             })
         })
+    })
+}
+
+/// Where a file can get a name that it uses without an import.
+pub fn place_of(root: &Path, path: &Path, content: &[u8], name: &str) -> Option<Place> {
+    let file = file_with(root, path, name)?;
+    let folder = path.parent()?;
+    let imports = imports(path, content).unwrap_or_default();
+    let like = imports
+        .iter()
+        .find_map(|import| below(root, folder, &import.source));
+    let is_typed = matches!(path.extension()?.to_str()?, "ts" | "tsx" | "mts" | "cts");
+    let like = like.unwrap_or_else(|| match is_typed {
+        true => path.with_extension(""),
+        false => path.to_owned(),
+    });
+    let source = source_of(folder, &root.join(&file), &like)?;
+    Some(Place {
+        line: Some(format!("import {{ {name} }} from \"{source}\";")),
+        file,
     })
 }
 
