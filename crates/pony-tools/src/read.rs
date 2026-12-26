@@ -148,8 +148,13 @@ impl Read {
             let max = context.result_limit(MAX_OUTPUT_BYTES);
             self.numbered(&text, max, &name)
         };
+        // A small model that finds its own new code here takes it for the old one, and makes its change again.
+        let note = match context.has_own_change(&self.path, &bytes) {
+            true => "\n[Your last change is already in this.]",
+            false => "",
+        };
         context.mark_seen(&self.path, bytes);
-        Ok(ToolOutput::ok(output))
+        Ok(ToolOutput::ok(output + note))
     }
 
     /// The lines that the model gets. If it opens a very long file without saying which part it needs, it only

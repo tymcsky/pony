@@ -193,6 +193,13 @@ impl ToolContext {
         self.seen.lock().unwrap().insert(path.into(), bytes);
     }
 
+    /// Whether the model changed a file, and nobody else did after that. `bytes` are in it now.
+    fn has_own_change(&self, path: &Path, bytes: &[u8]) -> bool {
+        let is_changed = self.replaced.lock().unwrap().contains_key(path)
+            || self.made.lock().unwrap().contains(path);
+        is_changed && self.was_seen(path, bytes) == Some(true)
+    }
+
     /// Notes what a tool wrote. `is_new` says that there was no such file before.
     fn mark_written(&self, path: &Path, bytes: Vec<u8>, is_new: bool) {
         if is_new {
