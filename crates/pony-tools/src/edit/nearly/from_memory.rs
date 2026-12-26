@@ -1,6 +1,6 @@
 //! Edits whose old text has a line or two that the file words differently. Small models write a long old text
 //! from memory. If there is only one place that it can mean, and the edit leaves those lines alone, they stay as
-//! the file has them and the rest is changed.
+//! the file has them and the rest is changed. Other quotes than in the file are no other words.
 
 use similar::{DiffOp, TextDiff};
 
@@ -38,7 +38,7 @@ pub fn replace(text: &str, old: &str, new: &str) -> Option<String> {
 
 /// Whether the old text can only be about these lines: both ends are right, and so is nearly all between them.
 fn is_meant(place: &[&str], wanted: &[&str]) -> bool {
-    let is_same = |at: usize| place[at].trim() == wanted[at].trim();
+    let is_same = |at: usize| is_same(place[at], wanted[at]);
     if !is_same(0) || !is_same(wanted.len() - 1) {
         return false;
     }
@@ -50,7 +50,12 @@ fn is_meant(place: &[&str], wanted: &[&str]) -> bool {
             false => wrong += 1,
         }
     }
-    wrong > 0 && right >= wrong * RIGHT_FOR_WRONG
+    right > 0 && right >= wrong * RIGHT_FOR_WRONG
+}
+
+fn is_same(line: &str, other: &str) -> bool {
+    let signs = |line: &'_ str| -> String { line.trim().replace('\'', "\"") };
+    signs(line) == signs(other)
 }
 
 /// The lines of the file with the change in them. `None` if it is about one that the model has wrong.
@@ -67,7 +72,7 @@ fn changed(found: &[&str], wanted: &[&str], old: &str, new: &str) -> Option<Stri
             continue;
         }
         let mut pairs = found[place.clone()].iter().zip(&old[place]);
-        if pairs.any(|(line, old)| line.trim() != old.trim()) {
+        if pairs.any(|(line, old)| !is_same(line, old)) {
             return None;
         }
         changed.extend(new[op.new_range()].iter().copied());
@@ -116,6 +121,23 @@ test(\"a\", () => {
         let windows = |text: &str| text.replace('\n', "\r\n");
         let changed = replace(&windows(FILE), &windows(OLD), &windows(&new));
         assert_eq!(changed, Some(windows(&expected)));
+    }
+
+    #[test]
+    fn other_quotes_are_no_other_words() {
+        let file = "import { a } from './a.js';\n\nsay('it');\nsay('that');\n";
+        let old = "import { a } from \"./a.js\";\n\nsay(\"it\");";
+        let new = "import { a, b } from \"./a.js\";\n\nsay(\"it\");";
+        let expected = "import { a, b } from \"./a.js\";\n\nsay('it');\nsay('that');\n";
+        assert_eq!(replace(file, old, new).as_deref(), Some(expected));
+        assert_eq!(
+            replace("say('it');\nsay(\"it\");\n", "say(`it`);", "b();"),
+            None
+        );
+        assert_eq!(
+            replace("say('it');\nsay('it');\n", "say(\"it\");", "b();"),
+            None
+        );
     }
 
     #[test]
