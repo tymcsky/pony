@@ -2,7 +2,7 @@
 //! they read. A small model works out in its head what code does, and there reads `360` as the 3600 that it
 //! expects. It does not argue with a value.
 
-use std::{collections::HashMap, ffi::OsString, fmt::Write as _, path::Path, time::Duration};
+use std::{collections::HashMap, ffi::OsString, fmt::Write as _, iter, path::Path, time::Duration};
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,11 @@ use crate::{
 
 const START: &str = include_str!("steps/start.mjs");
 const FOLLOW: &str = include_str!("steps/follow.mjs");
+const FOLLOW_PYTHON: &str = include_str!("steps/follow.py");
+/// The file with what was seen.
+const STEPS: &str = "steps.jsonl";
+/// Python runs a module of this name before each program.
+const FIRST_MODULE: &str = "sitecustomize.py";
 /// How many of the places that a failure names are followed.
 const MAX_PLACES: usize = 6;
 /// Longer ones show their start and, because it is closer to the failure, more of their end.
@@ -45,7 +50,8 @@ struct Place {
 }
 
 /// Follows a command that failed with this output, from the first line of the project that the output names and
-/// that calls more code of the project. `None` if there is none, or if the program is not one of Node.
+/// that calls more code of the project. `None` if there is none, or if the program is not one of
+/// Node or Python.
 pub async fn follow(
     context: &ToolContext,
     command: &str,
@@ -60,7 +66,7 @@ pub async fn follow(
             line: named.number,
             column: start_of_statement(&named),
         };
-        if is_script(&named.path) && !places.contains(&place) {
+        if is_followed(&named.path) && !places.contains(&place) {
             places.push(place);
         }
     }
@@ -70,26 +76,31 @@ pub async fn follow(
     }
     // Without it, the model only does not hear this.
     let folder = context.shared_folder("steps-").ok()?;
-    let file = folder.path().join("steps.jsonl");
+    std::fs::write(folder.path().join(FIRST_MODULE), FOLLOW_PYTHON).ok()?;
     // Commands can see the temporary folder in another place.
     let shown = match &context.sandbox {
-        Some(sandbox) => sandbox.shown(&file),
-        None => file.clone(),
+        Some(sandbox) => sandbox.shown(folder.path()),
+        None => folder.path().to_owned(),
     };
     let work = json!({
         "worker": as_url(FOLLOW),
         "root": context.root,
         "places": places,
-        "out": shown,
+        "out": shown.join(STEPS),
     });
-    let env: [(&str, OsString); 2] = [
+    // What the person has there is still needed.
+    let modules = std::env::var_os("PYTHONPATH").unwrap_or_default();
+    let modules = std::env::split_paths(&modules).filter(|path| !path.as_os_str().is_empty());
+    let modules = std::env::join_paths(iter::once(shown).chain(modules)).ok()?;
+    let env: [(&str, OsString); 3] = [
+        ("PYTHONPATH", modules),
         ("PONY_STEPS", work.to_string().into()),
         ("NODE_OPTIONS", format!("--import={}", as_url(START)).into()),
     ];
     let running = aside::run(context, command, None, &env, timeout, cancel).await;
     // What was written until then says enough if it did not end.
     let _ended = running.ok()?.await;
-    let steps = std::fs::read_to_string(&file).ok()?;
+    let steps = std::fs::read_to_string(folder.path().join(STEPS)).ok()?;
     let steps: Vec<Step> = steps
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -112,9 +123,9 @@ fn as_url(script: &str) -> String {
     )
 }
 
-fn is_script(path: &Path) -> bool {
+fn is_followed(path: &Path) -> bool {
     let ending = path.extension().unwrap_or_default();
-    ["js", "mjs", "cjs", "ts", "mts", "cts"]
+    ["js", "mjs", "cjs", "ts", "mts", "cts", "py"]
         .iter()
         .any(|known| ending == *known)
 }
@@ -200,6 +211,36 @@ mod tests {
             5: total += Number(count) * UNITS[unit];  -> total = 360, count = \"30\", unit = \"m\", UNITS[unit] = 60\n\
             7: return total;  -> total = 2160";
         assert_eq!(text, expected);
+    }
+
+    #[tokio::test]
+    async fn a_program_of_python_is_followed_too() {
+        const CODE: &str = "UNITS = {'m': 60, 'h': 360}\n\n\
+                            def seconds(count, unit):\n    \
+                                total = 0\n    \
+                                total += count * UNITS[unit]\n    \
+                                return total\n";
+        const TEST: &str = "import unittest\nfrom code_of import seconds\n\n\
+                            class Test(unittest.TestCase):\n    \
+                                def test_reads(self):\n        \
+                                    self.assertEqual(seconds(2, 'm'), 120)\n        \
+                                    self.assertEqual(seconds(1, 'h'), 3600)\n";
+        let project = Project::new(&[("code_of.py", CODE), ("test_code.py", TEST)]);
+        let output = "  File \"test_code.py\", line 7, in test_reads";
+        // Windows has no `python3`.
+        let command = "python -m unittest || python3 -m unittest";
+        let command = match project.context.shell.kind {
+            crate::ShellKind::Posix => command,
+            crate::ShellKind::PowerShell => "python -m unittest",
+        };
+        let timeout = Duration::from_secs(60);
+        let cancel = CancellationToken::new();
+        let text = follow(&project.context, command, output, timeout, cancel).await;
+        let text = text.unwrap();
+        let expected = "code_of.py\n\
+            5: total += count * UNITS[unit]  -> total = 0, count = 1, UNITS[unit] = 360, unit = 'h'\n\
+            6: return total  -> total = 360";
+        assert!(text.ends_with(expected), "{text}");
     }
 
     #[tokio::test]
