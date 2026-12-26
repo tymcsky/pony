@@ -38,11 +38,9 @@ export function ModelRoles({ local }: { local: LocalStatus | null }) {
       <Row label="Checks in auto mode" hint="Decides which calls may run without asking you. A small, fast one is enough.">
         {(id) => <ModelSelect id={id} value={checker ?? ""} normal="Same as the session" onChange={putChecker} />}
       </Row>
-      {values.finish_check !== false && (
-        <Row label="Check of the result" hint="Looks for mistakes and for what is missing before Pony ends its work. A stronger model, for example one in the cloud, finds more. It then gets your messages and the changes in your files.">
-          {(id) => <ModelSelect id={id} value={advisor ?? ""} normal="Same as the session" onChange={putAdvisor} />}
-        </Row>
-      )}
+      <Row label="Advisor" hint="A stronger model, for example one in the cloud, that helps the main agent with its plan, in a dead end, and with the check of the result. It gets your messages, what the agent read, and the changes in your files.">
+        {(id) => <ModelSelect id={id} value={advisor ?? ""} normal="None" onChange={putAdvisor} />}
+      </Row>
     </Section>
   );
 }

@@ -22,7 +22,7 @@ fn fixture(shell: ShellKind) -> Fixture {
     fs::write(home.join("projects/other-2/a.md"), "").unwrap();
     fs::write(home.join("config.toml"), "").unwrap();
     let gate = Gate::new(root, home, shell, Rules::default())
-        .with_contained(true)
+        .with_kept(Keeps::Everything)
         .with_readable(vec![mine])
         .with_user_folder(Some(user.to_str().unwrap().into()));
     gate.set_mode(Mode::Auto);

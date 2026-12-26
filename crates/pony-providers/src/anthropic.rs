@@ -92,6 +92,7 @@ impl Provider for Anthropic {
             if !fields.is_empty() {
                 body["extra_params"] = fields.into();
             }
+            request.demand_call(&mut body, json!({ "type": "any" }));
         }
         let mut call = self
             .client

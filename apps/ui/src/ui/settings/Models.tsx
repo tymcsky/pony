@@ -91,7 +91,7 @@ function Roles({ name }: { name: string }) {
     <>
       {model === name && <span className="tag">Main agent</span>}
       {agents?.model === name && <span className="tag">Sub-agents</span>}
-      {advisor === name && <span className="tag">Checks results</span>}
+      {advisor === name && <span className="tag">Advisor</span>}
       {models?.[name]?.sub_agents === false && <span className="tag">Works alone</span>}
     </>
   );

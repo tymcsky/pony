@@ -19,6 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use catalog::{MODELS, ModelInfo, cost_usd, model_info};
 pub use describe::describe;
+pub use mend::set_text;
 
 /// One request. `system`, `tools` and earlier `messages` must not change during a session, because
 /// both caching and replayed reasoning depend on them.
@@ -32,6 +33,15 @@ pub struct ModelRequest<'a> {
     /// How long the reply can be, with what the model thinks. `None` leaves it to the adapter.
     pub max_output: Option<u64>,
     pub tuning: Tuning,
+}
+
+impl ModelRequest<'_> {
+    /// Puts `choice` into the body if the reply has to be a call. It is what the API calls that.
+    fn demand_call(&self, body: &mut Value, choice: Value) {
+        if self.tuning.must_call && !self.tools.is_empty() {
+            body["tool_choice"] = choice;
+        }
+    }
 }
 
 /// How a model writes. What is not set is left to the server.
@@ -50,6 +60,9 @@ pub struct Tuning {
     pub max_thinking_tokens: Option<u64>,
     /// What the server then puts at the end of the thoughts, if the usual text does not fit.
     pub last_thought: Option<&'static str>,
+    /// Whether the reply has to be a tool call. Only llama-server gets it, because others refuse it for some
+    /// models.
+    pub must_call: bool,
 }
 
 /// What ends the thoughts of a model that thought for too long. llama-server puts it there. It names

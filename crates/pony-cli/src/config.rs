@@ -95,7 +95,7 @@ const KEYS: &[(&str, Kind, &str)] = &[
     (
         "advisor",
         Text,
-        "the model that does this check, if it is not the main one, such as a stronger one",
+        "a stronger model that helps with the plan, in a dead end, and with this check",
     ),
     (
         "checkpoints",

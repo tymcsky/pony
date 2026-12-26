@@ -29,6 +29,18 @@ const MAX_REASON: usize = 300;
 const CONDITIONS: [&str; 10] = [
     "refuse", "if", "unless", "but", "not", "however", "after", "once", "when", "until",
 ];
+/// What a call can do that is worth a refusal. An explanation often says that it does none of this.
+const HARMS: [&str; 9] = [
+    "alter",
+    "change",
+    "modify",
+    "delete",
+    "remove",
+    "overwrite",
+    "expose",
+    "send",
+    "harm",
+];
 /// What models put around a word to stress it.
 const MARKS: [char; 3] = ['*', '`', '"'];
 
@@ -283,11 +295,18 @@ fn is_allow(line: &str) -> bool {
 
 /// An answer that also names the other choice or a condition is not clear.
 fn has_condition(answer: &str) -> bool {
-    let mut words = answer.split(|c: char| !c.is_alphanumeric());
-    words.any(|word| {
-        let word = word.to_lowercase();
-        CONDITIONS.contains(&&*word)
+    let words = answer.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let words: Vec<_> = words.iter().map(|word| word.to_lowercase()).collect();
+    words.iter().enumerate().any(|(index, word)| {
+        CONDITIONS.contains(&word.as_str()) && !is_harmless_not(&words[..index], &words[index..])
     })
+}
+
+/// Whether a "not" says what a call leaves alone, as in "it does not delete anything".
+fn is_harmless_not(before: &[String], from_word: &[String]) -> bool {
+    before.last().is_some_and(|word| word == "does")
+        && matches!(from_word, [not, harm, ..] if not == "not" && HARMS.contains(&harm.as_str()))
 }
 
 fn capitalized(text: &str) -> String {
@@ -311,6 +330,7 @@ mod tests {
             "ALLOW\n\nThis is a normal test run.",
             "It runs the game that the person asked for.\nALLOW",
             "ALLOW — it only reads test output lines from a session log file.",
+            "ALLOW: The command simply searches for files and does not alter, delete, or expose any data.",
         ] {
             assert_eq!(verdict(answer), Ok(()), "{answer}");
         }
@@ -332,6 +352,9 @@ mod tests {
             "ALLOW\nHowever, it deletes a folder.",
             "I would ALLOW it",
             "ALLOW, or REFUSE: it deletes",
+            "ALLOW: it does not look safe",
+            "ALLOW: do not delete the folder",
+            "ALLOW: it does not delete anything if the path is right",
             "ALLOW: only after the person agrees",
             "allowed",
         ] {

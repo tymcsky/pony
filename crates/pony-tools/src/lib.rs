@@ -4,6 +4,7 @@
 //! doing it. The engine then asks its permission gate, and only an allowed call reaches
 //! [`Prepared::run`].
 
+mod again;
 mod app;
 mod ask;
 mod background;
@@ -55,7 +56,7 @@ pub use background::{Background, JobOutput, JobSummary};
 pub use input::parse;
 pub use kept::{clip_and_keep, keep};
 pub use pony_apps::find_browser;
-pub use pony_sandbox::{Sandbox, check_host};
+pub use pony_sandbox::{Keeps, Sandbox, check_host};
 pub use read::Attached;
 pub use script::{Finished, run_script};
 pub use shell::{RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
