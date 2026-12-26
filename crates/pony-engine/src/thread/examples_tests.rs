@@ -216,8 +216,11 @@ async fn a_change_that_reaches_too_far_is_named() {
     let heard = |index: usize| texts(requests[index].last().unwrap()).concat();
     assert!(!heard(0).contains("\"en\""), "{}", heard(0));
     let changed = "- price(2, \"en\") gives '2 €' now. Before your changes it gave '€2'.";
+    let next = "do the new thing only if language is \"de\", and in all other cases what this code did before \
+                your changes:\nexport const price = (value, language) => '€' + value;";
     for index in [1, 2] {
         assert!(heard(index).contains(changed), "{}", heard(index));
+        assert!(heard(index).contains(next), "{}", heard(index));
     }
     assert!(heard(3).contains("So these are tested"), "{}", heard(3));
 }

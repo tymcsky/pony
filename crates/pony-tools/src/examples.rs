@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use self::{
     found::{Example, all as in_request},
-    other_values::others,
+    other_values::{Former, others},
 };
 use crate::{
     ToolContext,

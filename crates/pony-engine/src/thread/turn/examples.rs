@@ -1,7 +1,7 @@
 //! Tries the examples of the request after each change of the code, and tells the model what they give.
 
 use pony_protocol::NoticeLevel;
-use pony_tools::examples::{self, Example, Program, Tried, in_request};
+use pony_tools::examples::{self, Example, Former, Program, Tried, in_request};
 use tokio_util::sync::CancellationToken;
 
 use super::{Worker, difference};
@@ -23,6 +23,8 @@ pub struct Examples {
     asked: bool,
     /// What calls with other options gave before the first change.
     others: Vec<Tried>,
+    /// The code from then.
+    former: Option<Former>,
     /// Those of them that give something else now, as they are now.
     changed: Vec<Tried>,
 }
@@ -33,6 +35,7 @@ impl Examples {
         *self = Examples {
             all: in_request(request),
             others: std::mem::take(&mut self.others),
+            former: self.former.take(),
             ..Examples::default()
         };
     }
@@ -85,10 +88,18 @@ impl Examples {
             ))
         });
         let lines: Vec<String> = lines.collect();
+        let what_to_do = match &self.former {
+            Some(former) => format!(
+                "do the new thing only if {}, and in all other cases what this code did before your changes:\n{}",
+                former.case, former.code
+            ),
+            None => "do the new thing only in the case of the request, and in all others what the code did \
+                     before your changes."
+                .to_owned(),
+        };
         (!lines.is_empty()).then(|| {
             format!(
-                "{}\nIf the request does not ask for that, let your change only do its work for the case in the \
-                 request, and keep the code from before for all others.",
+                "{}\nIf the request does not ask for that, {what_to_do}",
                 lines.join("\n")
             )
         })
@@ -137,19 +148,25 @@ impl Worker {
             );
             self.shared.hub.notice(NoticeLevel::Info, message);
         }
-        let changed = self.examples.changed_calls().filter(|_| wrong == 0);
+        if let Some(changed) = self.examples.changed_calls().filter(|_| wrong == 0) {
+            // It starts in another way than the notes about wrong examples. A small model otherwise answers this
+            // one as it answered the last.
+            return Some(format!(
+                "Your change now gives the right result for the request:\n{}\nLeave that as it is. But it also \
+                 changed the result of other calls:\n{changed}",
+                described(tried)
+            ));
+        }
         let next = match wrong {
-            0 if changed.is_some() => "\nBut your change does more than that:\n",
             0 => "\nSo these are tested, and there is no need to run them again.",
             _ => {
                 "\nThis is what your code gives, so there is no need to try it again. Correct it now."
             }
         };
         Some(format!(
-            "Pony tried the examples of the request with your last change in the code:\n{}{}{next}{}",
+            "Pony tried the examples of the request with your last change in the code:\n{}{}{next}",
             described(tried),
-            self.steps_of_wrong(tried, cancel).await,
-            changed.unwrap_or_default()
+            self.steps_of_wrong(tried, cancel).await
         ))
     }
 
@@ -161,9 +178,14 @@ impl Worker {
         cancel: &CancellationToken,
     ) -> Option<String> {
         let all = in_request(message);
+        if all.is_empty() {
+            // It can belong to the request before, whose examples still count.
+            return None;
+        }
         let both = self.run_both(&all, &examples::others(&all), cancel).await;
         let (tried, others) = both.unwrap_or_default();
         self.examples.others = others;
+        self.examples.former = Former::of(&self.config.context.root, &all);
         if tried.is_empty() {
             return None;
         }
