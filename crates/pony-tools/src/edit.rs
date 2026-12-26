@@ -14,7 +14,7 @@ use crate::{
     Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths, syntax,
 };
 
-pub use gone::was_there;
+pub use gone::Replaced;
 
 mod gone;
 mod nearly;
@@ -115,8 +115,17 @@ impl Tool for EditFile {
         if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
         }
-        let after = replace(text, &input)
-            .map_err(|error| error + context.was_there(&path, &input.old_text))?;
+        let after = replace(text, &input).or_else(|error| {
+            let mut replaced = context.replaced.lock().unwrap();
+            let old = adapted(text, &input, &input.old_text);
+            let new = adapted(text, &input, &input.new_text);
+            match replaced.get_mut(&path) {
+                Some(replaced) => replaced
+                    .instead(text, &old, &new)
+                    .map_err(|why| error + why),
+                None => Err(error),
+            }
+        })?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
         Ok(prepared(context, change))
