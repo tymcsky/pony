@@ -1,13 +1,20 @@
 //! Sends a model back that wants to end with a broken file, or without a run of the tests. If it can, Pony runs
 //! them itself.
 
-use pony_protocol::{Mode, ToolStatus, model::Block, new_id};
+use pony_protocol::{
+    Mode, ToolStatus,
+    model::{Block, Message, Role},
+    new_id,
+};
 use pony_tools::GOES_ON;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    super::{question::asks_person, steer::Course},
+    super::{
+        question::asks_person,
+        steer::{Course, tests_run},
+    },
     Call, Worker,
 };
 use crate::permissions::Verdict;
@@ -47,9 +54,7 @@ impl Worker {
     /// Runs the tests of the project if the model did not, and says what is wrong with them. Tests that pass
     /// need no further word from the model.
     async fn failing_tests(&mut self, cancel: &CancellationToken) -> Option<String> {
-        let request = self.steer.request_text() + &self.steer.before();
-        let request = request.to_lowercase();
-        if !self.can_test() || NO_TESTS.iter().any(|words| request.contains(words)) {
+        if !self.can_test() || self.wants_no_tests() {
             return None;
         }
         let command = self
@@ -82,6 +87,48 @@ impl Worker {
              {what}:\n\n{text}\n\n{advice}If your change is the reason, or the person asked for passing tests, correct \
              it now. Pony then runs them again. Otherwise tell the person which tests fail and why."
         ))
+    }
+
+    fn wants_no_tests(&self) -> bool {
+        let request = self.steer.request_text() + &self.steer.before();
+        let request = request.to_lowercase();
+        NO_TESTS.iter().any(|words| request.contains(words))
+    }
+
+    /// Runs the tests first if the request is about tests that fail, as if the model had called for it.
+    pub(super) async fn begin_with_tests(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<Block>>, String> {
+        let begins = std::mem::take(&mut self.steer.begins);
+        if !begins || !self.can_test() || self.wants_no_tests() {
+            return Ok(None);
+        }
+        let Some(command) =
+            tests_run::asked::command(&self.steer.request_text(), &self.config.context.root)
+                .filter(|command| self.runs_without_asking(command))
+        else {
+            return Ok(None);
+        };
+        let call = Block::ToolUse {
+            id: new_id(),
+            name: "shell".into(),
+            input: json!({ "command": command }),
+        };
+        let message = Message {
+            role: Role::Assistant,
+            content: vec![call],
+            raw: None,
+        };
+        let calls: Vec<Call> = message
+            .tool_uses()
+            .map(|call| self.understand(call))
+            .collect();
+        self.push(message)?;
+        let (mut results, statuses) = self.run_calls(&calls, cancel).await;
+        // The first step cannot be one too many.
+        let _ = self.steer(&calls, &mut results, &statuses);
+        Ok(Some(results))
     }
 
     /// Whether nobody has to be asked. What the person would have to allow is for the model to ask for.
