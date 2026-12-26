@@ -7,7 +7,7 @@ use std::{
 };
 
 use pony_protocol::Mode;
-use pony_tools::Shell;
+use pony_tools::{Shell, overview};
 use time::{OffsetDateTime, macros::format_description};
 
 use crate::{Role, instructions::Instructions, skills::Skills};
@@ -605,6 +605,13 @@ pub fn opening(
         text.push_str("Git: this folder is not in a Git repository, so Git commands fail here\n");
     }
     text.push_str("</environment>\n");
+    if let Some(files) = overview(root) {
+        write!(
+            text,
+            "\n<files>\nThe project as it is now, at the start.\n{files}</files>\n"
+        )
+        .unwrap();
+    }
     if let Some(project) = project {
         text.push_str(&chat_copy(project));
     }
