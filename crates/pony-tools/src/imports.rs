@@ -211,7 +211,8 @@ fn other_file(
     name: &str,
     has_name: impl Fn(&Path) -> bool,
 ) -> Option<String> {
-    let found = files_with(root, path, name).find(|path| has_name(path))?;
+    let mut others = files_with(root, path, name).filter(|other| other != path);
+    let found = others.find(|other| has_name(other))?;
     Some(paths::display(root, &found).replace('\\', "/"))
 }
 

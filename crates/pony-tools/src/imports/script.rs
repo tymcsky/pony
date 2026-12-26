@@ -300,7 +300,7 @@ fn line_for(root: &Path, path: &Path, target: &Path, name: &str) -> Option<(Stri
     if name == "default" {
         return None;
     }
-    let other = file_with(root, target, name)?;
+    let other = file_with(root, target, name).filter(|other| root.join(other) != path)?;
     let source = source_of(path.parent()?, &root.join(&other), target)?;
     Some((source, other))
 }
