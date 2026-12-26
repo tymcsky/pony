@@ -34,7 +34,8 @@ struct Input {
 struct Read {
     path: PathBuf,
     offset: usize,
-    limit: usize,
+    /// How many lines the model asked for.
+    limit: Option<usize>,
 }
 
 impl Tool for ReadFile {
@@ -80,7 +81,7 @@ impl Tool for ReadFile {
             action: Box::new(Read {
                 path,
                 offset,
-                limit: input.limit.unwrap_or(MAX_LINES).clamp(1, MAX_LINES),
+                limit: input.limit.map(|lines| lines.clamp(1, MAX_LINES)),
             }),
         })
     }
@@ -121,7 +122,7 @@ impl Read {
         if bytes.starts_with(b"%PDF-") {
             let text = pdf_text(&bytes).map_err(|why| format!("Cannot read {name}: {why}"))?;
             let max = context.result_limit(MAX_OUTPUT_BYTES);
-            let text = number_lines(&text, self.offset, self.limit, max, &name);
+            let text = self.numbered(&text, max, &name);
             return Ok(ToolOutput::ok(text));
         }
         let text = match utf16(&bytes) {
@@ -133,10 +134,27 @@ impl Read {
         };
         let output = {
             let max = context.result_limit(MAX_OUTPUT_BYTES);
-            number_lines(&text, self.offset, self.limit, max, &name)
+            self.numbered(&text, max, &name)
         };
         context.mark_seen(&self.path, bytes);
         Ok(ToolOutput::ok(output))
+    }
+
+    /// The lines that the model gets. If it opens a very long file without saying which part it needs, it only
+    /// gets enough to see what the lines look like.
+    fn numbered(&self, text: &str, max: usize, name: &str) -> String {
+        let is_first_look = self.offset == 1 && self.limit.is_none();
+        let max = match is_first_look && text.len() / max.max(1) > MANY_PARTS {
+            true => max.min(FIRST_LOOK_BYTES),
+            false => max,
+        };
+        number_lines(
+            text,
+            self.offset,
+            self.limit.unwrap_or(MAX_LINES),
+            max,
+            name,
+        )
     }
 }
 
@@ -198,6 +216,12 @@ fn utf16(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+/// From how many more parts on a model should not read a file to its end. A small one would, until its
+/// conversation is full of lines that say the same.
+const MANY_PARTS: usize = 5;
+/// How much of such a file the model gets at first.
+const FIRST_LOOK_BYTES: usize = 5_000;
+
 fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
     let total = text.lines().count();
     if total == 0 {
@@ -220,11 +244,21 @@ fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str)
         }
     }
     if last < total {
+        let rest: usize = text.lines().skip(last).map(|line| line.len() + 1).sum();
+        let next = match rest / max.max(1) {
+            MANY_PARTS.. => format!(
+                "The rest has {} KB, so do not read it all. Find lines with grep. To count, compare or \
+                 sort them, write a short script and run it.",
+                rest / 1000
+            ),
+            _ => format!(
+                "For more, continue with offset {}, or search the file with grep.",
+                last + 1
+            ),
+        };
         writeln!(
             output,
-            "[These are lines {offset} to {last} of {total}. For more, continue with offset {}, or \
-             search the file with grep.]",
-            last + 1
+            "[These are lines {offset} to {last} of {total}. {next}]"
         )
         .unwrap();
     }
@@ -326,6 +360,29 @@ mod tests {
             project.call(&ReadFile, input).await.text,
             "2500\tline 2500\n"
         );
+    }
+
+    #[test]
+    fn a_file_with_very_many_lines_is_for_a_script() {
+        let text = "req-1 connection taken\n".repeat(1000);
+        let start = number_lines(&text, 1, MAX_LINES, 2_000, "a.log");
+        assert!(start.contains("write a short script"), "{start}");
+        // The end is worth reading.
+        let end = number_lines(&text, 900, 10, 2_000, "a.log");
+        assert!(end.contains("continue with offset 910"), "{end}");
+    }
+
+    #[tokio::test]
+    async fn a_very_long_file_begins_with_a_short_look() {
+        let text = "req-1 connection taken\n".repeat(10_000);
+        let project = Project::new(&[("a.log", &text)]);
+        project.context.limit_results(20_000);
+        let read = async |input| project.call(&ReadFile, input).await.text.len();
+        let look = read(json!({"path": "a.log"})).await;
+        assert!((5_000..6_000).contains(&look), "{look}");
+        // It gets what it asks for.
+        assert!(read(json!({"path": "a.log", "offset": 100})).await > 20_000);
+        assert!(read(json!({"path": "a.log", "limit": 700})).await > 15_000);
     }
 
     #[tokio::test]
