@@ -60,9 +60,6 @@ const NOT_FOR_AGENTS: [&str; 5] = [
     "report_findings",
     SAVE_ARTIFACT,
 ];
-/// Tools that an agent does not need if it may not change anything.
-const FOR_CHANGES: [&str; 3] = ["edit_file", "write_file", "rename"];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Only looks.
@@ -680,7 +677,7 @@ impl Agents {
             let name = &tool.spec().name;
             let role = agent.role.as_ref();
             role.is_none_or(|role| role.may_use(name))
-                && !(read_only && FOR_CHANGES.contains(&name.as_str()))
+                && !(read_only && pony_tools::CHANGING_FILES.contains(&name.as_str()))
         });
         let copy = agent.copy.get().and_then(Option::as_ref);
         let (root, sandbox) = match copy {

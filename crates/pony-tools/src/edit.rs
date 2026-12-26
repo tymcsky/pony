@@ -21,6 +21,7 @@ mod left;
 mod merge;
 pub mod mistakes;
 mod nearly;
+pub mod several;
 
 /// How many lines around a change its result shows, and how many in all.
 const SHOWN_AROUND: usize = 2;
@@ -282,7 +283,7 @@ fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
     }
 }
 
-pub fn diff(name: &str, is_new: bool, before: &str, after: &str) -> String {
+fn diff(name: &str, is_new: bool, before: &str, after: &str) -> String {
     TextDiff::from_lines(before, after)
         .unified_diff()
         .context_radius(3)
@@ -381,7 +382,7 @@ fn numbered(lines: &[&str], start: usize, end: usize) -> String {
 }
 
 /// Writes through a temporary file, so that a crash cannot leave half a file.
-pub fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(folder)?;
     let permissions = fs::metadata(path).map(|meta| meta.permissions()).ok();

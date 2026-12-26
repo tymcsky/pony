@@ -31,6 +31,15 @@ test("a rename has a change for each of its files", () => {
   ]);
 });
 
+test("a file that a move made is new", () => {
+  const moved = [edit("a.ts", text("@@ -1,2 +1 @@", " x", "-f")), edit("b.ts", text("@@ -0,0 +1 @@", "+f"), "/dev/null")];
+  const move = { input: { from: "a.ts", to: "b.ts" }, diff: moved.map(({ diff }) => diff).join("") };
+  expect(editedFiles([move]).map(({ path, status }) => [path, status])).toEqual([
+    ["a.ts", "modified"],
+    ["b.ts", "added"],
+  ]);
+});
+
 test("a line that changed twice shows its first and its last version", () => {
   const patches = [text("@@ -5,3 +5,3 @@", " a", "-b", "+c", " d"), text("@@ -5,3 +5,4 @@", " a", "-c", "+e", "+f", " d")];
   expect(combine(patches)).toBe(text("@@ -5,3 +5,4 @@", " a", "-b", "+e", "+f", " d"));

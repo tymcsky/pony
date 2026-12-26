@@ -57,7 +57,7 @@ impl Parts {
 fn kind_of(tool: &str) -> &'static str {
     match tool {
         "read_file" | "glob" | "grep" => "Files that Pony read",
-        "edit_file" | "write_file" | "rename" => "Files that Pony changed",
+        tool if pony_tools::CHANGING_FILES.contains(&tool) => "Files that Pony changed",
         "shell" | "background_output" | "stop_background" => "Commands and their output",
         "web_fetch" | "web_search" => "Web pages",
         "open_app" | "use_app" => "Apps that Pony opened",

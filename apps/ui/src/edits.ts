@@ -42,11 +42,14 @@ export function editedFiles(edits: Pick<ToolEntry, "input" | "diff">[]): EditedF
   });
 }
 
-/** The diff for each file of an edit. A rename changes several at once, but never makes one. */
+/** The diff for each file of an edit. A rename or a move changes several at once. */
 function patchesOf(diff: string, path: string): [string, string][] {
   const files = splitFiles(diff, path);
   if (files.length < 2) return [[pathOf(diff) ?? path, diff]];
-  return files.map((file) => [file.path, `--- ${file.path}\n+++ ${file.path}\n${file.patch}`]);
+  return files.map((file) => {
+    const before = file.patch.startsWith("@@ -0,0 ") ? "/dev/null" : file.path;
+    return [file.path, `--- ${before}\n+++ ${file.path}\n${file.patch}`];
+  });
 }
 
 /** The model can write the same path in several ways, but the header of the diff is always the same. */

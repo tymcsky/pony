@@ -28,6 +28,7 @@ mod pipes;
 mod plan;
 mod process;
 mod read;
+mod relocate;
 mod rename;
 mod review;
 mod screen;
@@ -358,6 +359,9 @@ pub trait Tool: Send + Sync {
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String>;
 }
 
+/// The tools that change files and nothing else.
+pub const CHANGING_FILES: [&str; 4] = ["edit_file", "write_file", "rename", "move_code"];
+
 pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(read::ReadFile),
@@ -366,6 +370,7 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(edit::EditFile),
         Arc::new(edit::WriteFile),
         Arc::new(rename::Rename),
+        Arc::new(relocate::MoveCode),
         Arc::new(shell::RunCommand::new(shell, sandbox)),
         Arc::new(background::ReadBackground),
         Arc::new(background::StopBackground),

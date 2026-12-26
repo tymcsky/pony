@@ -1,9 +1,11 @@
 //! Finds imports that lead nowhere, right after a change. A small model often takes a new function from the
 //! wrong file, or a name that nobody defines. That is no syntax error, and without a run nobody notices.
 
+pub mod bindings;
 mod built_in;
 mod correct;
 mod exports;
+pub mod pieces;
 mod python;
 mod script;
 mod unimported;
@@ -73,6 +75,12 @@ fn only_new(
     errors.retain(|error| !old.contains(error));
     errors.truncate(MAX_SHOWN);
     (!errors.is_empty()).then(|| errors.join("\n"))
+}
+
+/// Whether code can move from one file to the other, with imports that Pony knows.
+pub fn can_move(from: &Path, to: &Path) -> bool {
+    let both = |is: fn(&Path) -> bool| is(from) && is(to);
+    both(python::is_python) || (both(script::is_script) && script::is_module(from))
 }
 
 /// The names that a file of JavaScript or TypeScript makes and exports. Empty for others.
