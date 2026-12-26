@@ -349,11 +349,12 @@ export class Cart {
         let copy = "function round(value) {\n\treturn Math.round(value * 100) / 100;\n}\n";
         let input = json!({"path": "round.js", "content": copy});
         let written = project.call(&WriteFile, input).await.text;
-        let call = r#"{"from":"shop.js","names":["round"],"to":"round.js"}"#;
-        assert!(written.contains(call), "{written}");
-        let output = project
-            .call(&MoveCode, serde_json::from_str(call).unwrap())
-            .await;
+        let (_, call) = written.split_once("move_code with ").unwrap();
+        let (call, _) = call.split_once(" next.").unwrap();
+        let call: Value = serde_json::from_str(call).unwrap();
+        let expected = json!({"from": "shop.js", "names": ["round"], "to": "round.js"});
+        assert_eq!(call, expected);
+        let output = project.call(&MoveCode, call).await;
         assert!(!output.is_error, "{}", output.text);
         assert_eq!(
             project.text("round.js").matches("function round").count(),
