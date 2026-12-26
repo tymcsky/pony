@@ -6,6 +6,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::Worker;
 
+/// After how many steps without a change the model hears again what is wrong.
+const REMIND_AFTER: u32 = 3;
+
 /// The examples in the request of the person.
 #[derive(Default)]
 pub struct Examples {
@@ -14,6 +17,8 @@ pub struct Examples {
     tried: Vec<Tried>,
     /// Whether the code changed since.
     is_due: bool,
+    /// How many steps the model took since it heard that one is wrong.
+    steps: u32,
     /// Whether the model was sent back because of them.
     asked: bool,
 }
@@ -29,18 +34,40 @@ impl Examples {
     pub fn code_changed(&mut self) {
         self.is_due = true;
     }
+
+    /// Whether to try them now. A model that looks around after its change can forget that this was not enough, so
+    /// it hears that again.
+    fn begin(&mut self) -> bool {
+        if self.is_due {
+            self.steps = 0;
+            return true;
+        }
+        self.steps = if self.wrong().is_empty() {
+            0
+        } else {
+            self.steps + 1
+        };
+        self.steps == REMIND_AFTER
+    }
+
+    fn wrong(&self) -> Vec<Tried> {
+        let wrong = self.tried.iter().filter(|tried| tried.wrong.is_some());
+        wrong.cloned().collect()
+    }
 }
 
 impl Worker {
     /// What the examples give now, for the model, if that is not what they gave before.
     pub(super) async fn try_examples(&mut self, cancel: &CancellationToken) -> Option<String> {
-        let is_due = std::mem::take(&mut self.examples.is_due);
-        if !is_due || self.examples.all.is_empty() {
+        if !self.examples.begin() || self.examples.all.is_empty() {
             return None;
         }
+        let is_due = std::mem::take(&mut self.examples.is_due);
+        self.examples.steps = 0;
         let tried = self.run_examples(&self.examples.all, cancel).await?;
         if tried == self.examples.tried {
-            return None;
+            let wrong = described(&self.examples.wrong());
+            return (!is_due).then(|| format!("This is still wrong in the project:\n{wrong}"));
         }
         self.examples.tried = tried;
         let tried = &self.examples.tried;
@@ -98,8 +125,7 @@ impl Worker {
         // A command may have changed the code too.
         self.examples.is_due |= self.steer.has_acted();
         self.try_examples(cancel).await;
-        let mut wrong = self.examples.tried.clone();
-        wrong.retain(|tried| tried.wrong.is_some());
+        let wrong = self.examples.wrong();
         if self.examples.asked || wrong.is_empty() || !self.steer.has_acted() {
             return None;
         }
