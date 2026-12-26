@@ -78,6 +78,24 @@ fn errors(language: &Language, text: &[u8]) -> Option<Vec<String>> {
     Some(found)
 }
 
+/// How many syntax errors a text has. `None` if it cannot be checked.
+pub fn count_errors(path: &Path, text: &str) -> Option<usize> {
+    let (tree, _) = parse(path, text.as_bytes())?;
+    Some(count(tree.root_node(), 0))
+}
+
+fn count(node: Node, depth: usize) -> usize {
+    if !node.has_error() || depth == MAX_DEPTH {
+        return 0;
+    }
+    let mut cursor = node.walk();
+    let inside: usize = node
+        .children(&mut cursor)
+        .map(|child| count(child, depth + 1))
+        .sum();
+    inside + usize::from(node.is_error() || node.is_missing())
+}
+
 /// The names of the functions, classes and other parts that a file defines at its top. Empty if it is no
 /// code that can be read.
 pub fn definitions(path: &Path, text: &[u8]) -> Vec<String> {

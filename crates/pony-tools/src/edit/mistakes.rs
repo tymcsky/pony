@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{copied, lost_signs, taken_out};
+use super::{copied, line_breaks, lost_signs, taken_out};
 use crate::{
     ToolContext,
     imports::{self, Correction},
@@ -91,7 +91,7 @@ pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String
 type Step<'a> = dyn Fn(&[u8]) -> Option<Correction> + 'a;
 type FindImports = fn(&Path, &Path, &[u8], &dyn Fn(&Path) -> bool) -> Option<Correction>;
 
-/// Corrects what is surely a mistake: signs that were lost in a copy, code for
+/// Corrects what is surely a mistake: line breaks in quotes, signs that were lost in a copy, code for
 /// another kind of project, and imports that lead nowhere or are missing.
 pub fn correct(
     context: &ToolContext,
@@ -100,7 +100,8 @@ pub fn correct(
     after: &[u8],
 ) -> Option<Correction> {
     let mut all: Option<Correction> = None;
-    let steps: [&Step; 6] = [
+    let steps: [&Step; 7] = [
+        &|content| line_breaks::correct(path, fine_before(context, path, before), content),
         &|content| correct_signs(context, path, before, content),
         &|content| imports::node::correct(&context.root, path, content),
         &|content| correct_imports(context, path, content, imports::without_itself),
@@ -119,14 +120,22 @@ pub fn correct(
     all
 }
 
+/// A file that is broken already is no example, and does not excuse a mistake.
+fn fine_before<'a>(
+    context: &ToolContext,
+    path: &Path,
+    before: Option<&'a [u8]>,
+) -> Option<&'a [u8]> {
+    before.filter(|_| !context.broken.lock().unwrap().contains(path))
+}
+
 fn correct_signs(
     context: &ToolContext,
     path: &Path,
     before: Option<&[u8]>,
     after: &[u8],
 ) -> Option<Correction> {
-    // A file that is broken already is no example, and does not excuse the mistake.
-    let before = before.filter(|_| !context.broken.lock().unwrap().contains(path));
+    let before = fine_before(context, path, before);
     let seen = context.seen.lock().unwrap();
     let others = seen
         .iter()
