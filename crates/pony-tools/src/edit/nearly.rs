@@ -4,6 +4,7 @@
 
 mod from_memory;
 mod indentation;
+mod one_sign;
 mod replay;
 mod signs;
 
@@ -91,7 +92,9 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         return Ok(format!("{before}{new}{after}"));
     }
 
-    let changed = replay::replace(text, old, new).or_else(|| from_memory::replace(text, old, new));
+    let changed = replay::replace(text, old, new)
+        .or_else(|| from_memory::replace(text, old, new))
+        .or_else(|| one_sign::replace(text, old, new));
     if let Some(changed) = changed {
         return Ok(changed);
     }
