@@ -175,11 +175,16 @@ fn candidates(target: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The file of the project that exports a name. One next to `target` comes first.
+pub fn file_with(root: &Path, target: &Path, name: &str) -> Option<String> {
+    let has_name = |path: &Path| Exports::of(path).is_some_and(|exports| exports.has(name));
+    other_file(root, target, name, has_name)
+}
+
 /// Says where the name is, or which ones there are.
 fn hint(root: &Path, target: &Path, name: &str, exports: &Exports) -> String {
-    let has_name = |path: &Path| Exports::of(path).is_some_and(|exports| exports.has(name));
     if name != "default"
-        && let Some(other) = other_file(root, target, name, has_name)
+        && let Some(other) = file_with(root, target, name)
     {
         let target = paths::display(root, target).replace('\\', "/");
         return format!(" {other} does. Take it from there, or pass it on in {target} too.");
