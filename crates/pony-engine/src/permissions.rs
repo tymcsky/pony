@@ -555,7 +555,8 @@ impl Gate {
         commands
     }
 
-    /// Outside the sandbox, only rules made for that allow anything.
+    /// Outside the sandbox, only rules made for that allow anything, apart from commands that do nothing but
+    /// read what the agent may read anyway. Those are also allowed where there is no sandbox.
     fn check_unsandboxed(&self, script: &str) -> Verdict {
         let plain = command::split(script, self.shell);
         let programs = self.programs(script, plain.as_ref());
@@ -569,6 +570,13 @@ impl Gate {
         }
         if let Some(reason) = self.frozen() {
             return deny(reason);
+        }
+        // Git can start programs that the project names, such as a file monitor.
+        let uses_git = programs
+            .iter()
+            .any(|words| words[0].to_lowercase().starts_with("git"));
+        if !uses_git && self.only_reads_allowed_files(script) {
+            return Verdict::Allow;
         }
         let grant = Grant::Unsandboxed(script.into());
         let allows = |words: &Vec<String>| {
@@ -1249,15 +1257,19 @@ mod tests {
 
     #[test]
     fn leaving_the_sandbox_needs_its_own_rule() {
-        let f = fixture(
+        let mut f = fixture(
             &["shell", "unsandboxed(cargo fetch *)"],
             &[],
             &["shell(git push --force*)"],
         );
+        f.gate.user_folder = Some("/home/me".into());
         assert_eq!(f.check("shell", "npm install"), "allow");
         assert_eq!(f.check("outside", "npm install"), "ask");
         assert_eq!(f.check("outside", "git status"), "ask");
         assert_eq!(f.check("outside", "cargo fetch"), "allow");
+        // Small models often ask for this without a reason.
+        assert_eq!(f.check("outside", "ls src"), "allow");
+        assert_eq!(f.check("outside", "cat .env"), "ask");
         assert_eq!(f.check("outside", "cargo fetch && npm install"), "ask");
         assert_eq!(f.check("outside", "git push --force"), "deny");
         f.gate.grant(Grant::Command("npm install".into()));
