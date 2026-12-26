@@ -19,7 +19,7 @@ use crate::{
     hang::{self, Watch},
     imports, missing, named_lines, outcome, parse, pipes,
     process::End,
-    screen, sign_in,
+    retyped, screen, sign_in,
 };
 
 /// In the result of a command that is not done yet.
@@ -661,7 +661,8 @@ impl Action for Run {
         if printed.dropped > 0 {
             text.push_str(&format!("\n[{} more bytes were dropped]", printed.dropped));
         }
-        let changes = context.report_changes(&known).unwrap_or_default();
+        let changes = context.report_changes(&known).unwrap_or_default()
+            + &retyped::hint(&context.root, &self.command).unwrap_or_default();
         let hint = |text: &str| {
             let hint = failure_hint(context, self.outside, text);
             hint.map_or(String::new(), |hint| format!("\n{hint}"))
