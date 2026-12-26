@@ -152,3 +152,20 @@ async fn a_model_that_only_writes_code_is_reminded_to_run_it() {
     assert!(!last_text(&requests[5]).contains(reminder));
     assert!(last_text(&requests[6]).contains(reminder));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_plan_that_repeats_itself_is_no_answer() {
+    let plan = format!(
+        "{{\n  \"plan\",\n  \"update_tasks\",\n  \"tasks\",\n{}",
+        "  \"plan\",\n".repeat(400)
+    );
+    let f = Fixture::new(vec![
+        Step::Hang(plan.leak()),
+        Step::Call(vec![("read_file", json!({"path": "a.txt"}))]),
+        Step::Say("It says one."),
+    ]);
+    let mut client = client(&f);
+    client.say("What is in a.txt?");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    assert_eq!(*f.script.had_to_call.lock().unwrap(), [false, true, false]);
+}
