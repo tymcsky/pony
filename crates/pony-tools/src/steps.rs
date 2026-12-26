@@ -28,7 +28,7 @@ const MAX_PLACES: usize = 8;
 /// of its end.
 const MAX_LINES: usize = 30;
 const FIRST_LINES: usize = 6;
-const LINE_BYTES: usize = 220;
+const LINE_BYTES: usize = 320;
 
 /// One line of the project that ran.
 #[derive(Deserialize)]
@@ -262,6 +262,55 @@ mod tests {
         let expected = "code_of.py\n\
             5: total += count * UNITS[unit]  -> total = 0, count = 1, UNITS[unit] = 360, unit = 'h'\n\
             6: return total  -> total = 360";
+        assert!(text.ends_with(expected), "{text}");
+    }
+
+    #[tokio::test]
+    async fn each_call_in_a_long_line_shows_what_it_gives() {
+        let code = "export function price(value) {\n  \
+                    return value.toFixed(2).replace(/\\B(?=(\\d{3})+\\.)/g, ',') + ' €';\n}\n\
+                    export const next = (list) => String(list.push(1)).padStart(2, '0');\n";
+        let test =
+            "import { price, next } from './code.mjs';\nif (price(1234.5) + next([])) throw 1;\n";
+        let project = Project::new(&[("code.mjs", code), ("test.mjs", test)]);
+        let follow = |command: &'static str, output: &'static str| {
+            let timeout = Duration::from_secs(60);
+            follow(
+                &project.context,
+                command,
+                output,
+                timeout,
+                CancellationToken::new(),
+            )
+        };
+        let text = follow("node test.mjs", "test.mjs:2").await.unwrap();
+        // `push` would change the list, so it is not tried.
+        let expected = "code.mjs\n2: return value.toFixed(2).replace(/\\B(?=(\\d{3})+\\.)/g, ',') + ' €';  -> \
+                        value = 1234.5, value.toFixed(2) = \"1234.50\", \
+                        .replace(/\\B(?=(\\d{3})+\\.)/g, ',') = \"1,234.50\"\n\
+                        4: export const next = (list) => String(list.push(1)).padStart(2, '0');  -> list = []\n\
+                        4: export const next = (list) => String(list.push(1)).padStart(2, '0');  -> list = [1]";
+        assert!(text.ends_with(expected), "{text}");
+    }
+
+    #[tokio::test]
+    async fn calls_of_python_itself_show_what_they_give() {
+        let code = "def price(value, parts):\n    \
+                    text = str(round(value, 1)).replace('.', ',').rjust(8)\n    \
+                    return text + str(parts.pop())\n";
+        let test = "from code_of import price\nassert price(1234.56, [1, 2]) == ''\n";
+        let project = Project::new(&[("code_of.py", code), ("try_it.py", test)]);
+        let command = match project.context.shell.kind {
+            crate::ShellKind::Posix => "python try_it.py || python3 try_it.py",
+            crate::ShellKind::PowerShell => "python try_it.py",
+        };
+        let output = "  File \"try_it.py\", line 2";
+        let (timeout, cancel) = (Duration::from_secs(60), CancellationToken::new());
+        let text = follow(&project.context, command, output, timeout, cancel).await;
+        let text = text.unwrap();
+        let expected = "  -> value = 1234.56, round(value, 1) = 1234.6, str(round(value, 1)) = '1234.6', \
+                        .replace('.', ',') = '1234,6', .rjust(8) = '  1234,6'\n\
+                        3: return text + str(parts.pop())  -> text = '  1234,6', parts = [1, 2]";
         assert!(text.ends_with(expected), "{text}");
     }
 
