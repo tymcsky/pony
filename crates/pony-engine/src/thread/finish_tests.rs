@@ -301,3 +301,41 @@ async fn small_things_and_questions_are_not_checked() {
     assert_eq!(client.turn().await.0, TurnStatus::Completed);
     assert_eq!(f.requests().len(), 4);
 }
+
+#[tokio::test]
+async fn an_offer_at_the_end_does_not_prevent_the_check() {
+    let f = fixture(vec![
+        Step::Say("It is there. Would you like to add a test for it?"),
+        Step::Say("OPEN: Undo | nobody tried it"),
+        Step::Say("There is no undo."),
+        Step::Say("OK: Undo | the answer says that there is none"),
+    ]);
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt, and make undo work");
+    client.turn().await;
+    assert!(last(&f, 5).contains("Undo"), "{}", last(&f, 5));
+
+    // Here it has to know which one.
+    let f = fixture(vec![Step::Say("It is there. Which undo do you mean?")]);
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt, and make undo work");
+    client.turn().await;
+    assert_eq!(f.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn the_rules_of_the_project_are_checked_too() {
+    let f = fixture(vec![
+        Step::Say("All done."),
+        Step::Say("OK: c.txt | it was written"),
+    ]);
+    std::fs::write(f.root.join("AGENTS.md"), "Name each new file in LIST.md.").unwrap();
+    let mut client = start(&f, |_| {});
+    client.say("Write c.txt");
+    client.turn().await;
+    let check = last(&f, 4);
+    assert!(
+        check.contains("<rules>\nName each new file in LIST.md.\n</rules>"),
+        "{check}"
+    );
+}

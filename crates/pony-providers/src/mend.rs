@@ -3,6 +3,7 @@
 
 mod bare;
 mod json;
+mod python;
 mod written;
 
 use pony_protocol::{
@@ -45,7 +46,8 @@ pub fn written_calls(reply: &mut ModelReply, tools: &[ToolSpec]) {
         true => last_thought(&reply.message),
         false => Some(text.as_str()),
     };
-    let written = source.and_then(|text| written::calls(text, tools));
+    let written =
+        source.and_then(|text| written::calls(text, tools).or_else(|| python::calls(text, tools)));
     let bare = || Some((String::new(), vec![bare::call(&text, tools)?]));
     let Some((before, calls)) = written.or_else(bare) else {
         return;
@@ -87,6 +89,34 @@ pub fn set_text(message: &mut Message, text: &str) {
         }
         _ => {}
     }
+}
+
+/// Takes the calls of a tool out of a reply, also out of the raw one, and returns what they had as input.
+pub fn take_calls(message: &mut Message, tool: &str) -> Vec<Value> {
+    let mut inputs = Vec::new();
+    message.content.retain_mut(|block| match block {
+        Block::ToolUse { name, input, .. } if name == tool => {
+            inputs.push(input.take());
+            false
+        }
+        _ => true,
+    });
+    match message.raw.as_mut().map(|raw| &mut raw.content) {
+        Some(Value::Array(blocks)) => {
+            blocks.retain(|block| block["type"] != "tool_use" || block["name"] != tool);
+        }
+        Some(Value::Object(reply)) => {
+            if let Some(Value::Array(calls)) = reply.get_mut("tool_calls") {
+                calls.retain(|call| call["function"]["name"] != tool);
+                // Servers do not take an empty list.
+                if calls.is_empty() {
+                    reply.remove("tool_calls");
+                }
+            }
+        }
+        _ => {}
+    }
+    inputs
 }
 
 fn add_call(message: &mut Message, name: String, input: Value) {

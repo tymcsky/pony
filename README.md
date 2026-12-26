@@ -81,12 +81,12 @@ changes left a syntax error or an import that leads nowhere. If only one file of
 the name and the model just made that file, or gets the import wrong a second time, Pony corrects it by itself.
 You see that in the diff.
 
-Before Pony ends work that changed files, it compares the result with your whole request, in a request
-to the model that does not know the conversation. This request also shows all that changed in the files, so
-that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
-it works, you see a list of these points and Pony goes on with them. After the second time it stops and
-says what is still open. It compares also each time that a task list is finished. Small changes are not
-checked.
+Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
+`AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also
+shows all that changed in the files, so that the model can find mistakes in its own code. If something is
+missing or wrong, or if nothing shows that it works, you see a list of these points and Pony goes on with
+them. After the second time it stops and says what is still open. It compares also each time that a task list
+is finished. Small changes are not checked.
 
 If you ask Pony to keep going until you say stop, it begins the next round by itself after each one. A
 small request in between, or pressing stop, does not end that. It ends when you say so, when a round
