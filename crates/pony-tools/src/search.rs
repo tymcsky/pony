@@ -25,9 +25,15 @@ pub struct Grep;
 
 #[derive(Deserialize)]
 struct GlobInput {
+    /// The model has to say it, but one that leaves it out means all files.
+    #[serde(default = "all_files")]
     pattern: String,
     #[serde(default)]
     path: Option<String>,
+}
+
+fn all_files() -> String {
+    "*".into()
 }
 
 #[derive(Deserialize)]
@@ -170,7 +176,7 @@ fn matcher(pattern: &str) -> Result<GlobMatcher, String> {
 
 /// The files below `base`. Links are not followed, so a walk stays inside the folder that the
 /// permission gate allowed.
-fn walk(base: &Path) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn walk(base: &Path) -> impl Iterator<Item = PathBuf> {
     WalkBuilder::new(base)
         .require_git(false)
         .sort_by_file_path(Path::cmp)
@@ -359,6 +365,8 @@ mod tests {
         let mut lines: Vec<_> = output.lines().collect();
         lines.sort_unstable();
         assert_eq!(lines, ["src/deep/run.rs", "src/main.rs"]);
+        let all = project().call(&Glob, json!({"path": "src/deep"})).await;
+        assert_eq!(all.text, "src/deep/run.rs\n");
         let output = project().call(&Glob, json!({"pattern": "src/*.rs"})).await;
         assert_eq!(output.text, "src/main.rs\n");
         let output = project()
