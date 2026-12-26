@@ -1,6 +1,6 @@
 //! The agent loop. The modules below hold the parts that it is made of.
 
-mod answer;
+pub(super) mod answer;
 mod before;
 pub(super) mod calls;
 mod compile;

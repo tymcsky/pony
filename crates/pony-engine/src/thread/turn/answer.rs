@@ -61,9 +61,27 @@ pub(super) fn with_tool(tools: &[ToolSpec]) -> Cow<'_, [ToolSpec]> {
     tools.iter().cloned().chain([answer]).collect()
 }
 
-/// Makes a normal answer of the call for it, and returns it to be shown. Beside other calls it comes too
-/// early, because the model has not seen what they bring.
+/// The answer in a reply that is written as data, such as `{"final_answer": "It works now.", "tasks": []}`.
+pub(in crate::thread) fn in_data(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    let text = text.strip_prefix("```json").unwrap_or(text).trim_start();
+    let (_, after) = text.strip_prefix('{')?.split_once("\"final_answer\"")?;
+    let value = after.trim_start().strip_prefix(':')?;
+    // What comes behind it may be broken.
+    let mut values = serde_json::Deserializer::from_str(value).into_iter::<String>();
+    let answer = values.next()?.ok()?;
+    (!answer.trim().is_empty()).then(|| answer.trim().to_owned())
+}
+
+/// Makes a normal answer of one that came as data or as a call, and returns it to be shown. Beside other calls it
+/// comes too early, because the model has not seen what they bring.
 pub(super) fn settle(reply: &mut ModelReply) -> Option<ItemKind> {
+    if reply.stop == Stop::EndTurn
+        && let Some(text) = in_data(&reply.message.text())
+    {
+        set_text(&mut reply.message, &text);
+        return Some(ItemKind::AgentMessage { text });
+    }
     let input = take_calls(&mut reply.message, TOOL).pop()?;
     if reply.message.tool_uses().next().is_some() {
         return None;
@@ -135,6 +153,38 @@ mod tests {
         let (offered, seen, _f) = with_plans(true, answer()).await;
         assert_eq!(offered, [false, false, false, true, true, true]);
         // From then on it looks like any other answer.
+        assert!(
+            seen.contains("It says one.") && !seen.contains(TOOL),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn an_answer_is_found_in_data() {
+        let whole = r#"{"final_answer": "It \"works\" now.", "tasks": []}"#;
+        let broken = "```json\n{\n  \"tasks\": [],\n  \"final_answer\" : \"It \\\"works\\\" now.\"} <note>\n";
+        for text in [whole, broken] {
+            assert_eq!(
+                in_data(text).as_deref(),
+                Some("It \"works\" now."),
+                "{text}"
+            );
+        }
+        for text in [
+            PLAN,
+            r#"{"final_answer": "It wor"#,
+            r#"{"final_answer": ""}"#,
+            r#"It has "final_answer": "a""#,
+        ] {
+            assert_eq!(in_data(text), None, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_as_data_ends_the_work() {
+        let end = Step::Say(r#"{"final_answer": "It says one.", "tasks": []}"#);
+        let (offered, seen, _f) = with_plans(false, end).await;
+        assert_eq!(offered.len(), 6);
         assert!(
             seen.contains("It says one.") && !seen.contains(TOOL),
             "{seen}"
