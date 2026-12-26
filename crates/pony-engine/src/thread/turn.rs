@@ -3,6 +3,7 @@
 mod answer;
 pub(super) mod calls;
 mod compile;
+mod examples;
 mod inside;
 mod named;
 mod news;
@@ -48,6 +49,7 @@ use crate::{
     projects::news::News,
     prompt,
 };
+pub use examples::Examples;
 pub use room::Why;
 
 /// How often in a row a tool call may be cut off by the output limit.
@@ -88,6 +90,7 @@ pub struct Worker {
     pub steer: Steer,
     pub looks: Looks,
     pub compiler: Compiler,
+    pub examples: Examples,
     /// Whether the advisor has seen the plan for this request.
     pub was_advised: bool,
     pub asker: Arc<Asker>,
@@ -264,6 +267,8 @@ impl Worker {
                     (results, statuses) = self.run_calls(&calls, cancel).await;
                     let course = self.steer(&calls, &mut results, &statuses);
                     self.compile(cancel).await;
+                    let examples = self.try_examples(cancel).await;
+                    self.notes.extend(examples);
                     if let Some(agents) = &self.config.agents
                         && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
                     {
@@ -651,6 +656,7 @@ impl Worker {
                 let turn_id = &self.history.turn_id;
                 self.looks.begin_request(self.messages.len(), turn_id);
                 self.compiler = Compiler::default();
+                self.examples = Examples::of(&asked);
                 self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {

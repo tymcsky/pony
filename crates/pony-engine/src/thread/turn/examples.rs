@@ -1,0 +1,111 @@
+//! Tries the examples of the request after each change of the code, and tells the model what they give.
+
+use pony_protocol::NoticeLevel;
+use pony_tools::examples::{Example, Program, Tried, in_request};
+use tokio_util::sync::CancellationToken;
+
+use super::Worker;
+
+/// The examples in the request of the person.
+#[derive(Default)]
+pub struct Examples {
+    all: Vec<Example>,
+    /// What they gave the last time.
+    tried: Vec<Tried>,
+    /// Whether the code changed since.
+    is_due: bool,
+    /// Whether the model was sent back because of them.
+    asked: bool,
+}
+
+impl Examples {
+    pub fn of(request: &str) -> Self {
+        Examples {
+            all: in_request(request),
+            ..Examples::default()
+        }
+    }
+
+    pub fn code_changed(&mut self) {
+        self.is_due = true;
+    }
+}
+
+impl Worker {
+    /// What the examples give now, for the model, if that is not what they gave before.
+    pub(super) async fn try_examples(&mut self, cancel: &CancellationToken) -> Option<String> {
+        let is_due = std::mem::take(&mut self.examples.is_due);
+        if !is_due || self.examples.all.is_empty() {
+            return None;
+        }
+        let context = &self.config.context;
+        if !self.config.finish_check || !self.can_test() || context.mistakes().is_some() {
+            // The code could not be loaded, and is tried when it changed again.
+            return None;
+        }
+        let program = Program::new(&context.root, &self.examples.all)?;
+        if !self.may_run_aside(program.command, cancel).await {
+            return None;
+        }
+        let tried = program.run(context, cancel.child_token()).await;
+        if tried == self.examples.tried {
+            return None;
+        }
+        self.examples.tried = tried;
+        let tried = &self.examples.tried;
+        let wrong = tried.iter().filter(|tried| tried.wrong.is_some()).count();
+        if tried.is_empty() {
+            return None;
+        }
+        if wrong > 0 {
+            let message = format!(
+                "{wrong} of {} examples in the request do not give what they should yet.",
+                tried.len()
+            );
+            self.shared.hub.notice(NoticeLevel::Info, message);
+        }
+        Some(format!(
+            "Pony tried the examples of the request with the code as it is now:\n{}",
+            described(tried)
+        ))
+    }
+
+    /// What to tell a model that wants to end although an example gives something else.
+    pub(super) async fn wrong_examples(&mut self, cancel: &CancellationToken) -> Option<String> {
+        // A command may have changed the code too.
+        self.examples.is_due |= self.steer.has_acted();
+        self.try_examples(cancel).await;
+        let mut wrong = self.examples.tried.clone();
+        wrong.retain(|tried| tried.wrong.is_some());
+        if self.examples.asked || wrong.is_empty() || !self.steer.has_acted() {
+            return None;
+        }
+        self.examples.asked = true;
+        Some(format!(
+            "The work is not done yet. Pony tried the examples of the request:\n{}\nCorrect the code, and \
+             then answer the person again. If the code is right and the example is not, say why.",
+            described(&wrong)
+        ))
+    }
+}
+
+fn described(tried: &[Tried]) -> String {
+    let lines = tried.iter().map(|tried| {
+        let (call, wanted) = (tried.example.call(), &tried.example.wanted);
+        match &tried.wrong {
+            None => format!("- {call} is right."),
+            Some(wrong) => format!("- {call} {wrong}, but it has to give {wanted}."),
+        }
+    });
+    let mut text = lines.collect::<Vec<_>>().join("\n");
+    let has_space = |tried: &Tried| {
+        let wrong = tried.wrong.as_deref().unwrap_or_default();
+        ["\\u00a0", "\\u202f", "\\u2009"]
+            .iter()
+            .any(|space| wrong.contains(space))
+    };
+    if tried.iter().any(has_space) {
+        text.push_str("\n\\u00a0, \\u202f and \\u2009 are special spaces, which are not equal to a normal one.");
+    }
+    text
+}

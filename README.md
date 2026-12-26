@@ -97,6 +97,10 @@ change (`cargo check`, `go vet`, or the project's own `tsc`). The model hears ab
 also about those in files that it did not open, and it cannot end without a word about them. This only happens
 if the model could run the command without asking you.
 
+If your request has examples with plain values, such as `slug("A b")` has to give `"a-b"`, Pony calls the function
+after each change, and tells the model what it really gives. This is for JavaScript, TypeScript and Python, and only
+happens if the model could run the command without asking you.
+
 Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
 `AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also
 shows all that changed in the files, so that the model can find mistakes in its own code. If something is
@@ -107,7 +111,7 @@ is finished. Small changes are not checked.
 If you ask Pony to keep going until you say stop, it begins the next round by itself after each one. A
 small request in between, or pressing stop, does not end that. It ends when you say so, when a round
 changes nothing, or after 50 rounds without a message from you. `finish_check = false` in the settings
-turns all of this off, the compiler in the background too.
+turns all of this off, the compiler in the background and the examples too.
 
 A small model writes code well enough, but it plans badly and overlooks its own mistakes. `advisor` names a
 stronger model that helps it at a few moments, while the model of the session still does all the work:

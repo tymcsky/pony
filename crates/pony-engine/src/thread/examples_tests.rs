@@ -1,0 +1,58 @@
+//! Examples in a request that Pony tries, with a scripted model.
+
+use serde_json::json;
+
+use super::{
+    tests::{Client, Fixture, Step, texts},
+    *,
+};
+
+fn write(text: &str) -> Step {
+    let input = json!({"path": "double.mjs", "content": text});
+    Step::Call(vec![("write_file", input)])
+}
+
+/// What the model was told last in each request.
+async fn told(mode: Mode, steps: Vec<Step>) -> Vec<String> {
+    let f = Fixture::new(steps);
+    let mut config = f.config();
+    config.finish_check = true;
+    config.gate.set_mode(mode);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("Write double.mjs, so that double(2) has to give 4");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = f.requests();
+    let last = requests
+        .iter()
+        .map(|all| texts(all.last().unwrap()).concat());
+    last.collect()
+}
+
+#[tokio::test]
+async fn an_example_that_is_wrong_goes_back_to_the_model() {
+    let steps = vec![
+        write("export const double = (x) => x + 1;\n"),
+        Step::Say("Done."),
+        write("export const double = (x) => x * 2;\n"),
+        Step::Say("Now it is done."),
+        // Work with several steps is compared with the request.
+        Step::Say("Nothing is open."),
+    ];
+    let told = told(Mode::Auto, steps).await;
+    let wrong = "- double(2) gives 3, but it has to give 4.";
+    assert!(told[1].contains(wrong), "{}", told[1]);
+    assert!(told[2].contains("not done yet"), "{}", told[2]);
+    assert!(told[2].contains(wrong), "{}", told[2]);
+    assert!(told[3].contains("- double(2) is right."), "{}", told[3]);
+}
+
+#[tokio::test]
+async fn nothing_runs_that_the_person_would_have_to_allow() {
+    let steps = vec![
+        write("export const double = (x) => x + 1;\n"),
+        Step::Say("Done."),
+    ];
+    let told = told(Mode::AcceptEdits, steps).await;
+    assert_eq!(told.len(), 2);
+    assert!(!told[1].contains("double(2)"), "{}", told[1]);
+}

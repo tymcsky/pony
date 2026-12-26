@@ -12,6 +12,7 @@ mod background;
 mod downloads;
 mod edit;
 mod errors_in;
+pub mod examples;
 mod foreground;
 mod github;
 mod hang;
