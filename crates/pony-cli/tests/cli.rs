@@ -357,7 +357,11 @@ fn an_agent_does_a_part_of_the_work() {
     let task = requests[1]["messages"].to_string();
     assert!(task.contains("What does bug.txt say?") && !task.contains("Ask an agent"));
     let last = requests[3]["messages"].to_string();
-    assert!(last.contains("It says 3.") && !last.contains("1 + 1"));
+    assert!(last.contains("It says 3."));
+    // What the agent read stays with it. Pony itself shows a project this small at the start.
+    let first = requests[0]["messages"].to_string();
+    let shown = |messages: &str| messages.matches("1 + 1").count();
+    assert_eq!(shown(&last), shown(&first));
     // Only the main session is listed.
     let sessions = stdout(&project.pony(&server, &["sessions"], ""));
     assert_eq!(sessions.lines().count(), 1, "{sessions}");
