@@ -35,6 +35,11 @@ impl Examples {
         self.is_due = true;
     }
 
+    /// The model wanted to change something, but nothing changed. It may believe that all is done.
+    pub fn change_failed(&mut self) {
+        self.steps = REMIND_AFTER - 1;
+    }
+
     /// Whether to try them now. A model that looks around after its change can forget that this was not enough, so
     /// it hears that again.
     fn begin(&mut self) -> bool {

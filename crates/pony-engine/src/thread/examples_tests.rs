@@ -147,3 +147,27 @@ async fn a_special_space_comes_with_the_way_to_replace_it() {
         "{more}"
     );
 }
+
+#[tokio::test]
+async fn a_change_that_is_there_already_is_not_enough() {
+    let edit = json!({
+        "path": "double.mjs",
+        "old_text": "export const double = (x) => x;",
+        "new_text": "export const double = (x) => x + 1;",
+    });
+    let steps = vec![
+        write("export const double = (x) => x + 1;\n"),
+        Step::Call(vec![("edit_file", edit)]),
+        write("export const double = (x) => x * 2;\n"),
+        Step::Say("Done."),
+        // Work with several steps is compared with the request.
+        Step::Say("Nothing is open."),
+    ];
+    let told = told(Mode::Auto, steps, None).await;
+    assert!(told[2].contains("this change is in place"), "{}", told[2]);
+    assert!(
+        told[2].contains("still wrong in the project:\n- double(2) gives 3"),
+        "{}",
+        told[2]
+    );
+}
