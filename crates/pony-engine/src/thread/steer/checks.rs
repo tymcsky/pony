@@ -6,13 +6,21 @@ use std::collections::HashMap;
 
 use pony_tools::clip;
 
-use super::{circles::Done, shown::is_code};
+use super::{
+    circles::{Done, is_time},
+    hash,
+    shown::is_code,
+};
 
 /// After how many changes without a run the model is told to try them.
 const MAX_CHANGES: u32 = 6;
 /// After how many failures of one command, each with a new change before it, the model is told to look
 /// for the cause in another way. It hears that again after as many more.
 const MAX_FAILURES: u32 = 3;
+/// After how many changes in a row that made no difference to a failure the model begins again.
+const MAX_SAME: u32 = 5;
+/// An output with fewer words, such as only the exit code, says nothing about the reason.
+const MIN_WORDS: usize = 8;
 const COMMAND_BYTES: usize = 200;
 
 #[derive(Default)]
@@ -24,6 +32,10 @@ pub struct Checks {
     /// The commands that failed the last time that they ran.
     failing: HashMap<String, Failing>,
     note: Option<String>,
+    /// Whether the changes lead nowhere.
+    pub is_stuck: bool,
+    /// Whether the model began again in this turn. That helps once.
+    pub began_again: bool,
 }
 
 struct Failing {
@@ -31,6 +43,10 @@ struct Failing {
     count: u32,
     /// How many changes there were before the last time.
     changes: u32,
+    /// What it said the last time, as a hash.
+    text: u64,
+    /// How often in a row it said that again after a change.
+    same: u32,
 }
 
 impl Checks {
@@ -76,12 +92,30 @@ impl Checks {
         let failing = self.failing.entry(command.to_owned()).or_insert(Failing {
             count: 0,
             changes: 0,
+            text: 0,
+            same: 0,
         });
         // Without a change before it, it had to fail again. The first time counts anyway.
         if failing.count > 0 && failing.changes == all_changes {
             return;
         }
         (failing.count, failing.changes) = (failing.count + 1, all_changes);
+        let says_why = call.text.split_whitespace().nth(MIN_WORDS - 1).is_some();
+        let text = hash(&without_places(call.text));
+        let is_same = std::mem::replace(&mut failing.text, text) == text && says_why;
+        failing.same = if is_same { failing.same + 1 } else { 0 };
+        if failing.same == 1 {
+            self.note = Some(
+                "It fails in exactly the same way as before your last change. So that change did not touch \
+                 the reason, or the command does not use what you changed. Find out which of the two it is \
+                 before you change more."
+                    .into(),
+            );
+        }
+        if failing.same >= MAX_SAME && !self.began_again {
+            failing.same = 0;
+            self.is_stuck = true;
+        }
         if failing.count.is_multiple_of(MAX_FAILURES) {
             self.note = Some(format!(
                 "This command has failed {} times, although you changed something before each run:\n\
@@ -102,11 +136,43 @@ impl Checks {
     }
 }
 
+/// The words of a text without what differs from run to run, and without the numbers of lines, which move with
+/// each change.
+fn without_places(text: &str) -> String {
+    let mut words = Vec::new();
+    let mut last = "";
+    for word in text.split_whitespace() {
+        let is_new_each_time = is_time(word) || word.starts_with("0x") || last.contains("duration");
+        last = word;
+        if is_new_each_time {
+            continue;
+        }
+        words.push(match word.contains(':') {
+            true => word.replace(|c: char| c.is_ascii_digit(), ""),
+            false => word.to_owned(),
+        });
+    }
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    /// A change, and a run that fails and says this.
+    fn fail(checks: &mut Checks, text: &str) -> Option<String> {
+        edit(checks, "a.rs");
+        checks.follow(&Done {
+            name: "shell",
+            input: &json!({"command": "cargo test"}),
+            text,
+            image: None,
+            failed: true,
+        });
+        checks.note()
+    }
 
     fn follow(checks: &mut Checks, name: &str, input: &Value, failed: bool) -> Option<String> {
         checks.follow(&Done {
@@ -146,6 +212,44 @@ mod tests {
             let input = json!({"path": "a.rs"});
             assert_eq!(follow(&mut checks, "edit_file", &input, true), None);
         }
+    }
+
+    #[test]
+    fn a_change_that_makes_no_difference_is_named() {
+        let first = "FAIL a.rs:12:5 total is 3 and not 4, duration_ms 1.5, 1 failed in 0.3s";
+        let moved = "FAIL a.rs:14:5 total is 3 and not 4, duration_ms 2.5, 1 failed in 0.4s";
+        let other = "FAIL a.rs:14:5 total is 5 and not 4, duration_ms 2.5, 1 failed in 0.4s";
+        let mut checks = Checks::default();
+        assert_eq!(fail(&mut checks, first), None);
+        assert!(
+            fail(&mut checks, moved)
+                .unwrap()
+                .contains("exactly the same way")
+        );
+        let mut checks = Checks::default();
+        assert_eq!(fail(&mut checks, first), None);
+        assert_eq!(fail(&mut checks, other), None);
+        // This does not say why.
+        let mut checks = Checks::default();
+        assert_eq!(fail(&mut checks, "[exit code 1]"), None);
+        assert_eq!(fail(&mut checks, "[exit code 1]"), None);
+    }
+
+    #[test]
+    fn changes_that_lead_nowhere_are_noticed_once() {
+        let text = "FAIL a.rs:12:5 total is 3 and not 4, 1 failed";
+        let mut checks = Checks::default();
+        let mut stuck_after = |count: u32| {
+            for _ in 0..count {
+                fail(&mut checks, text);
+            }
+            let is_stuck = std::mem::take(&mut checks.is_stuck);
+            checks.began_again |= is_stuck;
+            is_stuck
+        };
+        assert!(!stuck_after(MAX_SAME));
+        assert!(stuck_after(1));
+        assert!(!stuck_after(20));
     }
 
     #[test]

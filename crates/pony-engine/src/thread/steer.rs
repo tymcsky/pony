@@ -186,6 +186,7 @@ impl Steer {
     pub fn start_turn(&mut self, has_agents: bool) {
         self.alone = has_agents.then(HashSet::new);
         self.circles = Circles::default();
+        (self.checks.is_stuck, self.checks.began_again) = (false, false);
         (self.nudges, self.must_call) = (0, false);
         self.asked_nobody = false;
         self.failed_edits = None;
@@ -198,6 +199,7 @@ impl Steer {
     /// The model begins again after it went in circles.
     pub fn start_fresh(&mut self) {
         self.circles = Circles::default();
+        (self.checks.is_stuck, self.checks.began_again) = (false, true);
         self.failed_edits = None;
     }
 
@@ -423,6 +425,9 @@ impl Steer {
         match self.circles.end_reply() {
             Course::Fine => {}
             course => return course,
+        }
+        if std::mem::take(&mut self.checks.is_stuck) {
+            return Course::Stuck;
         }
         if let Some((path, _)) =
             (self.failed_edits.as_ref()).filter(|(_, count)| *count >= MAX_FAILED_EDITS)

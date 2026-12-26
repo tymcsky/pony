@@ -6,7 +6,10 @@ use pony_tools::GOES_ON;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{super::question::asks_person, Call, Worker};
+use super::{
+    super::{question::asks_person, steer::Course},
+    Call, Worker,
+};
 use crate::permissions::Verdict;
 
 /// What a person writes who does not want a run of the tests. The model then decides what is meant.
@@ -61,8 +64,11 @@ impl Worker {
             return None;
         };
         let text = text.clone();
-        // This is no step of the model, so it says nothing about its course.
-        let _ = self.steer(&calls, &mut results, &statuses);
+        let advice = match self.steer(&calls, &mut results, &statuses) {
+            Course::Note(note) => format!("{note}\n\n"),
+            // This is no step of the model, so it cannot be the one that shows that it is stuck.
+            Course::Fine | Course::Stuck => String::new(),
+        };
         let what = match statuses.first()? {
             ToolStatus::Succeeded if text.contains(GOES_ON) => "They are not done yet",
             ToolStatus::Failed => "They did not pass",
@@ -70,7 +76,7 @@ impl Worker {
         };
         Some(format!(
             "You changed code, but the tests of the project did not run since, so Pony ran them: {command}\n\
-             {what}:\n\n{text}\n\nIf your change is the reason, or the person asked for passing tests, correct \
+             {what}:\n\n{text}\n\n{advice}If your change is the reason, or the person asked for passing tests, correct \
              it now. Pony then runs them again. Otherwise tell the person which tests fail and why."
         ))
     }
