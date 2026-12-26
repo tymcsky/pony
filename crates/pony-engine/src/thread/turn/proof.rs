@@ -40,10 +40,21 @@ impl Worker {
         ))
     }
 
+    /// Names the one step that is surely left, for a model that must make a call now but may see none.
+    pub fn last_step(&self) -> Option<String> {
+        let is_meant = self.steer.must_call && self.config.finish_check && self.can_test();
+        let root = &self.config.context.root;
+        let step = is_meant.then(|| self.steer.tests_run.last_step(root))??;
+        Some(format!(" {step}"))
+    }
+
+    /// Agents have only their part, and others may be in the middle of theirs.
+    fn can_test(&self) -> bool {
+        self.tools.contains_key("shell") && self.config.parent.is_none()
+    }
+
     fn untested(&mut self, answer: &str) -> Option<String> {
-        // Agents have only their part, and others may be in the middle of theirs.
-        let can_run = self.tools.contains_key("shell") && self.config.parent.is_none();
-        if !can_run {
+        if !self.can_test() {
             return None;
         }
         let root = &self.config.context.root;

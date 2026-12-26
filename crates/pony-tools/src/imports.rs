@@ -8,6 +8,7 @@ mod exports;
 pub mod loose;
 pub mod mentioned;
 pub mod nested;
+pub mod node;
 pub mod pieces;
 pub mod public;
 mod python;
@@ -63,6 +64,19 @@ pub fn new_unimported(
     Some(format!(
         "[The change was made, but an import is missing, so the program would stop there. Add it next:]\n\
          {errors}\n"
+    ))
+}
+
+/// Describes what the tests in a file use since a change, although nothing here defines it.
+pub fn new_undefined(
+    root: &Path,
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Option<String> {
+    let errors = only_new(node::errors, root, path, before, after)?;
+    Some(format!(
+        "[The change was made, but the tests cannot run like this. Correct it next:]\n{errors}\n"
     ))
 }
 

@@ -364,7 +364,8 @@ impl Worker {
                         continue;
                     }
                     if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
-                        let text = format!("<note>\n{note}\n</note>");
+                        let last_step = self.last_step().unwrap_or_default();
+                        let text = format!("<note>\n{note}{last_step}\n</note>");
                         results = vec![Block::Text { text }];
                         continue;
                     }

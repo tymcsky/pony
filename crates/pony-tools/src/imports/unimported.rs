@@ -43,17 +43,29 @@ pub fn errors(root: &Path, path: &Path, content: &[u8]) -> Vec<String> {
 
 /// `None` if the file can have names that are not in its text.
 fn unknown(path: &Path, content: &[u8]) -> Option<BTreeSet<String>> {
+    let known = match script::is_script(path) {
+        true => built_in::IN_SCRIPTS,
+        false => built_in::IN_PYTHON,
+    };
+    let mut names = free(path, content, false)?;
+    names.retain(|name| !known.split_whitespace().any(|known| known == name));
+    Some(names)
+}
+
+/// The names that a file uses without a definition, also those that the language has. `None` as above, which is
+/// also so for a script that is no module, unless `is_alone` says that it shares no names with others.
+pub fn free(path: &Path, content: &[u8], is_alone: bool) -> Option<BTreeSet<String>> {
     let (tree, code) = syntax::parse(path, content)?;
     let root = tree.root_node();
     if root.has_error() {
         return None;
     }
     let is_script = script::is_script(path);
-    let (role, known): (RoleOf, &str) = match is_script {
-        true => (role_in_script, built_in::IN_SCRIPTS),
-        false => (role_in_python, built_in::IN_PYTHON),
+    let role: RoleOf = match is_script {
+        true => role_in_script,
+        false => role_in_python,
     };
-    let mut is_module = !is_script;
+    let mut is_module = !is_script || is_alone;
     let (mut used, mut defined) = (BTreeSet::new(), BTreeSet::new());
     let mut left = vec![root];
     while let Some(node) = left.pop() {
@@ -91,10 +103,8 @@ fn unknown(path: &Path, content: &[u8]) -> Option<BTreeSet<String>> {
     if !is_module || makes_names {
         return None;
     }
-    let unknown = used.into_iter().filter(|name| {
-        !defined.contains(name) && !known.split_whitespace().any(|known| known == *name)
-    });
-    Some(unknown.map(str::to_owned).collect())
+    let free = used.difference(&defined);
+    Some(free.map(|name| (*name).to_owned()).collect())
 }
 
 fn role_in_script(parent: &str, field: Option<&str>) -> Role {

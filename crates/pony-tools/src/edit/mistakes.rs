@@ -40,6 +40,7 @@ fn errors(
     syntax::new_errors(path, before, after)
         .or_else(|| imports::new_errors(&context.root, path, before, after))
         .or_else(|| imports::new_unimported(&context.root, path, before, after))
+        .or_else(|| imports::new_undefined(&context.root, path, before, after))
 }
 
 /// The mistake that the model has left in a file, for a change that could not be made.
@@ -52,22 +53,32 @@ pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String
     ))
 }
 
-/// Corrects what is surely a mistake: signs that were lost in a copy, and imports that lead nowhere.
+/// Looks at the content of a file for one kind of mistake.
+type Step<'a> = dyn Fn(&[u8]) -> Option<Correction> + 'a;
+
+/// Corrects what is surely a mistake: signs that were lost in a copy, code for
+/// another kind of project, and imports that lead nowhere.
 pub fn correct(
     context: &ToolContext,
     path: &Path,
     before: Option<&[u8]>,
     after: &[u8],
 ) -> Option<Correction> {
-    let signs = correct_signs(context, path, before, after);
-    let content = signs.as_ref().map_or(after, |signs| &signs.content);
-    let Some(mut imports) = correct_imports(context, path, content) else {
-        return signs;
-    };
-    if let Some(signs) = signs {
-        imports.note.insert_str(0, &signs.note);
+    let mut all: Option<Correction> = None;
+    let steps: [&Step; 3] = [
+        &|content| correct_signs(context, path, before, content),
+        &|content| imports::node::correct(&context.root, path, content),
+        &|content| correct_imports(context, path, content),
+    ];
+    for step in steps {
+        let content = all.as_ref().map_or(after, |done| &done.content);
+        if let Some(mut next) = step(content) {
+            next.note
+                .insert_str(0, all.as_ref().map_or("", |done| &done.note));
+            all = Some(next);
+        }
     }
-    Some(imports)
+    all
 }
 
 fn correct_signs(
