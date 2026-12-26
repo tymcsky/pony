@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ToolContext, aside, clip,
+    imports::body,
     named_lines::{self, Named},
     paths,
 };
@@ -50,6 +51,8 @@ struct Place {
     column: usize,
     /// The line itself.
     text: String,
+    /// Whether it is the start of the function to follow, and not a line that calls one.
+    inside: bool,
 }
 
 /// Follows a command that failed with this output, from the lines of the project that the output names. `None` if
@@ -68,6 +71,7 @@ pub async fn follow(
             line: named.number,
             column: start_of_statement(&named),
             text: named.text.trim().to_owned(),
+            inside: false,
         };
         if is_followed(&named.path) && !places.contains(&place) {
             places.push(place);
@@ -77,6 +81,39 @@ pub async fn follow(
     if places.is_empty() {
         return None;
     }
+    let steps = run(context, (command, None), &places, timeout, cancel).await?;
+    described(&context.root, &places, &steps)
+}
+
+/// Follows a program into a function of the project that it calls, and returns the lines that ran there.
+pub async fn follow_into(
+    context: &ToolContext,
+    (command, input): (&str, String),
+    (path, name): (&Path, &str),
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Option<String> {
+    let content = std::fs::read(path).ok()?;
+    let start = body::start_of(path, &content, name).filter(|_| is_followed(path))?;
+    let places = [Place {
+        path: path.to_str()?.to_owned(),
+        line: start.line,
+        column: start.column,
+        text: String::new(),
+        inside: true,
+    }];
+    let steps = run(context, (command, Some(input)), &places, timeout, cancel).await?;
+    Some(lines_from(&context.root, &places[0], &steps)?.join("\n"))
+}
+
+/// Runs a command and returns the steps that begin at the places.
+async fn run(
+    context: &ToolContext,
+    (command, input): (&str, Option<String>),
+    places: &[Place],
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Option<Vec<Step>> {
     // Without it, the model only does not hear this.
     let folder = context.shared_folder("steps-").ok()?;
     std::fs::write(folder.path().join(FIRST_MODULE), FOLLOW_PYTHON).ok()?;
@@ -100,15 +137,16 @@ pub async fn follow(
         ("PONY_STEPS", work.to_string().into()),
         ("NODE_OPTIONS", format!("--import={}", as_url(START)).into()),
     ];
-    let running = aside::run(context, command, None, &env, timeout, cancel).await;
+    let running = aside::run(context, command, input, &env, timeout, cancel).await;
     // What was written until then says enough if it did not end.
     let _ended = running.ok()?.await;
     let steps = std::fs::read_to_string(folder.path().join(STEPS)).ok()?;
-    let steps: Vec<Step> = steps
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
-    described(&context.root, &places, &steps)
+    let steps = steps.lines();
+    Some(
+        steps
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect(),
+    )
 }
 
 /// A line such as `test("adds", () => assert.equal(add(1, 2), 3));` runs twice, and the failure is in its end.
@@ -331,6 +369,7 @@ mod tests {
             line: 1,
             column: 0,
             text: "assert(f())".into(),
+            inside: false,
         };
         let steps: Vec<Step> = (0..100)
             .map(|i| Step {

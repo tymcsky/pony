@@ -2,6 +2,7 @@
 //! wrong file, or a name that nobody defines. That is no syntax error, and without a run nobody notices.
 
 pub mod bindings;
+pub mod body;
 mod built_in;
 mod correct;
 pub mod endings;

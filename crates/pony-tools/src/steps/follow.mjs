@@ -192,7 +192,7 @@ async function step({ callFrames, hitBreakpoints }) {
     now = null;
     return "Debugger.resume";
   }
-  const line = depth > now.depth ? lineAt(callFrames[0].location) : null;
+  const line = depth > now.depth || now.from.inside ? lineAt(callFrames[0].location) : null;
   if (line) {
     const values = await valuesAt(callFrames[0], line.text);
     appendFileSync(out, `${JSON.stringify({ run: now.run, from: now.from, ...line, values })}\n`);

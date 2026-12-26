@@ -76,7 +76,7 @@ pub fn of(path: &Path, code: &str) -> Option<Vec<Piece>> {
 }
 
 /// `export` and decorators stand around what they are for.
-fn inner(statement: Node) -> Node {
+pub(super) fn inner(statement: Node) -> Node {
     let inner = ["declaration", "definition"];
     let mut inner = inner
         .iter()

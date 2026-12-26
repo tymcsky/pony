@@ -172,7 +172,8 @@ class Follower:
 
     def on_step(self, frame, event, _arg):
         path = self.own_path(frame.f_code.co_filename)
-        if frame is self.now and event in ("line", "return"):
+        is_inside = self.now and self.place["inside"]
+        if frame is self.now and (event == "return" or event == "line" and not is_inside):
             self.now = None
         if event != "line":
             return self.on_step
@@ -182,7 +183,8 @@ class Follower:
                 self.now = frame
                 self.runs += 1
                 self.steps_of_one = 0
-            return self.on_step
+            if not self.place or not self.place["inside"]:
+                return self.on_step
         self.steps += 1
         self.steps_of_one += 1
         if self.steps > MAX_STEPS:
