@@ -1,0 +1,190 @@
+//! Takes a name from the right file, if there is only one that has it. Some small models see the right line, and
+//! write the wrong one again and again.
+
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+use super::{MAX_SHOWN, files_with, python, script};
+use crate::syntax;
+
+/// A name that an import takes from the wrong file. The ranges are bytes in the text.
+pub struct Wrong {
+    pub name: String,
+    /// Where it is, as an import writes it.
+    pub source: String,
+    /// The import that is right.
+    pub line: String,
+    /// Where the wrong import names its file.
+    pub from: Range<usize>,
+    /// The names of the import. The wrong one is at `at`.
+    pub names: Vec<Range<usize>>,
+    pub at: usize,
+    /// Whether the import takes nothing beside these names.
+    pub is_alone: bool,
+    /// Where the import ends.
+    pub end: usize,
+}
+
+pub struct Correction {
+    pub content: Vec<u8>,
+    /// What was corrected, for the model.
+    pub note: String,
+}
+
+/// The content of a file with the right imports. `None` if there is nothing to correct, or it is not clear how.
+pub fn correct(root: &Path, path: &Path, content: &[u8]) -> Option<Correction> {
+    let find = match () {
+        () if script::is_script(path) => script::wrong,
+        () if python::is_python(path) => python::wrong,
+        () => return None,
+    };
+    let mut content = content.to_vec();
+    let mut moved = Vec::new();
+    while moved.len() < MAX_SHOWN {
+        let (tree, code) = syntax::parse(path, &content)?;
+        if tree.root_node().has_error() {
+            break;
+        }
+        let Some(wrong) = find(root, path, tree.root_node(), code) else {
+            break;
+        };
+        content = wrong.corrected(code).into_bytes();
+        moved.push(format!("{} from \"{}\"", wrong.name, wrong.source));
+    }
+    (!moved.is_empty()).then(|| Correction {
+        content,
+        note: format!(
+            "[You wrote an import again that leads nowhere. It is corrected now, and takes {}. Leave it \
+             like this, and go on.]\n",
+            moved.join(" and ")
+        ),
+    })
+}
+
+impl Wrong {
+    fn corrected(&self, code: &str) -> String {
+        if self.names.len() == 1 && self.is_alone {
+            let (before, after) = (&code[..self.from.start], &code[self.from.end..]);
+            return format!("{before}{}{after}", self.source);
+        }
+        let name = &self.names[self.at];
+        let taken = match (self.names.get(self.at + 1), self.at.checked_sub(1)) {
+            (Some(next), _) => name.start..next.start,
+            (None, Some(before)) => self.names[before].end..name.end,
+            (None, None) => name.clone(),
+        };
+        let line_end = if code.contains("\r\n") { "\r\n" } else { "\n" };
+        [
+            &code[..taken.start],
+            &code[taken.end..self.end],
+            line_end,
+            &self.line,
+            &code[self.end..],
+        ]
+        .concat()
+    }
+}
+
+/// The file that has a name, if there is no second one. `path` is the file with the import, which has the name
+/// too if it passes it on.
+pub fn only_file(
+    root: &Path,
+    path: &Path,
+    beside: &Path,
+    name: &str,
+    has_name: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let mut only = None;
+    for file in files_with(root, beside, name) {
+        let is_known = file == path || only.as_ref() == Some(&file);
+        if is_known || !has_name(&file) {
+            continue;
+        }
+        if only.replace(file).is_some() {
+            return None;
+        }
+    }
+    only
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corrected(files: &[(&str, &str)], name: &str, text: &str) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files.iter().chain([&(name, text)]) {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let correction = correct(dir.path(), &dir.path().join(name), text.as_bytes())?;
+        Some(String::from_utf8(correction.content).unwrap())
+    }
+
+    const SCRIPTS: [(&str, &str); 3] = [
+        ("src/mean.js", "export function mean() {}\n"),
+        ("src/median.js", "export const median = 1;\n"),
+        ("src/mode.js", "export const mode = 1, extra = 2;\n"),
+    ];
+
+    #[test]
+    fn a_script_takes_a_name_from_the_right_file() {
+        for (text, expected) in [
+            (
+                "export { mean, median } from './src/mean.js';\ngo();\n",
+                "export { mean } from './src/mean.js';\nexport { median } from './src/median.js';\ngo();\n",
+            ),
+            (
+                "import { median as m, mode, mean } from \"./src/mean\"\n",
+                "import { mean } from \"./src/mean\"\nimport { mode } from \"./src/mode\"\n\
+                 import { median as m } from \"./src/median\"\n",
+            ),
+            (
+                "import { median } from './src/mean.js';",
+                "import { median } from './src/median.js';",
+            ),
+        ] {
+            assert_eq!(
+                corrected(&SCRIPTS, "index.js", text).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn python_takes_a_name_from_the_right_module() {
+        let files = [
+            ("mean.py", "def mean(): pass\n"),
+            ("median.py", "def median(): pass\n"),
+        ];
+        for (text, expected) in [
+            (
+                "from mean import mean, median as m\n",
+                "from mean import mean\nfrom median import median as m\n",
+            ),
+            ("from mean import median\n", "from median import median\n"),
+        ] {
+            assert_eq!(
+                corrected(&files, "main.py", text).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_not_clear_stays() {
+        let second = ("lib/median.js", "export const median = 2;\n");
+        let files = [SCRIPTS[0], SCRIPTS[1], second];
+        for text in [
+            "import { median } from './src/mean.js';",
+            "import { mean } from './src/mean.js';",
+            "import { nothing } from './src/mean.js';",
+            "import { median } from './src/mean.js'; f(;",
+        ] {
+            assert_eq!(corrected(&files, "index.js", text), None, "{text}");
+        }
+    }
+}

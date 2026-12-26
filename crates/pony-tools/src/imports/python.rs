@@ -8,6 +8,7 @@ use std::{
 use tree_sitter::Node;
 
 use super::{
+    correct::{Wrong, only_file},
     exports::{children, text},
     listed, other_file,
 };
@@ -208,8 +209,45 @@ impl Names {
 
 /// The file of the project that defines a name. One next to `file` comes first.
 pub fn file_with(root: &Path, file: &Path, name: &str) -> Option<String> {
-    let has_name = |path: &Path| Names::of(path).is_some_and(|names| names.defined.contains(name));
-    other_file(root, file, name, has_name)
+    other_file(root, file, name, |path| defines(path, name))
+}
+
+fn defines(path: &Path, name: &str) -> bool {
+    Names::of(path).is_some_and(|names| names.defined.contains(name))
+}
+
+/// The first name in a file that comes from the wrong place, if it is clear where it is.
+pub fn wrong(root: &Path, path: &Path, tree: Node, code: &str) -> Option<Wrong> {
+    children(tree).into_iter().find_map(|statement| {
+        if statement.kind() != "import_from_statement" {
+            return None;
+        }
+        let import = read(statement, code)?;
+        let target = import.target(root, path.parent()?)?;
+        let file = module_file(&target)?;
+        // A package can have the name in a file of its own.
+        let known = Names::of(&file).filter(|_| module_name(&file) != Some("__init__"))?;
+        let mut cursor = statement.walk();
+        let names = statement.children_by_field_name("name", &mut cursor);
+        let ranges = names.map(|name| name.byte_range()).collect::<Vec<_>>();
+        import.names.iter().enumerate().find_map(|(at, name)| {
+            if name.starts_with("__") || known.mentioned.contains(*name) {
+                return None;
+            }
+            let other = only_file(root, path, &file, name, |file| defines(file, name))?;
+            let source = import.beside(&file, &other)?;
+            Some(Wrong {
+                name: (*name).into(),
+                line: format!("from {source} import {}", &code[ranges[at].clone()]),
+                source,
+                from: statement.child_by_field_name("module_name")?.byte_range(),
+                names: ranges.clone(),
+                at,
+                is_alone: true,
+                end: statement.end_byte(),
+            })
+        })
+    })
 }
 
 fn what_else(names: &Names) -> String {

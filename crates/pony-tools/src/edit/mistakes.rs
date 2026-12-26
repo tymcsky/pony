@@ -2,7 +2,11 @@
 
 use std::path::Path;
 
-use crate::{ToolContext, imports, paths, syntax};
+use crate::{
+    ToolContext,
+    imports::{self, Correction},
+    paths, syntax,
+};
 
 const STILL: &str = "[This was wrong before too, and this change did not correct it.]\n";
 
@@ -42,6 +46,13 @@ pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String
     is_broken.then(|| errors(context, path, None, content))?
 }
 
+/// Corrects the imports of a file if the model already heard that one of them leads nowhere, and writes one
+/// again that does.
+pub fn correct(context: &ToolContext, path: &Path, after: &[u8]) -> Option<Correction> {
+    let was_told = context.broken.lock().unwrap().contains(path);
+    was_told.then(|| imports::correct(&context.root, path, after))?
+}
+
 /// All files that the model has left with a mistake, and what is wrong in them now. One that was corrected in
 /// another way, such as by a command or in the file that it imports, is not among them.
 pub fn all_open(context: &ToolContext) -> Option<String> {
@@ -61,6 +72,34 @@ pub fn all_open(context: &ToolContext) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn an_import_that_is_wrong_again_is_corrected() {
+        let right = "export { mean } from './mean.js';\nexport { median } from './median.js';\n";
+        let wrong = "export { mean, median } from './mean.js';\n";
+        let old = "export { mean } from './mean.js';\n";
+        let write = json!({"path": "index.js", "content": wrong});
+        let edit = json!({"path": "index.js", "old_text": old.trim(), "new_text": wrong.trim()});
+        for again in [Err(write), Ok(edit)] {
+            let project = Project::new(&[
+                ("mean.js", "export const mean = 1;\n"),
+                ("median.js", "export const median = 1;\n"),
+                ("index.js", old),
+            ]);
+            project.call(&ReadFile, json!({"path": "index.js"})).await;
+            let first = json!({"path": "index.js", "content": wrong});
+            let first = project.call(&WriteFile, first).await.text;
+            assert!(first.contains("does not export median"), "{first}");
+            assert_eq!(project.text("index.js"), wrong);
+            let again = match again {
+                Ok(edit) => project.call(&EditFile, edit).await,
+                Err(write) => project.call(&WriteFile, write).await,
+            };
+            assert_eq!(project.text("index.js"), right, "{}", again.text);
+            assert!(again.text.contains("It is corrected now"), "{}", again.text);
+            assert!(!again.text.contains("does not export"), "{}", again.text);
+        }
+    }
+
     use serde_json::json;
 
     use crate::{
