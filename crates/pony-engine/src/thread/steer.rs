@@ -11,7 +11,7 @@ pub mod nudge;
 mod reminder;
 mod request;
 mod shown;
-mod tests_run;
+pub mod tests_run;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -102,6 +102,8 @@ pub struct Steer {
     pub must_call: bool,
     /// How many calls or plans the model wrote as text in this session.
     pub written_calls: u32,
+    /// Whether nothing happened yet for this request.
+    pub begins: bool,
     /// How many replies with calls there were for this request.
     steps: u32,
     request: Request,
@@ -218,7 +220,7 @@ impl Steer {
         let is_new = self.request.add(text);
         if is_new {
             (self.steps, self.changed, self.delegated) = (0, false, false);
-            self.acted = false;
+            (self.acted, self.begins) = (false, true);
             (self.open, self.round_done) = (0, false);
             if let Some(tasks) = &mut self.tasks {
                 tasks.is_old = true;

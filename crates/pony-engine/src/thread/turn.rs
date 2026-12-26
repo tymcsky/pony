@@ -185,6 +185,10 @@ impl Worker {
                 opening.push_str(&prompt::at_once(agents.at_once().await));
             }
             self.add_user_message(std::mem::take(&mut results), inputs)?;
+            if let Some(shown) = self.begin_with_tests(cancel).await? {
+                results = shown;
+                continue;
+            }
             if !self.check_limits(requests, cancel).await? {
                 return Ok(TurnStatus::Interrupted);
             }

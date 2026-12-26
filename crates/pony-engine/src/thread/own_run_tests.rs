@@ -130,3 +130,11 @@ async fn the_model_is_asked_if_the_person_has_a_say() {
         assert!(told[2].contains("Run them now"), "{}", told[2]);
     }
 }
+
+#[tokio::test]
+async fn a_request_about_failing_tests_begins_with_them() {
+    let steps = vec![Step::Say("It fails because the test is wrong.")];
+    let results = vec![ToolOutput::error("test_a: 1 is not 2")];
+    let told = told("Why do the tests fail?", Access::Nothing, steps, results).await;
+    assert_eq!(told, ["test_a: 1 is not 2"]);
+}

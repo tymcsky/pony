@@ -1,6 +1,7 @@
 //! Follows whether the tests of the project ran after the last change to its code. A small model likes to
 //! try its own function in one line, and then says that it is done although the project no longer loads.
 
+pub mod asked;
 mod command;
 
 use std::path::Path;
