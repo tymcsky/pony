@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{copied, line_breaks, lost_signs, taken_out};
+use super::{copied, last_brackets, line_breaks, lost_signs, taken_out};
 use crate::{
     ToolContext,
     imports::{self, Correction},
@@ -91,7 +91,7 @@ pub fn open(context: &ToolContext, path: &Path, content: &[u8]) -> Option<String
 type Step<'a> = dyn Fn(&[u8]) -> Option<Correction> + 'a;
 type FindImports = fn(&Path, &Path, &[u8], &dyn Fn(&Path) -> bool) -> Option<Correction>;
 
-/// Corrects what is surely a mistake: line breaks in quotes, signs that were lost in a copy, code for
+/// Corrects what is surely a mistake: line breaks in quotes, brackets that are missing at the end, signs that were lost in a copy, code for
 /// another kind of project, and imports that lead nowhere or are missing.
 pub fn correct(
     context: &ToolContext,
@@ -100,8 +100,9 @@ pub fn correct(
     after: &[u8],
 ) -> Option<Correction> {
     let mut all: Option<Correction> = None;
-    let steps: [&Step; 7] = [
+    let steps: [&Step; 8] = [
         &|content| line_breaks::correct(path, fine_before(context, path, before), content),
+        &|content| last_brackets::correct(path, fine_before(context, path, before), content),
         &|content| correct_signs(context, path, before, content),
         &|content| imports::node::correct(&context.root, path, content),
         &|content| correct_imports(context, path, content, imports::without_itself),
