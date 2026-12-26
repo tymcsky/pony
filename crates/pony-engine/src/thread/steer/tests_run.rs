@@ -81,17 +81,32 @@ impl TestsRun {
         }
     }
 
+    /// The step that is left at the end, for a model that writes about its next step instead of taking it.
+    pub fn last_step(&self, root: &Path) -> Option<String> {
+        let command = self.how_to_run(self.changed.as_ref()?, root)?;
+        Some(format!(
+            "If all changes are made, the next step is to run the tests. {command}"
+        ))
+    }
+
+    fn how_to_run(&self, changed: &str, root: &Path) -> Option<String> {
+        // A file that is gone was only for a try.
+        if !root.join(changed).exists() {
+            return None;
+        }
+        match &self.command {
+            Some(command) => Some(format!("Run them again: {command}")),
+            None => command::find(root, changed),
+        }
+    }
+
     /// What to tell a model that wants to end with this answer. Each thing is said once in a request.
     pub fn note(&mut self, answer: &str, root: &Path) -> Option<String> {
         if let Some(changed) = &self.changed {
-            // A file that is gone was only for a try.
-            if self.asked_to_run || !root.join(changed).exists() {
+            if self.asked_to_run {
                 return None;
             }
-            let command = match &self.command {
-                Some(command) => format!("Run them again: {command}"),
-                None => command::find(root, changed)?,
-            };
+            let command = self.how_to_run(changed, root)?;
             self.asked_to_run = true;
             return Some(format!(
                 "You changed code, but the tests of the project did not run since. {command}\nIf that \

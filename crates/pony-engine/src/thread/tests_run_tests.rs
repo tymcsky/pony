@@ -112,3 +112,29 @@ async fn a_change_of_code_is_not_done_before_the_tests_ran() {
     assert!(after_a_change("a.md", true).await.is_empty());
     assert!(after_a_change("a.py", false).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_plan_at_the_end_is_answered_with_the_command_for_the_tests() {
+    let test = "import { test } from 'node:test';\ntest('a', () => {});\n";
+    let f = Fixture::new(vec![
+        Step::Call(vec![(
+            "write_file",
+            json!({"path": "a.test.js", "content": test}),
+        )]),
+        Step::Say("{\"plan\": \"All is written.\", \"notes\": \"Nothing is left.\"}"),
+        Step::Say("I wrote the test."),
+        Step::Say("I could not run it."),
+    ]);
+    std::fs::write(f.root.join("package.json"), r#"{"type": "module"}"#).unwrap();
+    let mut config = f.config();
+    config.finish_check = true;
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.thread.send(Command::SetMode {
+        mode: Mode::AcceptEdits,
+    });
+    client.say("Write a test");
+    client.turn().await;
+    let last = texts(f.requests()[2].last().unwrap()).concat();
+    assert!(last.contains("Call the tool for it now. If all"), "{last}");
+    assert!(last.contains("node --test"), "{last}");
+}
