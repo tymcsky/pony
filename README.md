@@ -159,7 +159,8 @@ the mode that you chose last for one, unless its project has its own.
 
 The sandbox keeps commands in the project on Windows after `pony sandbox --setup`, as long as the
 settings open no `hosts`, `network` or `write` folders. Then `accept-edits` runs builds, tests and
-scripts without asking. It still asks before a command that leaves the sandbox, uses Git for more
+scripts without asking. It still asks before a command that leaves the sandbox for more
+than reading, uses Git for more
 than looking, or names `.git`, `.pony` (apart from logs in it) or a file that usually holds secrets. `/undo` takes back what
 commands change in the project, except for files that Git ignores. To be asked about every command,
 add the rule `ask = ["shell"]`.
