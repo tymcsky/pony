@@ -172,7 +172,8 @@ sandbox gives a session can be read in every mode.
 
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
 you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as
-building, testing, or installing the project's packages. Pony never asks you for permission in this mode. It
+building, testing, or installing the project's packages. On Linux and macOS, a command runs without this check
+if the sandbox keeps it from changing or sending anything outside the project, and it names no file there. Pony never asks you for permission in this mode. It
 refuses a call that deletes something for good, pushes, publishes, changes something outside the project,
 could send data away, or is not what you asked for, and also if the check gives no clear answer twice. The
 agent then goes on without it, and says in its answer what it left out. If you tell it to do that after all, the

@@ -102,6 +102,18 @@ impl Own {
     }
 }
 
+/// How far commands are kept in the project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keeps {
+    /// They can reach other computers or change other files, or there is no sandbox.
+    #[default]
+    Little,
+    /// They can change nothing else and reach no other computer, but they can read the user's files.
+    Changes,
+    /// They also see little of the user's own files.
+    Everything,
+}
+
 impl Sandbox {
     /// Checks that the sandbox works here. The error says why it does not.
     pub fn new(options: Options) -> Result<Self, String> {
@@ -196,13 +208,15 @@ impl Sandbox {
         self.limits_reading() || self.blocks_network()
     }
 
-    /// Whether commands can do no more than change the project and its tools: they reach no other computer, and
-    /// see little of the user's own files.
-    pub fn keeps_in_project(&self) -> bool {
-        self.blocks_network()
-            && self.hosts().is_empty()
-            && self.limits_reading()
-            && self.options.write.is_empty()
+    /// What it keeps in the project and its tools.
+    pub fn keeps(&self) -> Keeps {
+        let is_open =
+            !self.blocks_network() || !self.hosts().is_empty() || !self.options.write.is_empty();
+        match self.limits_reading() {
+            _ if is_open => Keeps::Little,
+            true => Keeps::Everything,
+            false => Keeps::Changes,
+        }
     }
 
     /// Gets the project ready. It has to be called before each command, and can take a while the

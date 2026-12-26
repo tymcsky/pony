@@ -7,6 +7,7 @@
 //! for permission: the model looks at what would ask, and what only the person may decide is refused.
 
 mod guarded;
+mod outside;
 #[cfg(test)]
 mod shared_files_tests;
 
@@ -20,7 +21,7 @@ use std::{
 
 use globset::{GlobBuilder, GlobMatcher};
 use pony_protocol::Mode;
-use pony_tools::{Access, ShellKind, paths};
+use pony_tools::{Access, Keeps, ShellKind, paths};
 
 use crate::{
     command,
@@ -234,8 +235,8 @@ pub struct Gate {
     read_only: bool,
     /// The project folder is a copy, so changes to it do not have to ask.
     free: bool,
-    /// The sandbox keeps commands in the project and off the network.
-    contained: bool,
+    /// How far the sandbox keeps commands in the project.
+    keeps: Keeps,
     /// Commands run in a sandbox, in which `.pony` stays as it is.
     sandboxed: bool,
 }
@@ -256,15 +257,15 @@ impl Gate {
             mode: Arc::default(),
             read_only: false,
             free: false,
-            contained: false,
+            keeps: Keeps::Little,
             sandboxed: false,
         }
     }
 
-    /// Says whether commands can do no more than change the project. Those that cannot are allowed
+    /// Says how far commands are kept in the project. Those that can do no more than change it are allowed
     /// where edits are.
-    pub fn with_contained(mut self, contained: bool) -> Self {
-        self.contained = contained;
+    pub fn with_kept(mut self, keeps: Keeps) -> Self {
+        self.keeps = keeps;
         self
     }
 
@@ -289,7 +290,7 @@ impl Gate {
             mode: self.mode.clone(),
             read_only: self.read_only || read_only,
             free: false,
-            contained: self.contained,
+            keeps: self.keeps,
             sandboxed: self.sandboxed,
         }
     }
@@ -606,11 +607,7 @@ impl Gate {
         if self.only_reads_allowed_files(script) {
             return Verdict::Allow;
         }
-        if self.contained
-            && !planning
-            && self.mode().accepts_edits()
-            && !self.needs_a_look(script, &programs)
-        {
+        if !planning && self.is_kept(script) && !self.needs_a_look(script, &programs) {
             return Verdict::Allow;
         }
         if self.sandboxed && !planning && guarded::deletes_from_pony(script, &self.root, self.shell)
@@ -662,6 +659,20 @@ impl Gate {
             None => Verdict::Allow,
             Some(_) if planning => deny(frozen.unwrap_or(PLAN_MODE)),
             Some(words) => self.ask_about(script, format!("No rule allows `{}`", words[0]), grant),
+        }
+    }
+
+    /// Whether a command can do no more than change the project, in a mode that allows this.
+    fn is_kept(&self, script: &str) -> bool {
+        match self.keeps {
+            Keeps::Little => false,
+            Keeps::Everything => self.mode().accepts_edits(),
+            // In auto mode, a model would look at it instead of the person. A small one refuses many
+            // harmless commands, and a look is not needed for one that can neither change nor send anything
+            // else. Only what it reads could be private.
+            Keeps::Changes => {
+                self.mode() == Mode::Auto && !outside::names_other_files(script, &self.root)
+            }
         }
     }
 
@@ -1202,7 +1213,7 @@ mod tests {
     #[test]
     fn accepting_edits_covers_commands_that_the_sandbox_contains() {
         let mut f = fixture(&[], &["shell(npm publish *)"], &["shell(rm -rf *)"]);
-        f.gate.contained = true;
+        f.gate.keeps = Keeps::Everything;
         fs::write(f.gate.root.join(".env"), "").unwrap();
         assert_eq!(f.check("shell", "node sim.mjs"), "ask");
         f.gate.set_mode(Mode::AcceptEdits);
@@ -1227,12 +1238,34 @@ mod tests {
         }
         assert_eq!(f.check("shell", "rm -rf src"), "deny");
         assert_eq!(f.check("outside", "node sim.mjs"), "ask");
-        assert!(f.gate.for_agent(false).contained);
+        assert!(f.gate.for_agent(false).keeps == Keeps::Everything);
         let reader = f.gate.for_agent(true);
         let make = Access::Shell("make".into());
         assert!(matches!(reader.check(&make), Verdict::Deny { .. }));
         f.gate.set_mode(Mode::Plan);
         assert_eq!(f.check("shell", "make"), "deny");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn auto_mode_trusts_a_sandbox_that_only_lets_commands_read() {
+        let mut f = fixture(&[], &["shell(npm publish *)"], &[]);
+        f.gate.keeps = Keeps::Changes;
+        fs::write(f.gate.root.join(".env"), "").unwrap();
+        let harmless = "sed -n '5,9p' a.log; python3 -c 'print(1)' > out.txt";
+        f.gate.set_mode(Mode::AcceptEdits);
+        assert_eq!(f.check("shell", harmless), "ask");
+        f.gate.set_mode(Mode::Auto);
+        assert_eq!(f.check("shell", harmless), "allow");
+        for command in [
+            "sort /etc/hosts",
+            "sort .env",
+            "git commit -m x",
+            "npm publish",
+        ] {
+            assert_eq!(f.check("shell", command), "ask", "{command}");
+        }
+        assert_eq!(f.check("outside", harmless), "ask");
     }
 
     #[test]
