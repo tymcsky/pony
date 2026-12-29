@@ -1,9 +1,19 @@
 //! The agent loop. The modules below hold the parts that it is made of.
 
+pub(super) mod answer;
+mod before;
 pub(super) mod calls;
+mod compile;
+mod difference;
+mod examples;
+mod garbled;
+mod inside;
+mod named;
 mod news;
+mod proof;
 mod request;
 mod room;
+mod steps;
 mod undo;
 
 use std::{
@@ -29,6 +39,7 @@ use super::{
     Approvals, History, Input, Shared, ThreadConfig, Totals,
     advice::Moment,
     asker::Asker,
+    compiler::Compiler,
     finish::{Finish, Looks},
     offer::Offers,
     own_turns::OwnTurns,
@@ -42,7 +53,10 @@ use crate::{
     projects::news::News,
     prompt,
 };
+pub use before::Before;
+pub use examples::Examples;
 pub use room::Why;
+pub use steps::Steps;
 
 /// How often in a row a tool call may be cut off by the output limit.
 const MAX_CUT_OFF: u32 = 3;
@@ -81,6 +95,10 @@ pub struct Worker {
     pub last_input: String,
     pub steer: Steer,
     pub looks: Looks,
+    pub compiler: Compiler,
+    pub examples: Examples,
+    pub before: Before,
+    pub steps: Steps,
     /// Whether the advisor has seen the plan for this request.
     pub was_advised: bool,
     pub asker: Arc<Asker>,
@@ -173,11 +191,19 @@ impl Worker {
             if held_back && inputs.is_empty() && results.is_empty() {
                 return Ok(TurnStatus::Completed);
             }
+            for input in &inputs {
+                let examples = self.examples_before(&input.text, cancel).await;
+                self.notes.extend(examples);
+            }
             let agents = self.agents().cloned();
             if let (Some(opening), Some(agents)) = (&mut self.opening, agents) {
                 opening.push_str(&prompt::at_once(agents.at_once().await));
             }
             self.add_user_message(std::mem::take(&mut results), inputs)?;
+            if let Some(shown) = self.begin_with_tests(cancel).await? {
+                results = shown;
+                continue;
+            }
             if !self.check_limits(requests, cancel).await? {
                 return Ok(TurnStatus::Interrupted);
             }
@@ -237,6 +263,7 @@ impl Worker {
             let text = reply.message.text();
             if self.steer.is_written_call(&text) {
                 nudge::forget_written_call(&mut reply.message);
+                self.add_written_call();
             }
             let calls: Vec<Call> = reply
                 .message
@@ -248,8 +275,18 @@ impl Worker {
                     self.push(reply.message)?;
                     cut_off = 0;
                     let statuses;
+                    self.make_way(&calls);
                     (results, statuses) = self.run_calls(&calls, cancel).await;
-                    let course = self.steer(&calls, &mut results, &statuses);
+                    self.follow(&calls, &mut results, &statuses);
+                    self.compile(cancel).await;
+                    let examples = self.try_examples(cancel).await;
+                    let tests = self.about_failed_tests(cancel).await;
+                    self.steer.is_wrong = examples.is_some() && self.examples.are_wrong()
+                        || statuses.contains(&ToolStatus::Failed)
+                        || self.config.context.mistakes().is_some();
+                    let course = self.steer.after_calls();
+                    self.notes.extend(examples);
+                    self.notes.extend(tests);
                     if let Some(agents) = &self.config.agents
                         && calls.iter().any(|call| TOOL_NAMES.contains(&&*call.name))
                     {
@@ -360,9 +397,21 @@ impl Worker {
                         continue;
                     }
                     if !waits && let Some(note) = self.steer.nudge(&text, cut_off, app) {
+                        let last_step = self.last_step().unwrap_or_default();
+                        let text = format!("<note>\n{note}{last_step}\n</note>");
+                        results = vec![Block::Text { text }];
+                        continue;
+                    }
+                    if !waits
+                        && !cut_off
+                        && let Some(note) = self.unproven(&text, cancel).await
+                    {
                         let text = format!("<note>\n{note}\n</note>");
                         results = vec![Block::Text { text }];
                         continue;
+                    }
+                    if cancel.is_cancelled() {
+                        return Ok(TurnStatus::Interrupted);
                     }
                     if !waits
                         && !cut_off
@@ -615,19 +664,25 @@ impl Worker {
         for (input, files) in inputs.iter().zip(&attached) {
             // A summary keeps this, so the model still finds the files afterwards.
             let asked = attachments::mention(&input.text, files);
+            let named = pony_tools::named_files(&self.config.context.root, &input.text);
             if !input.text.trim().is_empty() {
                 let note = self.steer.lookup.with_message();
                 self.notes.extend(note.map(String::from));
+                self.notes.extend(self.about_named_files(&named));
             }
             if self.steer.asked(&asked) {
                 let turn_id = &self.history.turn_id;
                 self.looks.begin_request(self.messages.len(), turn_id);
+                self.compiler = Compiler::default();
+                self.examples.begin_request(&asked);
+                self.before = Before::default();
                 self.was_advised = false;
                 self.notes.extend(self.steer.old_tasks());
                 if self.agents().is_some_and(|agents| agents.all_done()) {
                     self.notes.push(prompt::AGENTS_ARE_FREE.into());
                 }
             }
+            self.steer.not_there.extend(named.missing);
             self.last_input = asked;
             self.checked.lock().unwrap().clear();
             self.own_turns.allow();

@@ -6,12 +6,12 @@ use pony_protocol::{
     model::{Block, ToolUse},
     new_id,
 };
-use pony_tools::{Access, Prepared, Running, ToolOutput, clip, names};
+use pony_tools::{Access, Prepared, Running, ToolOutput, clip, escapes, names};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{Call, Worker};
+use super::{Call, Worker, inside};
 use crate::{
     hooks::HookEvent,
     permissions::Verdict,
@@ -19,7 +19,7 @@ use crate::{
     thread::{
         Approvals,
         auto::Checked,
-        steer::{Course, Done},
+        steer::{Course, Done, changed_code},
     },
 };
 
@@ -35,6 +35,7 @@ impl Worker {
         };
         let mut input = call.input.clone();
         names::fields(name, &mut input);
+        escapes::restore(name, &mut input);
         Call {
             id: call.id.into(),
             name: name.into(),
@@ -69,13 +70,24 @@ impl Worker {
         results.into_iter().unzip()
     }
 
-    /// Shortens results that the model already has, and says whether it is going in circles.
+    /// Follows the calls of one reply, and says how the model goes on.
     pub(super) fn steer(
         &mut self,
         calls: &[Call],
         results: &mut [Block],
         statuses: &[ToolStatus],
     ) -> Course {
+        self.follow(calls, results, statuses);
+        self.steer.after_calls()
+    }
+
+    /// Follows the calls of one reply, and shortens results that the model already has.
+    pub(super) fn follow(
+        &mut self,
+        calls: &[Call],
+        results: &mut [Block],
+        statuses: &[ToolStatus],
+    ) {
         for ((call, block), status) in calls.iter().zip(results).zip(statuses) {
             let Block::ToolResult { text, image, .. } = block else {
                 continue;
@@ -102,12 +114,31 @@ impl Worker {
             self.steer.circles.follow(&done);
             self.steer.lookup.follow(&done);
             self.steer.checks.follow(&done);
+            self.steer.tests_run.follow(&done);
+            self.before.follow(&done);
+            self.steps.follow(&done);
+            if let Some(file) = changed_code(&done) {
+                self.compiler.changed(file);
+                self.examples.code_changed();
+            } else if failed && pony_tools::CHANGING_FILES.contains(&&*call.name) {
+                self.examples.change_failed();
+            }
             if image.is_none() {
                 self.steer
                     .check_result(&call.name, &call.input, text, failed);
             }
         }
-        self.steer.after_calls()
+    }
+
+    /// Where the model can write without a permission, if that is what was refused.
+    fn own_place(&self, access: &Access) -> String {
+        match (access, &self.config.context.sandbox) {
+            (Access::Write(_), Some(sandbox)) => format!(
+                " A file of your own, such as a script for a try, can go to {}, which needs no permission.",
+                sandbox.temp().display()
+            ),
+            _ => String::new(),
+        }
     }
 
     async fn run_call(&self, call: &Call, cancel: &CancellationToken) -> (Block, ToolStatus) {
@@ -170,7 +201,7 @@ impl Worker {
             );
             return (ToolStatus::Failed, ToolOutput::error(text));
         };
-        let prepared = match tool.prepare(call.input.clone(), &self.config.context) {
+        let mut prepared = match tool.prepare(call.input.clone(), &self.config.context) {
             Ok(prepared) => prepared,
             Err(message) => return (ToolStatus::Failed, ToolOutput::error(message)),
         };
@@ -183,11 +214,17 @@ impl Worker {
             let text = format!("A hook that the person set up prevents this call: {why}");
             return (ToolStatus::Denied, ToolOutput::error(text));
         }
+        let mut ran_inside = false;
         match self.permission(item, &prepared, cancel).await {
             Some(Decision::Allow | Decision::AllowForSession) => {}
             Some(Decision::Deny { reason }) => {
-                let text = reason.unwrap_or_else(|| "The user declined this call.".into());
-                return (ToolStatus::Denied, ToolOutput::error(text));
+                let Some(inside) = self.inside_instead(call, &prepared) else {
+                    let text = reason.unwrap_or_else(|| "The user declined this call.".into());
+                    return (ToolStatus::Denied, ToolOutput::error(text));
+                };
+                item.title.clone_from(&inside.title);
+                prepared = inside;
+                ran_inside = true;
             }
             Some(Decision::Answer { text }) => {
                 let text = format!("The person answered: {text}");
@@ -224,6 +261,9 @@ impl Worker {
             (true, true) => ToolStatus::Cancelled,
             (true, false) => ToolStatus::Failed,
         };
+        if ran_inside {
+            output.text.push_str(inside::RAN_INSIDE);
+        }
         let mut input = input;
         input["output"] = output.text.as_str().into();
         input["is_error"] = output.is_error.into();
@@ -276,7 +316,7 @@ impl Worker {
                 Checked::Stopped => return None,
                 Checked::Refused(why) if gate.mode() == Mode::Auto => {
                     return Some(Decision::Deny {
-                        reason: Some(prompt::refused(&why)),
+                        reason: Some(prompt::refused(&why) + &self.own_place(&prepared.access)),
                     });
                 }
                 // The person chose another mode in the meantime.

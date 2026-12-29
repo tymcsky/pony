@@ -60,6 +60,8 @@ impl Worker {
         }
         self.notes
             .extend(self.config.context.background.take_ended());
+        let errors = self.compiler_news();
+        self.notes.extend(errors);
         if self.notes.is_empty() {
             return None;
         }

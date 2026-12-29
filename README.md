@@ -69,22 +69,64 @@ you stopped Pony with Esc or undid something, it waits until you write.
 `/attach <file>` adds a file to your next message: a picture, a PDF, a text or anything else up to 20 MB.
 In the app, use the plus button, paste it, or drop it on the message. Pony puts a copy of it into
 `.pony/attachments` in the project, which Git ignores, and removes it after about 30 days. The model
-sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text.
+sees short texts at once and reads the others when it needs them. Of a PDF, it gets the text. It also sees
+short files of the project at once if your message names them and Pony may read them without asking.
 
 `/btw <question>` asks something on the side, also while Pony works. The answer knows the
 conversation, but the work goes on without hearing of it. In the app, Ctrl+; opens this side chat.
 
-Before Pony ends work that changed files, it compares the result with your whole request, in a request
-to the model that does not know the conversation. This request also shows all that changed in the files, so
-that the model can find mistakes in its own code. If something is missing or wrong, or if nothing shows that
-it works, you see a list of these points and Pony goes on with them. After the second time it stops and
-says what is still open. It compares also each time that a task list is finished. Small changes are not
-checked.
+The model sees which files your project has, and the content of those that you name. If the whole project has at most
+8 files with 6,000 bytes together, it sees all of them at the start.
+
+If your request is about tests that fail, or begins with a command for tests, such as "Run `npm test`", Pony runs
+them before the model says anything, if that needs no permission from you.
+
+If tests of a project in JavaScript, TypeScript, Python, Ruby, PHP or Go fail after a change, Pony runs them once
+more on a copy of the files as they were before your request, and tells the model which of them failed there too. It
+leaves this out if it takes longer than a minute, or if it would need a permission from you.
+
+If tests in JavaScript, TypeScript or Python fail, Pony also runs them once more, step by step, and shows the model
+which lines ran and which values they read. A small model otherwise works that out in its head, and is often wrong.
+Pony uses the debugger that is part of Node and Python, so nothing in your project changes. It does this again only
+after the code changed, for 30 seconds at most, and only if the tests need no permission from you.
+
+If code changed and the tests of the project did not run after that, Pony runs them itself before the end, if
+that needs no permission from you, and sends the model back if they fail. Otherwise it asks the model once to run
+them. It also sends the model back if tests failed and the answer does not say so. This works for projects in JavaScript,
+TypeScript, Python, Rust and Go whose tests Pony can find. It also sends the model back once if one of its
+changes left a syntax error, an import that leads nowhere, a name that the file needs and does not have, or code
+that can never do what it says (such as `x === NaN`), and once if code that it wrote into a new file is still in the old one, or if a file that you named is still not there. If an
+import names the wrong file, only one file of the project has the name, and the model just made that file or
+gets the import wrong a second time, Pony corrects it by itself. It adds a missing import in the same way,
+and corrects one that starts from the wrong folder. It also puts back brackets and other signs that
+the model lost in code copied from another file, if the new file is broken without them, and lets tests use what
+Node has if the project has no Jest. You see all of this in the diff. After a change that renames or removes a function, Pony tells the model which
+lines of the project still use the old name. Pony can also rename something in all files of the project
+with one call, or move functions to another file and correct the imports. You see a diff of each file.
+
+While the model works on a project in Rust, Go or TypeScript, Pony runs the compiler in the background after each
+change (`cargo check`, `go vet`, or the project's own `tsc`). The model hears about new errors with its next step,
+also about those in files that it did not open, and it cannot end without a word about them. This only happens
+if the model could run the command without asking you.
+
+If your request has examples with plain values, such as `slug("A b")` has to give `"a-b"`, Pony calls the function
+at the start and after each change, and tells the model what it really gives. This is for JavaScript, TypeScript and Python, and only
+happens if the model could run the command without asking you. For the
+first one that is wrong, it also shows the lines that ran and the values in them. If an example has an
+option, as `price(5, "de")` does, Pony also tries `price(5, "en")` before and after the change, and tells the model if
+its change reached further than your request.
+
+Before Pony ends work that changed files, it compares the result with your whole request and with the rules in
+`AGENTS.md` and `CLAUDE.md`, in a request to the model that does not know the conversation. This request also
+shows all that changed in the files, so that the model can find mistakes in its own code. If something is
+missing or wrong, or if nothing shows that it works, you see a list of these points and Pony goes on with
+them. After the second time it stops and says what is still open. It compares also each time that a task list
+is finished. Small changes are not checked.
 
 If you ask Pony to keep going until you say stop, it begins the next round by itself after each one. A
 small request in between, or pressing stop, does not end that. It ends when you say so, when a round
 changes nothing, or after 50 rounds without a message from you. `finish_check = false` in the settings
-turns all of this off.
+turns all of this off, the compiler in the background and the examples too.
 
 A small model writes code well enough, but it plans badly and overlooks its own mistakes. `advisor` names a
 stronger model that helps it at a few moments, while the model of the session still does all the work:
@@ -169,7 +211,8 @@ In `accept-edits` and `auto`, Pony also deletes a file in the project without as
 itself in this session and nobody else has changed it since, such as a test script. In `auto`, PowerShell
 commands that only list the names of files can look anywhere on the computer, except in `.pony` and
 where a rule is against it. What is in files outside the project still asks. The temporary folder that the
-sandbox gives a session can be read in every mode.
+sandbox gives a session can be read in every mode, and in these two modes Pony can also write there without
+asking, for example a script for a try. Commands can do that anyway, and the folder is deleted with the session.
 
 In `auto` mode, everything that would ask in `accept-edits` goes to a model first, which sees only what
 you wrote, that one call and the names of the files that Pony itself made, not the files or pages that it read. Routine steps then run, such as
@@ -178,7 +221,8 @@ if the sandbox keeps it from changing or sending anything outside the project, a
 refuses a call that deletes something for good, pushes, publishes, changes something outside the project,
 could send data away, or is not what you asked for, and also if the check gives no clear answer twice. The
 agent then goes on without it, and says in its answer what it left out. If you tell it to do that after all, the
-check takes this into account. What only you may allow is refused without a check: calls that one of your `ask`
+check takes this into account. A command that it does not let out of the sandbox runs inside instead, if it would be
+allowed there. What only you may allow is refused without a check: calls that one of your `ask`
 rules names, and access to files that usually hold secrets, `.git` and `.pony`. For those, choose another mode. The
 [project's folders](#projects) for downloaded tools and artifacts are open to the agent, and so is what programs
 printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. Pony still passes
@@ -399,8 +443,9 @@ the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
 
 The Android app shows the sessions of your computer. You can start one in a folder that already has a
 session, read along, answer, allow or refuse what the agent asks, stop it, and look at the changes and
-files. It tells you when an agent needs you or is done. All work stays on the computer, which has to be
-on and [awake](#keep-the-computer-awake).
+files. It tells you when an agent needs you or is done. Its settings also start and stop the
+[local models](#local-models) that you have set up on the computer. All work stays on the computer, which
+has to be on and [awake](#keep-the-computer-awake).
 
 1. Install the APK from the [latest release](https://github.com/tymcsky/pony/releases/latest) on the phone, or
    build it as [apps/android](apps/android) says.
@@ -417,9 +462,9 @@ or an open port. They talk directly if they can. If the network does not allow t
 iroh's makers passes the data on. It is encrypted between the two devices, so a relay sees their
 addresses and the times, but not the content. `PONY_RELAY` names a relay of your own.
 
-A phone can do nothing else on the computer: it cannot change settings, trust a project, open a
-terminal, edit files or pair another phone. But what it asks the agent to do runs with the permissions
-of that session, so treat a paired phone like a key.
+A phone can do nothing else on the computer: it cannot change settings, add models, trust a project,
+open a terminal, edit files or pair another phone. But what it asks the agent to do runs with the
+permissions of that session, so treat a paired phone like a key.
 
 To save the battery, the app is only connected while you look at it or while an agent works, for up to
 an hour. Otherwise it looks about every 15 minutes, so news about work that began at the computer can be

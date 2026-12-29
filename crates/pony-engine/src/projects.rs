@@ -338,18 +338,21 @@ impl SessionProject {
             )
             .unwrap();
         }
-        write!(
-            told,
-            "\nAll sessions of the project share the files in {}. You can read them, but do not \
-             change them there.",
-            folder.display()
-        )
-        .unwrap();
+        // A small model takes the path of an empty folder for the place of the code.
+        if !files.is_empty() {
+            write!(
+                told,
+                "\nAll sessions of the project share the files in {}. You can read them, but do not \
+                 change them there.",
+                folder.display()
+            )
+            .unwrap();
+        }
         if can_save {
             write!(
                 told,
-                " When you make something that the person will want to keep or use in other \
-                 sessions, such as a plan, a report or a diagram, save it there with \
+                "\nWhen you make something that the person will want to keep or use in other \
+                 sessions, such as a plan, a report or a diagram, save it for them with \
                  {SAVE_ARTIFACT}. Code belongs into the project folder instead."
             )
             .unwrap();

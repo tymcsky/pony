@@ -4,6 +4,7 @@ mod agents;
 mod attachments;
 mod checkpoints;
 mod command;
+mod habits;
 pub mod hooks;
 mod instructions;
 mod lane;

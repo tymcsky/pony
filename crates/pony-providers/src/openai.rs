@@ -23,7 +23,10 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::effort::Levels;
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots,
+    mend, model_info,
+    notes::arrange,
+    server_context, server_file, server_slots,
+    silence::{Piece, Silence},
 };
 
 const NAME: &str = "openai";
@@ -41,6 +44,8 @@ pub struct OpenAi {
     listed: Mutex<HashMap<String, Listed>>,
     /// Whether the server is a llama-server, which has fields of its own.
     is_llama: AtomicBool,
+    /// Whether it sent the input of a call in pieces.
+    passes_calls: AtomicBool,
     levels: Levels,
 }
 
@@ -62,6 +67,7 @@ impl OpenAi {
             client,
             listed: Mutex::default(),
             is_llama: AtomicBool::new(false),
+            passes_calls: AtomicBool::new(false),
             levels: Levels::default(),
         })
     }
@@ -178,16 +184,25 @@ impl Provider for OpenAi {
         let mut response = self.answer(&request, body).await?;
         let mut reply = Reply::default();
         let mut buffer = Vec::new();
+        let mut silence = Silence::new(&self.passes_calls);
         loop {
-            let chunk = response.chunk().await;
+            let chunk = silence.wait(response.chunk()).await?;
             let Some(chunk) = chunk.map_err(|error| connection_error(&error))? else {
                 break;
             };
             buffer.extend_from_slice(&chunk);
+            let before = (reply.input_size(), reply.text_size());
             while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=end).collect();
                 if reply.line(&line, parts)? {
                     return reply.finish(&request, &self.name);
+                }
+            }
+            if self.limits_thinking() {
+                if reply.input_size() > before.0 {
+                    silence.piece(Piece::Call);
+                } else if reply.text_size() > before.1 {
+                    silence.piece(Piece::Text);
                 }
             }
             if buffer.len() > MAX_LINE_BYTES {
@@ -290,7 +305,13 @@ fn model_sees(list: &Value, model: &str) -> Option<bool> {
 fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": request.system })];
     for message in request.messages {
-        add_message(&mut messages, message, name);
+        if first_party {
+            add_message(&mut messages, message, name);
+            continue;
+        }
+        for message in arrange(message) {
+            add_message(&mut messages, &message, name);
+        }
     }
     let mut body = json!({
         "model": request.model,
@@ -437,6 +458,15 @@ struct PartialCall {
 }
 
 impl Reply {
+    /// How much of the calls' input is there.
+    fn input_size(&self) -> usize {
+        self.calls.iter().map(|call| call.arguments.len()).sum()
+    }
+
+    fn text_size(&self) -> usize {
+        self.text.len() + self.reasoning.len()
+    }
+
     /// Reads one line of the stream. Returns whether it was the last one.
     fn line(
         &mut self,

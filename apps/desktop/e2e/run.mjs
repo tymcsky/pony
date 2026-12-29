@@ -77,7 +77,8 @@ const model = await startModel([
     ],
   }),
   say("I looked at everything."),
-  say("I corrected the sum."),
+  // It must not say that it changed something, because Pony would notice that nothing was changed.
+  say("This sum has to be two."),
   // The project.
   call("save_artifact", { name: "sum-plan.md", content: "# Sums\n\nAdd **carefully**.\n" }),
   say("The plan is saved."),
@@ -530,7 +531,7 @@ try {
     await panel.getByText("Two are few.").waitFor();
     await panel.getByRole("button", { name: "Dismiss" }).click();
     await panel.getByText("2 findings, all handled").waitFor();
-    await page.getByText("I corrected the sum.").waitFor();
+    await page.getByText("This sum has to be two.").waitFor();
     assert.match(JSON.stringify(model.requests.at(-1).messages.at(-1)), /Fix this finding.*sums\.txt:2.*The first sum is wrong/);
     await page.reload();
     await page.getByRole("button", { name: /Fix the sums|review/i }).first().click();

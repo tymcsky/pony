@@ -56,6 +56,31 @@ async fn a_model_that_does_not_stop_going_round_ends_the_turn() {
 }
 
 #[tokio::test]
+async fn a_garbled_call_is_thrown_away_once() {
+    let garbled = || {
+        let input = json!({"path": "a.txt", "async.a": 1, "async.b": 2, "title": "Hi"});
+        Step::Call(vec![("read_file", input)])
+    };
+    let whole = Step::Call(vec![("read_file", json!({"path": "a.txt"}))]);
+    let f = Fixture::new(vec![garbled(), whole, Step::Say("Done.")]);
+    let mut client = client(&f);
+    client.say("go");
+    let (status, _) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    // The model does not see what it wrote before.
+    let requests = f.requests();
+    assert_eq!(requests[0], requests[1]);
+    assert!(!format!("{:?}", requests[2]).contains("async.a"));
+
+    // The second time it is taken as it is.
+    let f = Fixture::new(vec![garbled(), garbled(), Step::Say("Done.")]);
+    let mut client = self::client(&f);
+    client.say("go");
+    client.turn().await;
+    assert!(format!("{:?}", f.requests()[2]).contains("async.a"));
+}
+
+#[tokio::test]
 async fn a_new_step_in_between_does_not_hide_a_loop() {
     let read = |path: &str| Step::Call(vec![("read_file", json!({"path": path}))]);
     let steps = (0..40).map(|n| match n % 3 {
@@ -151,4 +176,39 @@ async fn a_model_that_only_writes_code_is_reminded_to_run_it() {
     let reminder = "have not run anything since";
     assert!(!last_text(&requests[5]).contains(reminder));
     assert!(last_text(&requests[6]).contains(reminder));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_plan_that_repeats_itself_is_no_answer() {
+    let plan = format!(
+        "{{\n  \"plan\",\n  \"update_tasks\",\n  \"tasks\",\n{}",
+        "  \"plan\",\n".repeat(400)
+    );
+    let f = Fixture::new(vec![
+        Step::Hang(plan.leak()),
+        Step::Call(vec![("read_file", json!({"path": "a.txt"}))]),
+        Step::Say("It says one."),
+    ]);
+    let mut client = client(&f);
+    client.say("What is in a.txt?");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    assert_eq!(*f.script.had_to_call.lock().unwrap(), [false, true, false]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_that_are_written_again_and_again_are_made_once() {
+    let call = |path: &str| {
+        format!(
+            "<tool_call>{{\"name\": \"read_file\", \"arguments\": {{\"path\": \"{path}\"}}}}</tool_call>\n"
+        )
+    };
+    let calls = [call("a.txt"), call("b.txt")].concat().repeat(20);
+    let f = Fixture::new(vec![Step::Hang(calls.leak()), Step::Say("It says one.")]);
+    let mut client = client(&f);
+    client.say("What is in a.txt?");
+    assert_eq!(client.turn().await.0, TurnStatus::Completed);
+    let requests = f.requests();
+    let made: Vec<_> = requests[1].iter().flat_map(Message::tool_uses).collect();
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[0].input["path"], "a.txt");
 }

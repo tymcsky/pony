@@ -11,6 +11,7 @@ pub mod nudge;
 mod reminder;
 mod request;
 mod shown;
+pub mod tests_run;
 
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -28,6 +29,8 @@ pub use circles::Done;
 use lookup::Lookup;
 use request::Request;
 use shown::Shown;
+use tests_run::TestsRun;
+pub use tests_run::changed_code;
 
 /// How often in a row the model is asked to go on after it stopped too early.
 const MAX_NUDGES: u32 = 2;
@@ -86,9 +89,23 @@ pub struct Steer {
     pub circles: Circles,
     pub lookup: Lookup,
     pub checks: Checks,
+    pub tests_run: TestsRun,
+    /// Whether the model heard in this request that it leaves a mistake in a file.
+    pub asked_about_mistakes: bool,
+    /// The same for code that is in the project twice.
+    pub asked_about_copies: bool,
+    /// The files that the person named in this request and that were not there. The model hears once if it
+    /// wants to end without them.
+    pub not_there: Vec<String>,
     nudges: u32,
     /// Whether the next reply has to be a call, because the model only wrote about one.
     pub must_call: bool,
+    /// How many calls or plans the model wrote as text in this session.
+    pub written_calls: u32,
+    /// Whether the model hears in this step that something is wrong. General advice would only draw it away.
+    pub is_wrong: bool,
+    /// Whether nothing happened yet for this request.
+    pub begins: bool,
     /// How many replies with calls there were for this request.
     steps: u32,
     request: Request,
@@ -174,6 +191,7 @@ impl Steer {
     pub fn start_turn(&mut self, has_agents: bool) {
         self.alone = has_agents.then(HashSet::new);
         self.circles = Circles::default();
+        (self.checks.is_stuck, self.checks.began_again) = (false, false);
         (self.nudges, self.must_call) = (0, false);
         self.asked_nobody = false;
         self.failed_edits = None;
@@ -186,6 +204,7 @@ impl Steer {
     /// The model begins again after it went in circles.
     pub fn start_fresh(&mut self) {
         self.circles = Circles::default();
+        (self.checks.is_stuck, self.checks.began_again) = (false, true);
         self.failed_edits = None;
     }
 
@@ -203,7 +222,7 @@ impl Steer {
         let is_new = self.request.add(text);
         if is_new {
             (self.steps, self.changed, self.delegated) = (0, false, false);
-            self.acted = false;
+            (self.acted, self.begins) = (false, true);
             (self.open, self.round_done) = (0, false);
             if let Some(tasks) = &mut self.tasks {
                 tasks.is_old = true;
@@ -211,6 +230,9 @@ impl Steer {
             self.shown.start();
             self.lookup.start();
             self.checks = Checks::default();
+            self.tests_run = TestsRun::default();
+            (self.asked_about_mistakes, self.asked_about_copies) = (false, false);
+            self.not_there.clear();
         }
         self.listed = false;
         // More about the same request does not end the review.
@@ -239,6 +261,11 @@ impl Steer {
 
     pub fn has_steps(&self) -> bool {
         self.steps > 0
+    }
+
+    /// Whether anything ran for this request that does more than look.
+    pub fn has_acted(&self) -> bool {
+        self.acted
     }
 
     pub fn has_changed(&self) -> bool {
@@ -336,7 +363,7 @@ impl Steer {
         self.shown.follow(name, input);
         self.acted |= !claims::only_looks(name);
         match name {
-            "edit_file" | "write_file" => self.changed = true,
+            name if pony_tools::CHANGING_FILES.contains(&name) => self.changed = true,
             // Without a kind, an agent only looks.
             "agent" if input["kind"].as_str().is_some_and(|kind| kind != "explore") => {
                 (self.changed, self.delegated) = (true, true);
@@ -400,9 +427,15 @@ impl Steer {
     pub fn after_calls(&mut self) -> Course {
         (self.nudges, self.must_call) = (0, false);
         self.steps += 1;
+        if let Some(tasks) = &mut self.tasks {
+            tasks.age += u32::from(tasks.is_current());
+        }
         match self.circles.end_reply() {
             Course::Fine => {}
             course => return course,
+        }
+        if std::mem::take(&mut self.checks.is_stuck) {
+            return Course::Stuck;
         }
         if let Some((path, _)) =
             (self.failed_edits.as_ref()).filter(|(_, count)| *count >= MAX_FAILED_EDITS)
@@ -417,6 +450,14 @@ impl Steer {
         }
         if let Some(note) = self.lookup.note().or_else(|| self.checks.note()) {
             return Course::Note(note);
+        }
+        if !self.is_question()
+            && let Some(note) = self.tests_run.try_a_change()
+        {
+            return Course::Note(note);
+        }
+        if std::mem::take(&mut self.is_wrong) {
+            return Course::Fine;
         }
         if self.can_list && self.changed && !self.listed && self.request.has_several_points() {
             // Once is enough.
@@ -444,15 +485,14 @@ impl Steer {
                  know enough, go on yourself."
             ));
         }
-        if let Some(tasks) = self.tasks.as_mut().filter(|tasks| tasks.is_current()) {
-            tasks.age += 1;
-            if tasks.age.is_multiple_of(TASKS_ARE_STALE) {
-                return Course::Note(format!(
-                    "Your task list has not changed for a while. Update it if it is out of date, \
-                     and go on with the next open task:\n{}",
-                    tasks.left()
-                ));
-            }
+        if let Some(tasks) = self.tasks.as_ref().filter(|tasks| tasks.is_current())
+            && tasks.age.is_multiple_of(TASKS_ARE_STALE)
+        {
+            return Course::Note(format!(
+                "Your task list has not changed for a while. Update it if it is out of date, \
+                 and go on with the next open task:\n{}",
+                tasks.left()
+            ));
         }
         if let Some(note) = self.request_again() {
             return Course::Note(note);

@@ -2,7 +2,9 @@
 //! wrong, copy the line numbers, type a plain quote where the file has a curly one, or lose signs. If it is
 //! clear what they mean, the edit is made anyway, and otherwise they see the place that comes closest.
 
-mod indentation;
+mod from_memory;
+pub(super) mod indentation;
+mod one_sign;
 mod replay;
 mod signs;
 
@@ -28,15 +30,42 @@ pub fn replace(text: &str, old: &str, new: &str) -> Result<String, String> {
     by_line(text, old, new)
 }
 
-/// Takes away the numbers that read_file puts in front of each line.
+/// Takes away the numbers that read_file puts in front of each line. Small models leave out one of them, or
+/// the tab behind it, so it is enough that most lines have one and that they count up.
 fn without_numbers(text: &str) -> Option<String> {
     let mut plain = String::new();
+    let mut last = None;
+    let (mut numbered, mut others) = (0, 0);
     for line in text.split_inclusive('\n') {
-        let (number, rest) = line.split_once('\t')?;
-        number.trim().parse::<usize>().ok()?;
+        let Some((number, rest)) = number(line) else {
+            others += usize::from(!line.trim().is_empty());
+            plain.push_str(line);
+            continue;
+        };
+        if last.is_some_and(|last| number <= last) {
+            return None;
+        }
+        last = Some(number);
+        numbered += 1;
         plain.push_str(rest);
     }
-    (!plain.trim().is_empty()).then_some(plain)
+    let is_meant = numbered > others && !plain.trim().is_empty();
+    is_meant.then_some(plain)
+}
+
+/// The number in front of a line, and what comes behind it.
+fn number(line: &str) -> Option<(usize, &str)> {
+    let line = line.trim_start_matches(' ');
+    let end = line.find(|c: char| !c.is_ascii_digit())?;
+    let number = line[..end].parse().ok()?;
+    let rest = &line[end..];
+    let is_empty = rest.trim().is_empty();
+    let rest = if is_empty {
+        rest.trim_start_matches([' ', '\t'])
+    } else {
+        rest.strip_prefix('\t')?
+    };
+    Some((number, rest))
 }
 
 /// Compares whole lines without the spaces around them.
@@ -63,7 +92,10 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         return Ok(format!("{before}{new}{after}"));
     }
 
-    if let Some(changed) = replay::replace(text, old, new) {
+    let changed = replay::replace(text, old, new)
+        .or_else(|| from_memory::replace(text, old, new))
+        .or_else(|| one_sign::replace(text, old, new));
+    if let Some(changed) = changed {
         return Ok(changed);
     }
 
@@ -79,10 +111,10 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
         }
     }
     let advice = "old_text was not found";
-    if letters_in(new) >= MIN_LETTERS && text.contains(new.trim()) {
+    if let Some(line) = line_of(new, text, &lines).filter(|_| letters_in(new) >= MIN_LETTERS) {
         return Err(format!(
-            "{advice}, but new_text is already in the file. If you made this change before, go on \
-             with the next step."
+            "{advice}, but new_text is already in the file, from line {line} on. So this change is in \
+             place, and making it again does nothing."
         ));
     }
     if best.0 == 0 {
@@ -98,6 +130,17 @@ fn by_line(text: &str, old: &str, new: &str) -> Result<String, String> {
          numbers:\n{}",
         numbered(&shown, best.1, end)
     ))
+}
+
+/// The number of the line where this text is, whatever indentation it has there.
+fn line_of(wanted: &str, text: &str, lines: &[&str]) -> Option<usize> {
+    if let Some(at) = text.find(wanted.trim()) {
+        return Some(text[..at].matches('\n').count() + 1);
+    }
+    let wanted: Vec<&str> = wanted.trim().lines().map(str::trim).collect();
+    let is_there = |place: &[&str]| place.iter().zip(&wanted).all(|(a, b)| a.trim() == *b);
+    let start = lines.windows(wanted.len()).position(is_there)?;
+    Some(start + 1)
 }
 
 /// How much a line is like the one that the model wrote. Lines such as `}` are everywhere and say nothing
@@ -165,6 +208,17 @@ mod tests {
         let old = "3\t        start();\n4\t    }";
         let new = replace(FILE, old, "3\t        stop();\n4\t    }").unwrap();
         assert!(new.contains("    if ready {\n        stop();\n    }\n}\n"));
+
+        // Without the tab of an empty line, and without one number.
+        let old = "5\t}\n6\nfn start() {\n8\t    println!(\"started\");";
+        let new = replace(FILE, old, "5\t}\n6\nfn begin() {\n8\t    ready();").unwrap();
+        assert!(
+            new.ends_with("    }\n}\n\nfn begin() {\n    ready();\n}\n"),
+            "{new}"
+        );
+
+        assert_eq!(without_numbers("2\tb\n1\ta\n"), None);
+        assert_eq!(without_numbers("1\ta\nb\nc\n"), None);
     }
 
     #[test]
@@ -184,7 +238,14 @@ mod tests {
     #[test]
     fn an_edit_that_was_made_before_is_named() {
         let error = replace("let count = 2;\n", "let count = 1;", "let count = 2;").unwrap_err();
-        assert!(error.contains("already in the file"), "{error}");
+        assert!(
+            error.contains("already in the file, from line 1"),
+            "{error}"
+        );
+        // The model wrote it with tabs, and Pony took over the spaces of the file.
+        let new = "fn start() {\n\tprintln!(\"started\");\n}";
+        let error = replace(FILE, "fn start() {\n\tprint(1);\n}", new).unwrap_err();
+        assert!(error.contains("from line 7 on"), "{error}");
     }
 
     #[test]

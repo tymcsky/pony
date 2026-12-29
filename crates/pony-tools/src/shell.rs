@@ -17,10 +17,13 @@ use crate::{
     downloads::Downloads,
     foreground::{self, Waited},
     hang::{self, Watch},
-    missing, outcome, parse, pipes,
+    imports, missing, named_lines, outcome, parse, pipes,
     process::End,
-    screen, sign_in,
+    repaired, retyped, runner_lines, screen, sign_in,
 };
+
+/// In the result of a command that is not done yet.
+pub const GOES_ON: &str = "goes on as background command";
 
 const DEFAULT_TIMEOUT: u64 = 120;
 const MAX_TIMEOUT: u64 = 1800;
@@ -82,7 +85,7 @@ impl Shell {
     }
 
     /// Whether this is the PowerShell that comes with Windows.
-    fn is_old_powershell(&self) -> bool {
+    pub(crate) fn is_old_powershell(&self) -> bool {
         self.kind == ShellKind::PowerShell && self.name().eq_ignore_ascii_case("powershell")
     }
 
@@ -265,6 +268,7 @@ fn and_then(script: &str) -> Option<String> {
 pub(crate) fn failure_hint(context: &ToolContext, outside: bool, output: &str) -> Option<String> {
     // The sandbox looks like the cause of a wrong name too.
     missing::hint(context, output)
+        .or_else(|| imports::hint(&context.root, output))
         .or_else(|| sign_in::hint(context, outside, output))
         .or_else(|| pipes::hint(context, outside, output))
         .or_else(|| sandbox_hint(context, outside, output))
@@ -480,6 +484,8 @@ struct Input {
 
 struct Run {
     command: String,
+    /// What Pony repaired in it, for the model.
+    repairs: String,
     outside: bool,
     /// What the user sees of it in the list of background commands.
     title: String,
@@ -523,7 +529,9 @@ impl Tool for RunCommand {
     }
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
-        let input: Input = parse(input)?;
+        let mut input: Input = parse(input)?;
+        let (command, repairs) = repaired::repaired(context, input.command);
+        input.command = command;
         if input.command.trim().is_empty() || input.command.contains('\0') {
             return Err("The command is empty or contains a null character.".into());
         }
@@ -562,6 +570,7 @@ impl Tool for RunCommand {
             diff: None,
             action: Box::new(Run {
                 command: input.command,
+                repairs,
                 outside,
                 title: listed,
                 in_background: input.background,
@@ -649,15 +658,17 @@ impl Action for Run {
             Ok(waited) => waited,
             Err(error) => return ToolOutput::error(format!("Cannot run the command: {error}")),
         };
-        let mut text = clip_and_keep(
-            context,
-            &without_colors(&String::from_utf8_lossy(&printed.kept)),
-            context.result_limit(MAX_OUTPUT_BYTES),
-        );
+        let mut text = without_colors(&String::from_utf8_lossy(&printed.kept));
+        if matches!(&waited, Waited::Ended(End::Exited(status)) if !status.success()) {
+            text = runner_lines::left_out(&text);
+        }
+        let mut text = clip_and_keep(context, &text, context.result_limit(MAX_OUTPUT_BYTES));
         if printed.dropped > 0 {
             text.push_str(&format!("\n[{} more bytes were dropped]", printed.dropped));
         }
-        let changes = context.report_changes(&known).unwrap_or_default();
+        let changes = context.report_changes(&known).unwrap_or_default()
+            + &retyped::hint(context, &self.command).unwrap_or_default()
+            + &self.repairs;
         let hint = |text: &str| {
             let hint = failure_hint(context, self.outside, text);
             hint.map_or(String::new(), |hint| format!("\n{hint}"))
@@ -670,8 +681,8 @@ impl Action for Run {
                 if let Ok(id) = moved {
                     end_line(&mut text);
                     return ToolOutput::ok(format!(
-                        "{text}[It still runs after {seconds} seconds, so it goes on as background \
-                         command {id}. {} If it hangs or is no longer needed, use \
+                        "{text}[It still runs after {seconds} seconds, so it {GOES_ON} {id}. {} \
+                         If it hangs or is no longer needed, use \
                          stop_background.{}]{changes}",
                         jobs.how_to_wait(),
                         hang::hint(&self.command)
@@ -718,7 +729,11 @@ impl Action for Run {
             end_line(&mut text);
         }
         let hint = hint(&text);
-        ToolOutput::error(text + &note + &hint + &changes)
+        let lines = named_lines::shown(context, &text).unwrap_or_default();
+        if !lines.is_empty() {
+            *context.failure.lock().unwrap() = Some(text.clone() + &lines);
+        }
+        ToolOutput::error(text + &note + &lines + &hint + &changes)
     }
 }
 

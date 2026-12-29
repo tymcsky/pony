@@ -47,7 +47,7 @@ impl Circles {
             without_times(call.text),
             call.image.map(|image| &image.data),
         ));
-        let is_edit = matches!(call.name, "edit_file" | "write_file");
+        let is_edit = pony_tools::CHANGING_FILES.contains(&call.name);
         // The same command after a change is a new check, also if it still finds the same. But a change
         // that was made before is no progress, whatever changed in between.
         let state = |changes| (result, if is_edit { 0 } else { changes });
@@ -88,7 +88,8 @@ impl Circles {
 
 pub(super) fn changes_files(call: &Done) -> bool {
     match call.name {
-        "edit_file" | "write_file" | "agent" => !call.failed,
+        "agent" => !call.failed,
+        name if pony_tools::CHANGING_FILES.contains(&name) => !call.failed,
         "shell" => call.text.contains(super::COMMAND_CHANGED),
         _ => false,
     }
@@ -110,7 +111,7 @@ fn without_times(text: &str) -> String {
 }
 
 /// Whether a word is a time, such as `0.32s`, `(12ms)` or `10:42:07`.
-fn is_time(word: &str) -> bool {
+pub(super) fn is_time(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
     let is_number = |text: &str| text.parse::<f64>().is_ok();
     let units = ["ms", "s", "m"].iter();

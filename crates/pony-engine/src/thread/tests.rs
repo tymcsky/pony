@@ -47,6 +47,8 @@ pub struct Script {
     pub requests: Mutex<Vec<Vec<Message>>>,
     /// The system prompt and the names of the tools in each request.
     pub offers: Mutex<Vec<(String, Vec<String>)>>,
+    /// Whether each request had to be answered with a call.
+    pub had_to_call: Mutex<Vec<bool>>,
     /// What the server says about the model that it has loaded.
     pub model_file: Option<String>,
     /// How many late answers are being written now, and how many there were at most.
@@ -97,6 +99,10 @@ impl Provider for Script {
         };
         let names = request.tools.iter().map(|tool| tool.name.clone());
         let offer = (request.system.to_owned(), names.collect());
+        self.had_to_call
+            .lock()
+            .unwrap()
+            .push(request.tuning.must_call);
         self.offers.lock().unwrap().push(offer);
         let first = request.messages[0].text();
         let step = {
@@ -375,7 +381,13 @@ async fn calls_run_and_their_results_go_back_in_order() {
     assert_eq!(statuses(&events), [Succeeded, Succeeded, Failed]);
     let requests = f.requests();
     // The facts about the project come before the first message.
-    assert!(requests[0][0].text().starts_with("<environment>"));
+    assert!(requests[0][0].text().contains("<environment>"));
+    // So does all of a project that is as small as this one.
+    assert!(
+        requests[0][0]
+            .text()
+            .contains("<file path=\"b.txt\">\n1\ttwo\n</file>")
+    );
     // A small model would take it for one more of them if nothing stood in between.
     let request = format!("{}\n\nlook", prompt::MESSAGE_FOLLOWS);
     assert!(requests[0][0].text().ends_with(&request));

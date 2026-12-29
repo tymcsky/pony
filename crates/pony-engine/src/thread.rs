@@ -5,6 +5,7 @@ mod aside;
 mod asker;
 mod auto;
 mod bring;
+mod compiler;
 mod context;
 mod finish;
 mod hub;
@@ -54,13 +55,14 @@ use crate::{
 };
 use aside::SideChat;
 use asker::Asker;
+use compiler::Compiler;
 use finish::Looks;
 use hub::Hub;
 use offer::{Offers, describe_again};
 use own_turns::OwnTurns;
 use steer::Steer;
 use suggest::Suggesting;
-use turn::{Why, Worker};
+use turn::{Before, Examples, Steps, Why, Worker};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -530,6 +532,10 @@ impl Thread {
             config,
             steer: Steer::resume(&messages),
             looks: Looks::default(),
+            compiler: Compiler::default(),
+            examples: Examples::default(),
+            before: Before::default(),
+            steps: Steps::default(),
             was_advised: false,
             messages,
             opening,
@@ -972,6 +978,7 @@ async fn turn(worker: &mut Worker, closing: &CancellationToken, compact: bool) -
         if !compact {
             worker.end_work(completed).await;
         }
+        worker.compiler.pause();
         if !completed {
             worker.own_turns.pause();
         }
@@ -996,9 +1003,17 @@ mod auto_agent_tests;
 #[cfg(test)]
 mod auto_tests;
 #[cfg(test)]
+mod before_tests;
+#[cfg(test)]
+mod compiler_tests;
+#[cfg(test)]
 mod copy_tests;
 #[cfg(test)]
+mod examples_tests;
+#[cfg(test)]
 mod finish_tests;
+#[cfg(test)]
+mod inside_tests;
 #[cfg(test)]
 mod lookup_tests;
 #[cfg(test)]
@@ -1006,10 +1021,16 @@ mod loop_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
+mod own_run_tests;
+#[cfg(test)]
 mod own_turns_tests;
 #[cfg(test)]
 mod project_tests;
 #[cfg(test)]
+mod steps_tests;
+#[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_run_tests;

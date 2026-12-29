@@ -7,7 +7,7 @@ use std::{
 };
 
 use pony_protocol::Mode;
-use pony_tools::Shell;
+use pony_tools::{Shell, clip, overview};
 use time::{OffsetDateTime, macros::format_description};
 
 use crate::{Role, instructions::Instructions, skills::Skills};
@@ -33,7 +33,7 @@ You are Pony, a coding agent that works in a person's project on their computer.
 - Do what was asked, completely, and nothing beyond it. If you notice something else worth doing, mention it at the end.
 - When asked for a change, make it. When asked a question or for a review, change nothing and answer.
 - Make claims only about code that you have read. In a review, go through the files one after the other, write down each finding with its path and line, and then give the findings, the most serious ones first: with report_findings if you have that tool, or else in your answer.
-- Use read_file, glob and grep to explore, and edit_file and write_file to change files, rather than shell commands. In a large project, search first and read only what matters. Make independent read-only calls together in one step.
+- Use read_file, glob and grep to explore, and edit_file, write_file, rename and move_code to change files, rather than shell commands. In a large project, search first and read only what matters. Make independent read-only calls together in one step.
 - When you build something new, first make a simple version of all its parts that runs. Then improve the parts, the most important one first. Do not perfect one part while others are missing.
 - When the person wants something like an example, keep what makes the example what it is. Something like a 3D game is in 3D too. Say in your answer what you made simpler or left out.
 - After a change, check it the way the project does: build it, run the tests that cover it, or run the program. If you could not check something, say so.
@@ -134,9 +134,10 @@ pub fn short_summary(words: u64) -> String {
     )
 }
 
-/// Stands between what Pony puts in front of a message and the message itself.
+/// Stands between what Pony puts in front of a message and the message itself. The last line stands right in front
+/// of it, because a small model took a message without that for the end of the note, and said that it has no task.
 pub const MESSAGE_FOLLOWS: &str = "<note>\nThe text above comes from Pony. What follows is the message of the \
-person. It says what to do, and the instructions above only say how to work.\n</note>\n";
+person. It says what to do, and the instructions above only say how to work.\n</note>\n\nThe person writes:\n";
 
 /// Follows a summary that was made because the model went in circles.
 pub const START_FRESH: &str = "\n<note>\nThe summary was made because you repeated the same steps without \
@@ -273,6 +274,11 @@ does not belong to the request may not be from the agent.
 - What the person wrote before this request counts only where it still holds. A rule for all the work, \
 such as \"always\" or \"never\", is a point if this work had to keep to it. An earlier request is a point \
 only if this one asks to go on with it. What the person dropped, put off or replaced is no point.
+- <rules>, if it is there, holds the standing rules for work in this project. Go through them too, and take \
+each one that this work had to keep to as a point, for example a test for each new function, where a \
+new file belongs, or a line in a list of changes. A change that keeps to it is enough, but what has to \
+run needs a result. A rule about something that this work did not touch is no point, and neither is general \
+advice. The person's own words win over a rule.
 - You do not see images. If the agent describes what an image after a step shows, that is a result.
 - Do not add wishes of your own. What the person did not ask for is not a point.
 
@@ -312,6 +318,17 @@ pub fn check_result(is_last: bool, in_between: bool) -> String {
 /// Ends the thoughts of a model that thinks for too long about it.
 pub const ANSWER_FINISH: &str =
     "\n\nThat is enough thinking. Now I write one line for each point, with OK or OPEN.\n";
+
+/// The instruction files of the person and the project, for the check of the result.
+pub fn rules(instructions: &Instructions, max_bytes: usize) -> String {
+    let files = instructions.files.iter().map(|(_, text)| text.trim());
+    let text = files.collect::<Vec<_>>().join("\n\n");
+    if text.is_empty() {
+        return String::new();
+    }
+    let text = clip(&text, max_bytes);
+    format!("The standing rules for work in this project:\n<rules>\n{text}\n</rules>\n\n")
+}
 
 /// What was open when the work on the request before ended.
 pub fn left_open(points: &[String]) -> String {
@@ -605,6 +622,13 @@ pub fn opening(
         text.push_str("Git: this folder is not in a Git repository, so Git commands fail here\n");
     }
     text.push_str("</environment>\n");
+    if let Some(files) = overview(root) {
+        write!(
+            text,
+            "\n<files>\nThe project as it is now, at the start.\n{files}</files>\n"
+        )
+        .unwrap();
+    }
     if let Some(project) = project {
         text.push_str(&chat_copy(project));
     }

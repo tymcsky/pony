@@ -1,5 +1,5 @@
 // Turns the edits of a session into one change for each file.
-import { countLines, type DiffLine, parseDiff } from "./diff";
+import { countLines, type DiffLine, parseDiff, splitFiles } from "./diff";
 import type { Entry, ToolEntry } from "./session";
 
 export interface EditedFile {
@@ -32,14 +32,23 @@ export function editedFiles(edits: Pick<ToolEntry, "input" | "diff">[]): EditedF
   const files = new Map<string, string[]>();
   for (const { input, diff } of edits) {
     if (!diff) continue;
-    const path = pathOf(diff) ?? String(input?.path);
-    files.set(path, [...(files.get(path) ?? []), diff]);
+    for (const [path, patch] of patchesOf(diff, String(input?.path))) files.set(path, [...(files.get(path) ?? []), patch]);
   }
   return [...files].flatMap(([path, patches]) => {
     const patch = combine(patches);
     // Later edits can undo all that the earlier ones did.
     if (!patch) return [];
     return [{ path, status: creates(patches[0]!) ? "added" : "modified", patch, ...countLines(patch) } as const];
+  });
+}
+
+/** The diff for each file of an edit. A rename or a move changes several at once. */
+function patchesOf(diff: string, path: string): [string, string][] {
+  const files = splitFiles(diff, path);
+  if (files.length < 2) return [[pathOf(diff) ?? path, diff]];
+  return files.map((file) => {
+    const before = file.patch.startsWith("@@ -0,0 ") ? "/dev/null" : file.path;
+    return [file.path, `--- ${before}\n+++ ${file.path}\n${file.patch}`];
   });
 }
 

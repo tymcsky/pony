@@ -21,6 +21,25 @@ test("each file has one entry, however its path was written", () => {
   ]);
 });
 
+test("a rename has a change for each of its files", () => {
+  const first = edit("a.ts", text("@@ -1 +1 @@", "-old", "+x"));
+  const both = [edit("a.ts", text("@@ -1 +1 @@", "-x", "+y")), edit("b.md", text("@@ -3 +3 @@", "-x", "+y"))];
+  const rename = { input: { old_name: "x", new_name: "y" }, diff: both.map(({ diff }) => diff).join("") };
+  expect(editedFiles([first, rename])).toMatchObject([
+    { path: "a.ts", patch: text("@@ -1,1 +1,1 @@", "-old", "+y"), added: 1, removed: 1 },
+    { path: "b.md", status: "modified", added: 1, removed: 1 },
+  ]);
+});
+
+test("a file that a move made is new", () => {
+  const moved = [edit("a.ts", text("@@ -1,2 +1 @@", " x", "-f")), edit("b.ts", text("@@ -0,0 +1 @@", "+f"), "/dev/null")];
+  const move = { input: { from: "a.ts", to: "b.ts" }, diff: moved.map(({ diff }) => diff).join("") };
+  expect(editedFiles([move]).map(({ path, status }) => [path, status])).toEqual([
+    ["a.ts", "modified"],
+    ["b.ts", "added"],
+  ]);
+});
+
 test("a line that changed twice shows its first and its last version", () => {
   const patches = [text("@@ -5,3 +5,3 @@", " a", "-b", "+c", " d"), text("@@ -5,3 +5,4 @@", " a", "-c", "+e", "+f", " d")];
   expect(combine(patches)).toBe(text("@@ -5,3 +5,4 @@", " a", "-b", "+e", "+f", " d"));

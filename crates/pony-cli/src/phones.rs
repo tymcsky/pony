@@ -334,4 +334,38 @@ mod tests {
         let list = phone.call(Request::List { cwd: None }).await.unwrap();
         assert_eq!(list, json!([]));
     }
+
+    #[tokio::test]
+    async fn a_phone_starts_and_stops_models_but_does_not_set_them_up() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = "[models.small]\nbase_url = \"http://127.0.0.1:9\"\n\
+                        [models.small.server]\nprogram = \"no-such-program\"\n";
+        std::fs::write(home.path().join("config.toml"), settings).unwrap();
+        let daemon = Arc::new(Daemon::new(home.path().into()).unwrap());
+        let phone = ForPhones::of(&daemon);
+        let status = phone.call(Request::LocalStatus {}).await.unwrap();
+        assert_eq!(status["models"][0]["name"], "small");
+        assert_eq!(status["models"][0]["state"], "stopped");
+        let name = || "small".to_string();
+        let start = phone.call(Request::LocalStart { name: name() }).await;
+        assert!(start.unwrap_err().contains("There is no program"));
+        phone
+            .call(Request::LocalStop { name: name() })
+            .await
+            .unwrap();
+        for request in [
+            Request::ChangeSettings {
+                version: String::new(),
+                changes: Vec::new(),
+            },
+            Request::LocalFiles {},
+            Request::LocalReadCommand {
+                script: None,
+                text: "llama-server".into(),
+            },
+        ] {
+            let error = phone.call(request).await.unwrap_err();
+            assert_eq!(error, "This can only be done on your computer.");
+        }
+    }
 }

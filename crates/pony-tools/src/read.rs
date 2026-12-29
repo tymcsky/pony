@@ -72,7 +72,7 @@ impl Tool for ReadFile {
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: Input = parse(input)?;
-        let path = paths::resolve(&context.root, &input.path)?;
+        let path = context.resolve(&input.path)?;
         let offset = input.offset.unwrap_or(1).max(1);
         let mut title = format!("Read {}", paths::display(&context.root, &path));
         if offset > 1 {
@@ -148,8 +148,13 @@ impl Read {
             let max = context.result_limit(MAX_OUTPUT_BYTES);
             self.numbered(&text, max, &name)
         };
+        // A small model that finds its own new code here takes it for the old one, and makes its change again.
+        let note = match context.has_own_change(&self.path, &bytes) {
+            true => "\n[Your last change is already in this.]",
+            false => "",
+        };
         context.mark_seen(&self.path, bytes);
-        Ok(ToolOutput::ok(output))
+        Ok(ToolOutput::ok(output + note))
     }
 
     /// The lines that the model gets. If it opens a very long file without saying which part it needs, it only
@@ -259,7 +264,7 @@ const MANY_PARTS: usize = 5;
 /// How much of such a file the model gets at first.
 const FIRST_LOOK_BYTES: usize = 5_000;
 
-fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
+pub fn number_lines(text: &str, offset: usize, limit: usize, max: usize, name: &str) -> String {
     let total = text.lines().count();
     if total == 0 {
         return format!("{name} is empty.");

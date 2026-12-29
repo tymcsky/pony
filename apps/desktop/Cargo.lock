@@ -3223,6 +3223,7 @@ dependencies = [
  "grep-searcher",
  "htmd",
  "ignore",
+ "junction",
  "pdf-extract",
  "pony-apps",
  "pony-protocol",

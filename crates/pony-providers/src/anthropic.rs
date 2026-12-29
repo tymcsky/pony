@@ -26,7 +26,10 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     ErrorKind, ModelReply, ModelRequest, Provider, ProviderError, Stop, StreamPart, is_too_long,
-    mend, model_info, server_context, server_file, server_slots,
+    mend, model_info,
+    notes::arrange,
+    server_context, server_file, server_slots,
+    silence::{Piece, Silence},
 };
 
 const NAME: &str = "anthropic";
@@ -37,6 +40,8 @@ pub struct Anthropic {
     client: Client,
     /// Whether the server is a llama-server, which has fields of its own.
     is_llama: AtomicBool,
+    /// Whether it sent the input of a call in pieces.
+    passes_calls: AtomicBool,
 }
 
 impl Anthropic {
@@ -45,6 +50,7 @@ impl Anthropic {
             name: NAME.into(),
             client,
             is_llama: AtomicBool::new(false),
+            passes_calls: AtomicBool::new(false),
         }
     }
 
@@ -88,10 +94,7 @@ impl Provider for Anthropic {
         let first_party = self.is_first_party();
         let mut body = request_body(&request, first_party, &self.name);
         if self.limits_thinking() {
-            let fields = request.tuning.for_llama();
-            if !fields.is_empty() {
-                body["extra_params"] = fields.into();
-            }
+            body["extra_params"] = request.tuning.for_llama().into();
             request.demand_call(&mut body, json!({ "type": "any" }));
         }
         let mut call = self
@@ -104,7 +107,12 @@ impl Provider for Anthropic {
         }
         let mut stream = call.unvalidated().await.map_err(call_error)?;
         let mut message = BetaMessageAccumulator::new();
-        while let Some(event) = stream.try_next().await.map_err(stream_error)? {
+        let mut silence = Silence::new(&self.passes_calls);
+        while let Some(event) = silence
+            .wait(stream.try_next())
+            .await?
+            .map_err(stream_error)?
+        {
             let event = read_event(&event).map_err(|error| ProviderError {
                 kind: ErrorKind::Other,
                 message: error.to_string(),
@@ -112,6 +120,9 @@ impl Provider for Anthropic {
                 retryable: false,
             })?;
             message.push(&event);
+            if self.limits_thinking() {
+                listen(&mut silence, &event);
+            }
             if let Some(part) = stream_part(&event) {
                 // The receiver only goes away when the turn was cancelled.
                 let _ = parts.send(part);
@@ -181,6 +192,15 @@ impl Provider for Anthropic {
     }
 }
 
+fn listen(silence: &mut Silence, event: &StreamEvent) {
+    if let StreamEvent::ContentBlockDelta(event) = event {
+        silence.piece(match event.delta {
+            Delta::InputJson(_) => Piece::Call,
+            _ => Piece::Text,
+        });
+    }
+}
+
 /// Reads one event. Compatible servers such as llama-server leave out the fields that are still
 /// empty when a block starts, and the SDK would reject the whole reply for that.
 fn read_event(event: &Unvalidated<StreamEvent>) -> Result<StreamEvent, ParseJsonError> {
@@ -211,10 +231,17 @@ fn read_event(event: &Unvalidated<StreamEvent>) -> Result<StreamEvent, ParseJson
 }
 
 fn request_body(request: &ModelRequest<'_>, first_party: bool, name: &str) -> Value {
-    let messages = request.messages.iter();
-    let messages: Vec<_> = messages
-        .map(|message| message_json(message, name))
-        .collect();
+    let messages: Vec<_> = if first_party {
+        let messages = request.messages.iter();
+        messages
+            .map(|message| message_json(message, name))
+            .collect()
+    } else {
+        let messages = request.messages.iter().flat_map(arrange);
+        messages
+            .map(|message| message_json(&message, name))
+            .collect()
+    };
     let info = model_info(request.model);
     let tools: Vec<_> = request
         .tools

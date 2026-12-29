@@ -6,37 +6,56 @@
 
 mod again;
 mod app;
+mod aside;
 mod ask;
 mod background;
 mod downloads;
 mod edit;
+mod errors_in;
+pub mod escapes;
+pub mod examples;
+mod failing;
 mod foreground;
+mod former_run;
 mod github;
 mod hang;
+mod imports;
 mod input;
 mod kept;
 mod missing;
+mod named;
+mod named_lines;
 pub mod names;
 mod outcome;
+mod overview;
 mod passages;
 pub mod paths;
 mod pipes;
 mod plan;
 mod process;
 mod read;
+mod relocate;
+mod rename;
+mod repaired;
+mod requote;
+mod retyped;
 mod review;
+mod runner_lines;
 mod screen;
 mod script;
 mod search;
 mod shell;
 mod sign_in;
+mod steps;
 mod syntax;
 mod tasks;
 mod web;
 mod web_search;
+mod word;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -52,14 +71,20 @@ use tokio_util::sync::CancellationToken;
 
 use app::Apps;
 pub use app::NAMES as APP_TOOLS;
+pub use aside::run_aside;
 pub use background::{Background, JobOutput, JobSummary};
+pub use failing::failing_tests;
+pub use former_run::run_in_copy;
 pub use input::parse;
 pub use kept::{clip_and_keep, keep};
+pub use named::{Named, named_files, shown, tiny_project};
+pub use overview::overview;
 pub use pony_apps::find_browser;
 pub use pony_sandbox::{Keeps, Sandbox, check_host};
 pub use read::Attached;
 pub use script::{Finished, run_script};
-pub use shell::{RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
+pub use shell::{GOES_ON, RunCommand, Shell, ShellKind, TOOLS_VARIABLE, tools_variable};
+pub use steps::follow as follow_steps;
 pub use web_search::{SearchService, WebSearch};
 
 /// What the tools of one session share.
@@ -78,15 +103,58 @@ pub struct ToolContext {
     apps: Apps,
     /// Whether the model can see pictures.
     sees: AtomicBool,
+    /// Whether somebody runs the changed code with other values, and tells the model what they change.
+    tries_values: AtomicBool,
     /// How many bytes a result can have, if the model has little room.
     max_result: AtomicUsize,
     /// The content of each file when the model last saw it.
     seen: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// What the last change of a tool replaced in each file.
+    replaced: Mutex<HashMap<PathBuf, edit::Replaced>>,
     /// The files that were not there before a tool wrote them.
     made: Mutex<HashSet<PathBuf>>,
+    /// The files in which the last change of a tool left a mistake.
+    broken: Mutex<HashSet<PathBuf>>,
+    /// The names that a change took out of the file that defined them, while others still used them.
+    gone: Mutex<BTreeSet<String>>,
+    /// What each file defined before the changes of the model.
+    former: Mutex<HashMap<PathBuf, edit::Former>>,
+    /// What the last command that failed in code of the project printed, until a tool changes a file.
+    failure: Mutex<Option<String>>,
 }
 
 impl ToolContext {
+    /// The path of a file that the model names, with its links resolved. In the sandbox `/tmp` can be a folder of
+    /// this session, and the file is then in there, unless there is one with this name outside.
+    pub(crate) fn resolve(&self, name: &str) -> Result<PathBuf, String> {
+        let path = paths::resolve(&self.root, name)?;
+        if path.starts_with(&self.root) || path.exists() {
+            return Ok(path);
+        }
+        let behind = self.sandbox.as_ref().and_then(|sandbox| {
+            // In another folder that is there, the file is meant for that one.
+            let folder = path.ancestors().skip(1).find(|folder| folder.exists())?;
+            let is_temp = sandbox.behind(folder)? == sandbox.temp();
+            sandbox.behind(&path).filter(|_| is_temp)
+        });
+        match behind {
+            // A command could have made a link there that leads out.
+            Some(behind) => paths::resolve(&self.root, &behind.to_string_lossy()),
+            None => Ok(path),
+        }
+    }
+
+    /// A folder for files that Pony shares with a command, until it is dropped.
+    pub fn shared_folder(&self, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+        let mut folder = tempfile::Builder::new();
+        folder.prefix(prefix);
+        match &self.sandbox {
+            // Commands in the sandbox can write only in their own one.
+            Some(sandbox) => folder.tempdir_in(sandbox.temp()),
+            None => folder.tempdir(),
+        }
+    }
+
     pub fn new(root: PathBuf, shell: Shell, hidden_env: Vec<String>) -> Self {
         ToolContext {
             root,
@@ -97,9 +165,15 @@ impl ToolContext {
             background: Arc::default(),
             apps: Apps::default(),
             sees: AtomicBool::new(false),
+            tries_values: AtomicBool::new(false),
             max_result: AtomicUsize::new(usize::MAX),
             seen: Mutex::default(),
+            replaced: Mutex::default(),
             made: Mutex::default(),
+            broken: Mutex::default(),
+            gone: Mutex::default(),
+            former: Mutex::default(),
+            failure: Mutex::default(),
         }
     }
 
@@ -129,6 +203,15 @@ impl ToolContext {
         self.sees.store(sees, Ordering::Relaxed);
     }
 
+    /// Says whether the engine runs the changed code with other values. Edits then need not guess what these change.
+    pub fn values_are_tried(&self, tried: bool) {
+        self.tries_values.store(tried, Ordering::Relaxed);
+    }
+
+    fn tries_values(&self) -> bool {
+        self.tries_values.load(Ordering::Relaxed)
+    }
+
     /// The model has finished its work, so the person may use what it left open.
     pub async fn leave_apps_open(&self) {
         self.apps.leave_to_person().await;
@@ -142,12 +225,36 @@ impl ToolContext {
         self.seen.lock().unwrap().insert(path.into(), bytes);
     }
 
+    /// Whether the model changed a file, and nobody else did after that. `bytes` are in it now.
+    fn has_own_change(&self, path: &Path, bytes: &[u8]) -> bool {
+        let is_changed = self.replaced.lock().unwrap().contains_key(path)
+            || self.made.lock().unwrap().contains(path);
+        is_changed && self.was_seen(path, bytes) == Some(true)
+    }
+
     /// Notes what a tool wrote. `is_new` says that there was no such file before.
     fn mark_written(&self, path: &Path, bytes: Vec<u8>, is_new: bool) {
+        if self.seen.lock().unwrap().get(path) != Some(&bytes) {
+            *self.failure.lock().unwrap() = None;
+        }
         if is_new {
             self.made.lock().unwrap().insert(path.into());
         }
-        self.seen.lock().unwrap().insert(path.into(), bytes);
+        let before = self.seen.lock().unwrap().insert(path.into(), bytes);
+        if let Some(before) = before {
+            let replaced = edit::Replaced::new(before);
+            self.replaced.lock().unwrap().insert(path.into(), replaced);
+        }
+    }
+
+    /// The mistakes that the model has left in files, if any, for the model.
+    pub fn mistakes(&self) -> Option<String> {
+        edit::mistakes::all_open(self)
+    }
+
+    /// Code that the model copied into a new file, and that is still in the old one.
+    pub fn copies(&self) -> Option<String> {
+        edit::copied::left(self)
     }
 
     /// The files that are still as the model last saw them.
@@ -235,6 +342,8 @@ pub enum Access {
     Read(PathBuf),
     /// Creates or changes a file.
     Write(PathBuf),
+    /// Changes several files.
+    WriteAll(Vec<PathBuf>),
     /// Runs a command. In the sandbox, or without one, as the context says.
     Shell(String),
     /// Runs a command outside the sandbox, where it can do anything the user can.
@@ -330,6 +439,9 @@ pub trait Tool: Send + Sync {
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String>;
 }
 
+/// The tools that change files and nothing else.
+pub const CHANGING_FILES: [&str; 4] = ["edit_file", "write_file", "rename", "move_code"];
+
 pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(read::ReadFile),
@@ -337,6 +449,8 @@ pub fn builtin(shell: &Shell, sandbox: Option<&Sandbox>) -> Vec<Arc<dyn Tool>> {
         Arc::new(search::Grep),
         Arc::new(edit::EditFile),
         Arc::new(edit::WriteFile),
+        Arc::new(rename::Rename),
+        Arc::new(relocate::MoveCode),
         Arc::new(shell::RunCommand::new(shell, sandbox)),
         Arc::new(background::ReadBackground),
         Arc::new(background::StopBackground),
@@ -355,11 +469,8 @@ pub fn clip(text: &str, max: usize) -> String {
     clip_with(text, max, "")
 }
 
-/// The same with a remark at the place where something is missing.
-fn clip_with(text: &str, max: usize, remark: &str) -> String {
-    if text.len() <= max {
-        return text.into();
-    }
+/// What is left out of a text that is too long. The end of an output says more than its start.
+fn middle(text: &str, max: usize) -> Range<usize> {
     let mut head = max / 3;
     while !text.is_char_boundary(head) {
         head -= 1;
@@ -368,6 +479,18 @@ fn clip_with(text: &str, max: usize, remark: &str) -> String {
     while !text.is_char_boundary(tail) {
         tail += 1;
     }
+    head..tail
+}
+
+/// The same with a remark at the place where something is missing.
+fn clip_with(text: &str, max: usize, remark: &str) -> String {
+    if text.len() <= max {
+        return text.into();
+    }
+    let Range {
+        start: head,
+        end: tail,
+    } = middle(text, max);
     let left_out = tail - head;
     format!(
         "{}\n\n[{left_out} bytes left out{remark}]\n\n{}",
@@ -413,6 +536,39 @@ mod testing {
                 Err(message) => ToolOutput::error(message),
             }
         }
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn commands_and_tools_mean_the_same_temporary_folder() {
+        let mut project = Project::new(&[]);
+        let sandbox = Sandbox::new(pony_sandbox::Options {
+            root: project.context.root.clone(),
+            home: project.context.root.join("home"),
+            ..Default::default()
+        });
+        // Not every computer has one.
+        let Ok(sandbox) = sandbox else { return };
+        let temp = sandbox.temp().to_owned();
+        let shell = RunCommand::new(&project.context.shell, Some(&sandbox));
+        project.context.sandbox = Some(Arc::new(sandbox));
+        let name = format!("/tmp/try-{}.txt", std::process::id());
+        let input = serde_json::json!({"path": name, "content": "from the tool"});
+        let written = project.call(&edit::WriteFile, input).await;
+        assert!(!written.is_error, "{}", written.text);
+        assert!(!Path::new(&name).exists());
+        let input = serde_json::json!({"command": format!("cat {name}")});
+        let output = project.call(&shell, input).await;
+        assert!(output.text.contains("from the tool"), "{}", output.text);
+
+        // What is there outside is what the person means.
+        let outside = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let new = outside.path().join("new.txt");
+        assert_eq!(project.context.resolve(new.to_str().unwrap()), Ok(new));
+        // A link must not lead out without a check of where it goes.
+        std::os::unix::fs::symlink(outside.path(), temp.join("link")).unwrap();
+        let linked = project.context.resolve("/tmp/link/new.txt");
+        assert_eq!(linked, Ok(outside.path().join("new.txt")));
     }
 
     #[test]

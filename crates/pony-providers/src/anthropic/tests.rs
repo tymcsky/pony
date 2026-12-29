@@ -246,6 +246,33 @@ fn optional_fields_are_only_sent_to_anthropic() {
     assert_eq!(request_body(&request, false, NAME)["max_tokens"], 12_000);
 }
 
+#[test]
+fn only_other_servers_get_a_note_inside_of_the_result() {
+    let text = |text: &str| Block::Text { text: text.into() };
+    let result = Block::ToolResult {
+        tool_use_id: "1".into(),
+        text: "ok".into(),
+        image: None,
+        is_error: false,
+    };
+    let note = "<note>\nx\n</note>";
+    let messages = [Message::user(vec![result, text(note)])];
+    let request = ModelRequest {
+        model: "local",
+        effort: Effort::Medium,
+        system: "",
+        tools: &[],
+        messages: &messages,
+        max_output: None,
+        tuning: Tuning::default(),
+    };
+    let sent = |first_party| request_body(&request, first_party, NAME)["messages"].clone();
+    assert_eq!(sent(true)[0]["content"][1]["text"], note);
+    let content = &sent(false)[0]["content"];
+    assert_eq!(content.as_array().unwrap().len(), 1);
+    assert_eq!(content[0]["content"][0]["text"], format!("ok\n\n{note}"));
+}
+
 /// What llama-server sends: blocks start without the fields that are still empty.
 #[tokio::test]
 async fn empty_fields_may_be_missing() {

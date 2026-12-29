@@ -7,7 +7,7 @@ use pony_providers::{ErrorKind, ModelReply, ModelRequest, Stop, StreamPart, Tuni
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::sync::CancellationToken;
 
-use super::{SMALL_CONTEXT, Worker};
+use super::{SMALL_CONTEXT, Worker, answer, garbled};
 use crate::{
     prompt,
     server::Server,
@@ -71,21 +71,29 @@ impl Worker {
             Purpose::SummaryOfTranscript => (prompt::SUMMARIZER, &[][..]),
             _ => (offer.system.as_str(), &offer.tools[..]),
         };
+        let tools = match purpose {
+            Purpose::Turn if self.answers_by_call() => answer::with_tool(tools),
+            _ => Cow::Borrowed(tools),
+        };
         let (mut retries, mut ruts) = (0, 0);
+        let mut must_call = false;
+        let mut thrown_away = 0;
         loop {
             let (model, effort) = self.shared.model.lock().unwrap().clone();
             let (server, name) = self.config.server(&model).map_err(|message| Failure {
                 message,
                 cause: Cause::Other,
             })?;
+            let mut tuning = self.tuning(&model, server, purpose);
+            tuning.must_call |= must_call;
             let request = ModelRequest {
                 model: name,
                 effort,
                 system,
-                tools,
+                tools: &tools,
                 messages: &seen,
                 max_output: self.max_output(&model, purpose),
-                tuning: self.tuning(&model, server, purpose),
+                tuning,
             };
             let is_main = self.config.parent.is_none();
             let on_wait = || {
@@ -99,7 +107,7 @@ impl Worker {
             };
             let (sender, mut parts) = unbounded_channel();
             let mut streamed = Streamed::default();
-            let mut watch = Watch::default();
+            let mut watch = Watch::new(&tools);
             let mut rut = None;
             // In a block of its own, so that the server hears at once if nobody waits any more.
             let outcome = {
@@ -130,22 +138,38 @@ impl Worker {
             streamed.finish(&self.shared);
             let error = match outcome {
                 None => return Ok(None),
-                Some(Ok(reply)) => {
+                Some(Ok(mut reply)) => {
+                    if let Some(kind) = answer::settle(&mut reply) {
+                        streamed.current = Some((new_id(), kind));
+                        streamed.finish(&self.shared);
+                    }
                     if reply.stop == Stop::ToolUse {
                         permit.keep();
                     }
                     self.asker.record_usage(&self.shared, &model, &reply, false);
+                    let is_garbled = reply
+                        .message
+                        .tool_uses()
+                        .any(|call| garbled::is_garbled(&self.understand(call), &tools));
+                    if is_garbled && purpose == Purpose::Turn && thrown_away < garbled::MAX {
+                        thrown_away += 1;
+                        let message = "The model wrote a garbled call. Asking it once more.";
+                        hub.notice(NoticeLevel::Warning, message);
+                        continue;
+                    }
                     return Ok(Some(reply));
                 }
                 Some(Err(error)) => error,
             };
-            if rut == Some(Rut::Text)
-                && purpose == Purpose::Turn
-                && let Some(message) = watch.answer_before_repeats()
+            if purpose == Purpose::Turn
+                && let Some((message, stop)) = rut.and_then(|rut| watch.usable(rut))
             {
+                if stop == Stop::ToolUse {
+                    permit.keep();
+                }
                 return Ok(Some(ModelReply {
                     message,
-                    stop: Stop::EndTurn,
+                    stop,
                     usage: Usage::default(),
                     model: model.clone(),
                 }));
@@ -167,6 +191,8 @@ impl Worker {
                     },
                 });
             }
+            // It wanted to do something, and the next plan would end in the same way.
+            must_call |= rut == Some(Rut::Text) && purpose == Purpose::Turn && watch.writes_data();
             if rut == Some(Rut::Thoughts) {
                 watch::tell(seen.to_mut());
             }
@@ -217,7 +243,8 @@ impl Worker {
                 tuning.last_thought = Some(prompt::WRITE_SUMMARY);
             }
         }
-        tuning.must_call = purpose == Purpose::Turn && self.steer.must_call;
+        tuning.must_call =
+            purpose == Purpose::Turn && (self.steer.must_call || self.answers_by_call());
         tuning
     }
 }
@@ -235,7 +262,10 @@ impl Streamed {
             StreamPart::Reasoning(chunk) => (chunk, true),
             StreamPart::ToolCall { name } => {
                 self.finish(shared);
-                let message = format!("Preparing {name}");
+                let message = match name.as_str() {
+                    answer::TOOL => "Writing the answer".to_owned(),
+                    _ => format!("Preparing {name}"),
+                };
                 shared.hub.emit(Event::Activity { message });
                 return;
             }

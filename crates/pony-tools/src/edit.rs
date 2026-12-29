@@ -11,10 +11,31 @@ use serde_json::{Value, json};
 use similar::TextDiff;
 
 use crate::{
-    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, missing, parse, paths, syntax,
+    Access, Action, Prepared, Running, Tool, ToolContext, ToolOutput, imports::moved_out, missing,
+    parse, paths,
 };
 
+pub use gone::Replaced;
+pub use taken_out::Former;
+
+pub mod copied;
+mod gone;
+mod heading;
+mod ignored;
+mod last_brackets;
+mod left;
+mod line_breaks;
+mod lost_signs;
+mod merge;
+pub mod mistakes;
 mod nearly;
+mod no_old_text;
+mod own_function;
+mod same;
+pub mod several;
+mod split_off;
+mod taken_out;
+mod unused;
 
 /// How many lines around a change its result shows, and how many in all.
 const SHOWN_AROUND: usize = 2;
@@ -51,6 +72,8 @@ struct Change {
     seen: Option<bool>,
     /// Whether the new content got the line ends that the file had.
     kept_line_ends: bool,
+    /// What Pony corrected in it, for the model.
+    corrected: Option<String>,
 }
 
 impl Change {
@@ -61,6 +84,7 @@ impl Change {
             after,
             seen: Some(true),
             kept_line_ends: false,
+            corrected: None,
         }
     }
 }
@@ -91,7 +115,7 @@ impl Tool for EditFile {
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
         let input: EditInput = parse(input)?;
         let (path, name) = match &input.path {
-            Some(name) => (paths::resolve(&context.root, name)?, name.clone()),
+            Some(name) => (context.resolve(name)?, name.clone()),
             None => {
                 let found = (!input.old_text.trim().is_empty())
                     .then(|| context.only_file_with(&input.old_text))
@@ -101,18 +125,73 @@ impl Tool for EditFile {
                 (path, name)
             }
         };
-        let before = existing(&path, &name)?.ok_or_else(|| {
-            let instead = missing::same_name(context, &path);
-            let instead = instead.unwrap_or_else(|| "Use write_file for a new file.".into());
+        let before = existing(&path, &name)?;
+        let is_empty = before.as_ref().is_none_or(|before| before.is_empty());
+        if is_empty && input.old_text.trim().is_empty() && !input.new_text.is_empty() {
+            // Nothing becomes something, so this is what write_file does.
+            return WriteFile.prepare(json!({"path": path, "content": input.new_text}), context);
+        }
+        let elsewhere = match before {
+            Some(_) => None,
+            None => missing::same_name(context, &path),
+        };
+        if before.is_none()
+            && elsewhere.is_none()
+            && split_off::is_part_of_another(context, &input.new_text)
+        {
+            return WriteFile.prepare(json!({"path": path, "content": input.new_text}), context);
+        }
+        let before = before.ok_or_else(|| {
+            let instead = elsewhere.unwrap_or_else(|| "Use write_file for a new file.".into());
             format!("{name} does not exist. {instead}")
         })?;
         let text =
             std::str::from_utf8(&before).map_err(|_| format!("{name} is not UTF-8 text."))?;
+        if input.old_text.is_empty() {
+            return match no_old_text::meaning(text, &input.new_text, &name) {
+                no_old_text::Meaning::WholeFile => {
+                    WriteFile.prepare(json!({"path": path, "content": input.new_text}), context)
+                }
+                no_old_text::Meaning::Unclear(why) => {
+                    let open = mistakes::open(context, &path, &before);
+                    let left = open
+                        .map(|open| format!("\n{open}"))
+                        .or_else(|| copied::next_step(context, &path));
+                    Err(why + &left.unwrap_or_default())
+                }
+            };
+        }
         let seen = context.was_seen(&path, &before);
         if seen != Some(true) && !knows_place(text, &input, seen.is_some()) {
             check_seen(context, &path, &before, &name)?;
         }
-        let after = replace(text, &input)?;
+        let after = replace(text, &input).or_else(|error| {
+            let is_broken = context.broken.lock().unwrap().contains(&path);
+            let mut replaced = context.replaced.lock().unwrap();
+            match replaced.get_mut(&path) {
+                Some(replaced) => {
+                    let texts = (&*input.old_text, &*input.new_text);
+                    let again = |before: &str| replace(before, &input);
+                    let after = replaced.instead(&path, text, texts, is_broken, again);
+                    after.map_err(|why| error + why)
+                }
+                None => Err(error),
+            }
+        });
+        let is_same = input.old_text == input.new_text;
+        let after = after.or_else(|error| {
+            // The same change again, so it is time to correct what is wrong with it.
+            let new = input.new_text.trim();
+            let is_there = !new.is_empty() && text.contains(new);
+            if is_there && mistakes::correct(context, &path, Some(&before), &before).is_some() {
+                return Ok(text.to_owned());
+            }
+            Err(match mistakes::open(context, &path, &before) {
+                Some(open) => format!("{error}\n{open}"),
+                None if is_same => same::answer(context, &name),
+                None => error,
+            })
+        })?;
         let mut change = Change::new(path, Some(before), after.into_bytes());
         change.seen = seen;
         Ok(prepared(context, change))
@@ -139,8 +218,16 @@ impl Tool for WriteFile {
     }
 
     fn prepare(&self, input: Value, context: &ToolContext) -> Result<Prepared, String> {
+        if input.get("content").is_none()
+            && let Some(new) = input.get("new_text")
+        {
+            // Small models mix up the two tools.
+            let old = input.get("old_text").cloned().unwrap_or_else(|| "".into());
+            let edit = json!({"path": input.get("path"), "old_text": old, "new_text": new});
+            return EditFile.prepare(edit, context);
+        }
         let input: WriteInput = parse(input)?;
-        let path = paths::resolve(&context.root, &input.path)?;
+        let path = context.resolve(&input.path)?;
         let before = existing(&path, &input.path)?;
         if let Some(before) = &before {
             check_seen(context, &path, before, &input.path)?;
@@ -217,9 +304,6 @@ fn adapted(text: &str, input: &EditInput, part: &str) -> String {
 }
 
 fn replace(text: &str, input: &EditInput) -> Result<String, String> {
-    if input.old_text.is_empty() {
-        return Err("old_text is empty.".into());
-    }
     let old = adapted(text, input, &input.old_text);
     let new = adapted(text, input, &input.new_text);
     if old == new {
@@ -235,22 +319,50 @@ fn replace(text: &str, input: &EditInput) -> Result<String, String> {
     }
 }
 
-fn prepared(context: &ToolContext, change: Change) -> Prepared {
+fn prepared(context: &ToolContext, mut change: Change) -> Prepared {
+    // Here, so that the person sees it before it is done.
+    if let Some(correction) = mistakes::correct(
+        context,
+        &change.path,
+        change.before.as_deref(),
+        &change.after,
+    ) {
+        // The result of a change shows it anyway.
+        let shown = change.before.is_none().then(|| {
+            let lines = changed_lines(&change.after, &correction.content);
+            format!("The corrected lines:\n{lines}")
+        });
+        change.after = correction.content;
+        change.corrected = Some(correction.note + &shown.unwrap_or_default());
+    }
     let name = paths::display(&context.root, &change.path);
     let is_new = change.before.is_none();
     let old = String::from_utf8_lossy(change.before.as_deref().unwrap_or_default());
     let new = String::from_utf8_lossy(&change.after);
-    let diff = TextDiff::from_lines(&*old, &*new)
-        .unified_diff()
-        .context_radius(3)
-        .header(if is_new { "/dev/null" } else { &name }, &name)
-        .to_string();
+    let diff = diff(&name, is_new, &old, &new);
     let verb = if is_new { "Create" } else { "Edit" };
     Prepared {
         access: Access::Write(change.path.clone()),
         title: format!("{verb} {name}"),
         diff: Some(diff),
         action: Box::new(change),
+    }
+}
+
+fn diff(name: &str, is_new: bool, before: &str, after: &str) -> String {
+    TextDiff::from_lines(before, after)
+        .unified_diff()
+        .context_radius(3)
+        .header(if is_new { "/dev/null" } else { name }, name)
+        .to_string()
+}
+
+impl Change {
+    fn moved_out(&self, context: &ToolContext, before: &[u8]) -> Option<String> {
+        // What the model just made itself had nobody who could rely on it.
+        let is_new = context.made.lock().unwrap().contains(&self.path);
+        let note = || moved_out::note(&context.root, &self.path, before, &self.after);
+        (!is_new).then(note).flatten()
     }
 }
 
@@ -272,13 +384,33 @@ impl Action for Change {
             None => "Created",
         };
         let mut result = format!("{verb} {name}.");
-        if let Some(before) = &self.before {
+        if self.before.as_ref() == Some(&self.after) {
+            let next = copied::next_step(context, &self.path).unwrap_or_default();
+            result =
+                format!("{name} already had exactly this content, so nothing changed.{next}\n");
+        } else if let Some(before) = &self.before {
             let shown = changed_lines(before, &self.after);
             result.push_str(&format!(
                 " This is how it looks now, so there is no need to read it again:\n{shown}"
             ));
+            result.push_str(&heading::note(&self.path, &self.after, &shown).unwrap_or_default());
+            // All would say that a name is gone, and the first ones know if that is a problem.
+            let note = left::note(context, &self.path, before, &self.after)
+                .await
+                .or_else(|| self.moved_out(context, before))
+                .or_else(|| unused::note(&self.path, before, &self.after))
+                .or_else(|| gone::note(&self.path, before, &self.after));
+            result.push_str(&note.unwrap_or_default());
+        } else {
+            let note = copied::note(context, &self.path, &self.after).await;
+            result.push_str(&note.unwrap_or_default());
         }
-        if let Some(errors) = syntax::new_errors(&self.path, self.before.as_deref(), &self.after) {
+        let before = self.before.as_deref();
+        if !context.tries_values() {
+            result.push_str(&ignored::note(&self.path, before, &self.after).unwrap_or_default());
+        }
+        result.push_str(self.corrected.as_deref().unwrap_or_default());
+        if let Some(errors) = mistakes::note(context, &self.path, before, &self.after) {
             result.push('\n');
             result.push_str(&errors);
         }
@@ -533,5 +665,25 @@ mod tests {
         edit(&project, "one", "two").await;
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[tokio::test]
+    async fn the_two_tools_can_be_mixed_up() {
+        let project = Project::new(&[("a.txt", "one\n"), ("empty.txt", "")]);
+        let new = |path: &str| json!({"path": path, "old_text": "", "new_text": "two\n"});
+        for path in ["b.txt", "empty.txt"] {
+            project.call(&ReadFile, json!({"path": path})).await;
+            let output = project.call(&EditFile, new(path)).await;
+            assert!(!output.is_error, "{}", output.text);
+            assert_eq!(project.text(path), "two\n");
+        }
+        let output = project.call(&WriteFile, new("c.txt")).await;
+        assert!(!output.is_error, "{}", output.text);
+        // The new text may belong next to what is there, so nothing of it may get lost.
+        project.call(&ReadFile, json!({"path": "a.txt"})).await;
+        assert!(project.call(&WriteFile, new("a.txt")).await.is_error);
+        let edit = json!({"path": "a.txt", "old_text": "one", "new_text": "three"});
+        project.call(&WriteFile, edit).await;
+        assert_eq!(project.text("a.txt"), "three\n");
     }
 }

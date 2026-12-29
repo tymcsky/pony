@@ -3,14 +3,18 @@
 
 /// Text that is repeated has to be this long. Shorter repetition can be a line or a table.
 const MIN_CHARS: usize = 3_000;
+/// The same for a part that is as long as a paragraph, which nobody writes twice in a row.
+const MIN_CHARS_OF_LONG: usize = 1_500;
+const LONG: usize = 300;
 /// How often it has to be there.
 const MIN_TIMES: usize = 6;
+const MIN_TIMES_OF_LONG: usize = 4;
 /// The longest part whose repetition is noticed.
-const MAX_PART: usize = 800;
+const MAX_PART: usize = 1_500;
 /// After how many new characters the text is looked at again.
 const STEP: usize = 500;
 /// How much of the text is kept.
-const KEPT: usize = MAX_PART * MIN_TIMES;
+const KEPT: usize = MAX_PART * MIN_TIMES_OF_LONG;
 
 /// Follows one reply while it arrives.
 #[derive(Default)]
@@ -44,7 +48,10 @@ impl Repeats {
 /// How long the part is that `text` repeats at its end.
 fn repeated_part(text: &[char]) -> Option<usize> {
     (1..=MAX_PART).find(|part| {
-        let length = MIN_CHARS.max(part * MIN_TIMES);
+        let length = match *part >= LONG {
+            true => MIN_CHARS_OF_LONG.max(part * MIN_TIMES_OF_LONG),
+            false => MIN_CHARS.max(part * MIN_TIMES),
+        };
         let Some(start) = text.len().checked_sub(length) else {
             return false;
         };
@@ -97,6 +104,10 @@ mod tests {
         let paragraph = (0..100).map(|n| format!("word{n} ")).collect::<String>();
         assert!(paragraph.len() < MAX_PART);
         assert!(notices(&paragraph.repeat(9)));
+        // The longer it is, the sooner it is clear.
+        assert!(paragraph.len() > LONG);
+        assert!(notices(&paragraph.repeat(5)));
+        assert!(!notices(&paragraph.repeat(3)));
     }
 
     #[test]
