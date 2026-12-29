@@ -3,7 +3,6 @@
 use std::process::ExitCode;
 
 use pony_engine::{Checkpoints, Memory, Settings, Skills, settings};
-use pony_providers::MODELS;
 use tokio::time::{Duration, timeout};
 
 use crate::{
@@ -169,15 +168,11 @@ async fn model(settings: &Settings, report: &mut Report) {
         Ok(provider) => provider,
         Err(error) => return report.bad("model", format!("{error:#}")),
     };
-    let model = match (&settings.model, settings.provider) {
-        (Some(model), _) => model.as_str(),
-        (None, settings::Api::Anthropic) => MODELS[0].id,
-        (None, settings::Api::OpenAi) => {
-            return report.bad(
-                "model",
-                "the settings name no model, which this provider needs",
-            );
-        }
+    let Some(model) = settings.default_model() else {
+        return report.bad(
+            "model",
+            "the settings name no model, which this provider needs",
+        );
     };
     let server = settings.base_url.as_deref();
     let server = server.map_or(String::new(), |url| format!(" at {url}"));

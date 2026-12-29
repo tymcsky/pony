@@ -823,6 +823,9 @@ base_url = "http://127.0.0.1:8080"
 model = "local"
 ```
 
+Without `model`, Pony takes the one from `[models]` that has this address. If there are several, or none, it uses
+what the server has loaded, but without the settings of a single model, so name the one that you use.
+
 Pony can also start the server for you, and switch between models that do not fit into the graphics
 memory together. Give it the command, or the script that you use now:
 
