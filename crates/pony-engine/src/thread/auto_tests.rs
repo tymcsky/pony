@@ -241,6 +241,29 @@ async fn commands_that_use_the_tools_of_the_project_are_checked() {
 }
 
 #[tokio::test]
+async fn an_agent_that_mistakes_ponys_folder_for_the_project_hears_where_it_is() {
+    let own = "/home/u/.pony/projects/game-1";
+    let f = Fixture::new(vec![
+        shell(&format!("{own}/tools/engine --path {own}")),
+        Step::Say("Done."),
+    ]);
+    let mut config = f.config();
+    let kind = config.context.shell.kind;
+    let gate = Gate::new(f.root.clone(), config.home.clone(), kind, Rules::default());
+    config.gate = Arc::new(gate.with_tools(Some(format!("{own}/tools").into())));
+    config.gate.set_mode(Mode::Auto);
+    let mut client = Client::new(Thread::start(config).unwrap());
+    client.say("open the game");
+    finish(&mut client).await;
+    let requests = f.requests();
+    let told = results(requests[1].last().unwrap())[0].1.to_string();
+    let place = format!("is in {}.", f.root.display());
+    assert!(told.contains(&place), "{told}");
+    // It should try again, so nothing tells it to go on without the call.
+    assert!(!told.contains("go on without it"), "{told}");
+}
+
+#[tokio::test]
 async fn logs_in_the_projects_own_folder_are_checked() {
     let f = Fixture::new(Vec::new());
     let own = f.root.join(".pony");

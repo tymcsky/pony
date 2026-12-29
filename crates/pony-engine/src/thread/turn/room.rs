@@ -282,9 +282,10 @@ impl Worker {
     /// A model with little room also hears how long the summary can be.
     fn ask_for_summary(&self) -> String {
         let limit = *self.shared.limit.lock().unwrap();
-        match limit.filter(|limit| *limit <= SMALL_CONTEXT) {
+        let ask = match limit.filter(|limit| *limit <= SMALL_CONTEXT) {
             Some(limit) => prompt::short_summary((limit / 48).max(250)),
             None => prompt::SUMMARIZE.into(),
-        }
+        };
+        prompt::with_project_folder(&ask, &self.config.context.root)
     }
 }

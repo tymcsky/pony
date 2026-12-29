@@ -30,6 +30,30 @@ pub(super) fn names_guarded_files(script: &str, root: &Path, free: &[&Path]) -> 
     parts(&script).any(is_own)
 }
 
+/// What to tell the agent if the only fault of a command is that it names `own`, where Pony keeps the
+/// tools and artifacts of the project. A model can take that for the project itself, because both have
+/// the project's name.
+pub(super) fn mistaken_folder(
+    script: &str,
+    root: &Path,
+    free: &[&Path],
+    own: Option<&Path>,
+) -> Option<String> {
+    let own = own?;
+    let with_own: Vec<&Path> = free.iter().copied().chain([own]).collect();
+    if names_guarded_files(script, root, &with_own) {
+        return None;
+    }
+    Some(format!(
+        "This call did not run, because it names {own}, which is not the project folder. Pony only \
+         keeps tools and saved files for the project there. The project with its code is in {root}. \
+         If you meant the project, make the call again with that path. Files that are really in \
+         Pony's folder can be read with read_file.",
+        own = own.display(),
+        root = root.display(),
+    ))
+}
+
 /// Leaves out the files in the project's `.pony` that only hold what programs printed: all in `output`,
 /// and texts and logs next to it. Pony reads nothing from them that could change what it does. Only
 /// full paths count, because a command can go to another folder first.
@@ -131,6 +155,30 @@ mod tests {
 
     fn is_guarded(script: &str) -> bool {
         names_guarded_files(script, Path::new("/work"), &[Path::new(TOOLS)])
+    }
+
+    #[test]
+    fn only_the_folder_that_pony_keeps_for_the_project_is_a_mistake() {
+        let root = Path::new(r"C:\work\game");
+        let tools = Path::new(TOOLS);
+        // Paths of Windows have no parent on other systems.
+        let own = Path::new(r"C:\Users\Some One\.pony\projects\game-1");
+        let told = |script: &str| mistaken_folder(script, root, &[tools], Some(own));
+        for script in [
+            r#"& "C:\Users\Some One\.pony\projects\game-1\tools\a.exe" --path "C:\Users\Some One\.pony\projects\game-1""#,
+            r#"& "C:\Users\Some One\.pony\projects\game-1\start_game.bat""#,
+        ] {
+            let told = told(script).unwrap();
+            assert!(told.contains(r"is in C:\work\game."), "{told}");
+        }
+        for script in [
+            r#"ls "C:\Users\Some One\.pony\projects\other-2""#,
+            r#"cat "C:\Users\Some One\.pony\projects\game-1\..\..\config.toml""#,
+            r#"ls "C:\Users\Some One\.pony\projects\game-1"; cat ~\.pony\config.toml"#,
+            r#"ls "C:\Users\Some One\.pony\projects\game-1"; rm .git\config"#,
+        ] {
+            assert_eq!(told(script), None, "{script}");
+        }
     }
 
     #[test]

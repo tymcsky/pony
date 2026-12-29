@@ -717,8 +717,16 @@ impl Gate {
     fn ask_about(&self, script: &str, reason: String, grant: Grant) -> Verdict {
         let folders = [&self.tools, &self.artifacts].into_iter().flatten();
         let folders: Vec<&Path> = folders.map(PathBuf::as_path).collect();
+        // The tools and the artifacts are next to each other, in what Pony keeps for the project.
+        let own = folders.first().and_then(|folder| folder.parent());
         if !guarded::names_guarded_files(script, &self.root, &folders) {
             return ask(reason, Some(grant));
+        }
+        // Nobody is asked in auto mode, and the agent can put this right itself.
+        if self.mode() == Mode::Auto
+            && let Some(mistaken) = guarded::mistaken_folder(script, &self.root, &folders, own)
+        {
+            return deny(mistaken);
         }
         // In auto mode the agent reads the reason, and can leave out what it names.
         let reason = match self.mode() {

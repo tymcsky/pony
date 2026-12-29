@@ -801,6 +801,8 @@ async fn a_full_conversation_is_summarized() {
     let requests = f.requests();
     let asked = requests[2].last().unwrap().text();
     assert!(asked.contains("replaced by a summary"), "{asked}");
+    let folder = format!("The project folder is {}.", f.root.display());
+    assert!(asked.contains(&folder), "{asked}");
     // The model goes on with only the summary, and still knows what was asked.
     assert_eq!(requests[3].len(), 1);
     let text = requests[3][0].text();
