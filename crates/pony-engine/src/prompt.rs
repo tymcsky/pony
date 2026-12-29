@@ -134,6 +134,19 @@ pub fn short_summary(words: u64) -> String {
     )
 }
 
+/// Tells the model that writes a summary where the project is. The commands before it start there and
+/// seldom name it, but often name the tools in Pony's folder. A model took that for the project.
+pub fn with_project_folder(ask: &str, root: &Path) -> String {
+    ask.replace(
+        "\n</note>",
+        &format!(
+            "\n\nThe project folder is {}. If you name it, write exactly that, also if commands \
+             used programs from another folder.\n</note>",
+            root.display()
+        ),
+    )
+}
+
 /// Stands between what Pony puts in front of a message and the message itself. The last line stands right in front
 /// of it, because a small model took a message without that for the end of the note, and said that it has no task.
 pub const MESSAGE_FOLLOWS: &str = "<note>\nThe text above comes from Pony. What follows is the message of the \
