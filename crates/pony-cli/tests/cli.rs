@@ -221,6 +221,25 @@ fn a_prompt_is_answered() {
 }
 
 #[test]
+fn a_local_server_without_a_model_in_the_settings_is_not_taken_for_claude() {
+    let props = json!({"default_generation_settings": {"n_ctx": 32768}});
+    let server = Server::at("127.0.0.1:0", Some(props), vec![say("Hello.")]);
+    let project = Project::new();
+    fs::create_dir_all(project.home()).unwrap();
+    let url = &server.url;
+    let settings = format!(
+        "base_url = '{url}'\nfinish_check = false\n\
+         [models.qwen]\nbase_url = '{url}'\nmax_thinking_tokens = 700\n"
+    );
+    fs::write(project.home().join("config.toml"), settings).unwrap();
+    let output = project.pony(&server, &["-p", "Greet me"], "");
+    assert_eq!(stdout(&output), "Hello.\n");
+    let request = &server.requests()[0];
+    assert_eq!(request["model"], "qwen");
+    assert_eq!(request["extra_params"]["reasoning_budget_tokens"], 700);
+}
+
+#[test]
 fn a_session_notes_the_version_of_pony() {
     let server = Server::start(vec![say("Hello.")]);
     let project = Project::new();

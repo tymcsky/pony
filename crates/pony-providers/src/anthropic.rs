@@ -155,15 +155,14 @@ impl Provider for Anthropic {
     }
 
     async fn context_size(&self, model: &str) -> Option<u64> {
-        if let Some(info) = model_info(model) {
-            return Some(info.context);
-        }
+        let known = model_info(model).map(|info| info.context);
         if self.is_first_party() {
-            return None;
+            return known;
         }
-        let size = server_context(&self.props().await?);
+        // llama-server answers to every name, also to that of a Claude model.
+        let size = self.props().await.as_ref().and_then(server_context);
         self.is_llama.store(size.is_some(), Ordering::Relaxed);
-        size
+        size.or(known)
     }
 
     fn limits_thinking(&self) -> bool {
@@ -171,10 +170,12 @@ impl Provider for Anthropic {
     }
 
     async fn sees_images(&self, model: &str) -> Option<bool> {
-        if self.is_first_party() || model_info(model).is_some() {
+        if self.is_first_party() {
             return Some(true);
         }
-        self.props().await?["modalities"]["vision"].as_bool()
+        let props = self.props().await;
+        let sees = props.and_then(|props| props["modalities"]["vision"].as_bool());
+        sees.or(model_info(model).map(|_| true))
     }
 
     async fn model_file(&self) -> Option<String> {

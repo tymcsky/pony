@@ -237,16 +237,15 @@ impl Provider for OpenAi {
     }
 
     async fn context_size(&self, model: &str) -> Option<u64> {
-        if let Some(info) = model_info(model) {
-            return Some(info.context);
-        }
+        let known = model_info(model).map(|info| info.context);
         if self.base_url == BASE_URL {
-            return None;
+            return known;
         }
         let size = self.props().await.as_ref().and_then(server_context);
         self.is_llama.store(size.is_some(), Ordering::Relaxed);
         match size {
             Some(size) => Some(size),
+            None if known.is_some() => known,
             None => self.listed(model).await?.size,
         }
     }

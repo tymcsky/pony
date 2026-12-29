@@ -715,6 +715,11 @@ pub fn llama_server<'a>(servers: impl Iterator<Item = &'a ServerProgram>) -> Opt
         })
 }
 
+/// Whether the address is on this computer.
+pub fn is_local(url: &str) -> bool {
+    port(url).is_ok()
+}
+
 /// The port of an address on this computer.
 fn port(url: &str) -> Result<u16, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| format!("{url} is not an address."))?;

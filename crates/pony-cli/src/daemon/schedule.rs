@@ -428,8 +428,8 @@ impl Daemon {
         let project = task.project.as_deref();
         let project = project.and_then(|id| Projects::new(&self.home).find(id).ok());
         let of_project = project.as_ref().and_then(|own| own.text.model.as_ref());
-        let model = task.model.as_ref().or(of_project);
-        let model = model.or(settings.model.as_ref());
+        let model = task.model.as_ref().or(of_project).map(String::as_str);
+        let model = model.or_else(|| settings.default_model());
         let own = model.and_then(|model| ModelSettings::named(&settings.models, model));
         let Some((name, _)) = own.filter(|(_, own)| own.server.is_some()) else {
             let own = own.map(|(_, own)| own).filter(|own| own.has_own_server());

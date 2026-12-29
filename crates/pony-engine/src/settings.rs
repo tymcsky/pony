@@ -5,6 +5,7 @@
 //! values and adds to rule lists. A project can always restrict the agent, but it can loosen
 //! nothing until the user trusts the folder.
 
+mod default_model;
 mod edit;
 
 use std::{

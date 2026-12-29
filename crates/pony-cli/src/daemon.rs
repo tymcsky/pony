@@ -420,7 +420,7 @@ impl Daemon {
             true => MODELS.iter().map(|model| model.id.into()).collect(),
             false => Vec::new(),
         };
-        let model = settings.model.or_else(|| ids.first().cloned());
+        let model = settings.default_model().map(str::to_owned);
         if let Some(model) = &model
             && !ids.contains(model)
         {

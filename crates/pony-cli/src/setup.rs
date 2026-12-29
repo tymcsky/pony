@@ -24,7 +24,6 @@ use pony_protocol::{
     daemon::{Project, SessionInfo},
     new_id, now_ms,
 };
-use pony_providers::MODELS;
 use pony_sandbox::{Options as SandboxOptions, Sandbox};
 use pony_store::{KnownInfos, SessionSummary, Store};
 use pony_tools::{Shell, TOOLS_VARIABLE, ToolContext, WebSearch, builtin, paths};
@@ -432,15 +431,13 @@ impl Session {
     pub fn start(&self, approvals: Approvals) -> anyhow::Result<Thread> {
         let Options { model, effort, .. } = &self.options;
         let Some(id) = &self.resume else {
-            let model = model.clone().or_else(|| self.settings.model.clone());
-            let model = match (model, self.settings.provider) {
-                (Some(model), _) => model,
-                (None, Api::Anthropic) => MODELS[0].id.into(),
-                (None, Api::OpenAi) => bail!(
+            let Some(model) = model.as_deref().or_else(|| self.settings.default_model()) else {
+                bail!(
                     "with provider = \"openai\" you have to choose a model: set model in the \
                      settings, or use --model"
-                ),
+                );
             };
+            let model = model.to_owned();
             let own = ModelSettings::find(&self.settings.models, &model).and_then(|own| own.effort);
             let effort = effort.or(own).or(self.settings.effort);
             let effort = effort.unwrap_or_default();

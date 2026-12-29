@@ -326,3 +326,39 @@ fn raw_replies_only_go_back_to_the_same_server() {
     );
     assert_eq!(message_json(&message, NAME)["content"][0]["text"], "hi");
 }
+
+/// A server on this computer that says `props` about itself.
+async fn local_server(props: &'static str) -> Anthropic {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await.unwrap();
+            let length = props.len();
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n");
+            let answer = format!("{head}connection: close\r\n\r\n{props}");
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    let client = Client::builder().api_key("test").base_url(url).build();
+    Anthropic::new(client.unwrap())
+}
+
+#[tokio::test]
+async fn llama_server_is_asked_even_if_the_model_is_named_like_claude() {
+    let props =
+        r#"{"default_generation_settings": {"n_ctx": 32768}, "modalities": {"vision": false}}"#;
+    let llama = local_server(props).await;
+    assert_eq!(llama.context_size("claude-opus-5-6").await, Some(32768));
+    assert!(llama.limits_thinking());
+    assert_eq!(llama.sees_images("claude-opus-5-6").await, Some(false));
+
+    // A gateway to Claude says nothing of the kind.
+    let gateway = local_server("{}").await;
+    let claude = model_info("claude-opus-5-6").unwrap().context;
+    assert_eq!(gateway.context_size("claude-opus-5-6").await, Some(claude));
+    assert_eq!(gateway.sees_images("claude-opus-5-6").await, Some(true));
+    assert!(!gateway.limits_thinking());
+}
