@@ -76,7 +76,7 @@ impl Worker {
     }
 
     /// How many tokens the next request could have, with these new results.
-    pub(super) fn expected(&self, results: &[Block]) -> u64 {
+    pub(in crate::thread) fn expected(&self, results: &[Block]) -> u64 {
         let len = results.iter().map(|block| match block {
             Block::Text { text } | Block::ToolResult { text, .. } => text.len(),
             _ => 0,

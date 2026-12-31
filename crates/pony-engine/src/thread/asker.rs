@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The longest reply, for a model that says how long its conversations can be.
-const MAX_OUTPUT: u64 = 4_096;
+pub(super) const MAX_OUTPUT: u64 = 4_096;
 
 /// Knows the servers of a thread, and counts what the requests cost.
 pub struct Asker {

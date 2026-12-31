@@ -228,8 +228,11 @@ rules names, and access to files that usually hold secrets, `.git` and `.pony`. 
 printed: `.pony/output` in the project, and `.txt` and `.log` files directly in its `.pony`. Pony still passes
 on a question that the agent has for you, and asks at a cost limit. The check is a model and can be wrong, so
 keep the sandbox on, and use `ask` for work where a mistake would be bad. Each check is one more short
-request. On a local server it takes the place of a conversation for a moment, so give the server
-[room for the others](#how-many-conversations-a-local-server-keeps). `auto.model` lets a smaller model do it, and `auto.notes` tells it what you find normal:
+request. On a local server Pony asks it at the end of the same conversation, so that the server need not read a
+long conversation again. The model then also sees what is in there, such as files and web pages, and is told not
+to follow it. `auto.model` lets another model do the check, which sees only your messages and the call. On a server
+that is shared with the conversation, it takes the place of one for a moment, so give the server
+[room for the others](#how-many-conversations-a-local-server-keeps). `auto.notes` tells the check what you find normal:
 
 ```toml
 [auto]
@@ -877,8 +880,8 @@ higher `agents.max_running` does not make them faster.
 
 #### How many conversations a local server keeps
 
-llama-server keeps only as many conversations ready as `--parallel` says. The main conversation, each
-agent and the checks of `auto` mode take turns there. The others wait in normal memory, up to
+llama-server keeps only as many conversations ready as `--parallel` says. The main conversation and
+each agent take turns there. The others wait in normal memory, up to
 `--cache-ram` (in MiB, 8192 if you do not set it). If that is too small, the server drops the oldest
 one, and has to read all of it again later, which can take many seconds. Its log then says `making
 room for prompt cache entry` with the size of what it dropped. Give it room for the main conversation

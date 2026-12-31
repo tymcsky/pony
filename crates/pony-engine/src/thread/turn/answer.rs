@@ -17,7 +17,7 @@ const HABIT: u32 = 2;
 
 impl Worker {
     /// Whether each reply has to be a call. Only llama-server can make sure of that.
-    pub(super) fn answers_by_call(&self) -> bool {
+    pub(in crate::thread) fn answers_by_call(&self) -> bool {
         let model = self.shared.model.lock().unwrap().0.clone();
         let server = self.config.server(&model);
         let has_habit = self.steer.written_calls >= HABIT
@@ -35,7 +35,7 @@ impl Worker {
 }
 
 /// The tools of a request, with the one for the answer.
-pub(super) fn with_tool(tools: &[ToolSpec]) -> Cow<'_, [ToolSpec]> {
+pub(in crate::thread) fn with_tool(tools: &[ToolSpec]) -> Cow<'_, [ToolSpec]> {
     if tools.is_empty() {
         return Cow::Borrowed(tools);
     }
@@ -75,7 +75,7 @@ pub(in crate::thread) fn in_data(text: &str) -> Option<String> {
 
 /// Makes a normal answer of one that came as data or as a call, and returns it to be shown. Beside other calls it
 /// comes too early, because the model has not seen what they bring.
-pub(super) fn settle(reply: &mut ModelReply) -> Option<ItemKind> {
+pub(in crate::thread) fn settle(reply: &mut ModelReply) -> Option<ItemKind> {
     if reply.stop == Stop::EndTurn
         && let Some(text) = in_data(&reply.message.text())
     {
