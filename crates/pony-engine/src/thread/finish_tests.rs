@@ -195,6 +195,25 @@ async fn work_goes_on_until_nothing_is_left() {
 }
 
 #[tokio::test]
+async fn work_goes_on_if_the_check_misses_the_wish() {
+    let f = Fixture::new(vec![
+        tasks("in_progress"),
+        read("a.txt"),
+        Step::Call(vec![write("c.txt")]),
+        tasks("done"),
+        Step::Say("OK: c.txt | written"),
+        Step::Say("There is nothing left to improve."),
+    ]);
+    let mut client = start(&f, |_| {});
+    client.say("Work on this until I tell you to stop. Begin with c.txt");
+    let (status, events) = client.turn().await;
+    assert_eq!(status, TurnStatus::Completed);
+    let note = last(&f, 5);
+    assert!(note.contains("The person wrote: \"Work on this until I tell you to stop\""));
+    assert!(notices(&events).contains("Going on, because you wrote: Work on this"));
+}
+
+#[tokio::test]
 async fn a_small_request_in_between_does_not_end_it() {
     let mut steps = work();
     steps.extend([

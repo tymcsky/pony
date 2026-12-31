@@ -5,6 +5,7 @@
 //! later, and in long work they are cut so short that nobody could find a mistake in them.
 
 mod patch;
+mod wish;
 
 use std::time::Duration;
 
@@ -196,6 +197,11 @@ impl Worker {
         self.looks.cut_short = false;
         // A small model may take words from the example, or make them up.
         let goes_on = goes_on.filter(|words| is_from_person(&self.shared, words));
+        // It may also miss them. One such answer must not end work that has no end.
+        let goes_on = goes_on.or_else(|| {
+            let request = self.steer.request_text();
+            wish::to_keep_going(&request).map(|words| clip(words, POINT_BYTES))
+        });
         self.looks.goes_on = goes_on.is_some();
         self.looks.open = Some(open.clone());
         if !open.is_empty() {
