@@ -1,6 +1,8 @@
 //! The check of auto mode: the model looks at a call that would ask in another mode. The person is not
 //! asked. What the check does not allow is refused, and the agent goes on without it.
 
+mod in_chat;
+
 use std::{sync::Weak, time::Duration};
 
 use pony_protocol::{
@@ -225,6 +227,9 @@ impl Worker {
             ));
         }
         text.push_str(&format!("\n<call>\n{call}\n</call>\n\n{ending}"));
+        if let Some(chat) = self.chat_for_check(model, &text) {
+            return self.ask_in_chat(&chat, model, cancel).await;
+        }
         let messages = [Message::user(vec![Block::Text { text }])];
         let question = Question {
             // It takes the place in front of the server that the thread has.

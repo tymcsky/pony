@@ -1013,6 +1013,8 @@ mod examples_tests;
 #[cfg(test)]
 mod finish_tests;
 #[cfg(test)]
+mod in_chat_tests;
+#[cfg(test)]
 mod inside_tests;
 #[cfg(test)]
 mod lookup_tests;

@@ -155,23 +155,24 @@ impl SideChat {
     }
 }
 
+/// Results for the calls that the conversation ends with. Each call needs one, but they are not there yet.
+pub(super) fn open_results(messages: &[Message]) -> Vec<Block> {
+    let last = messages.last().filter(|last| last.role == Role::Assistant);
+    let calls = last.into_iter().flat_map(Message::tool_uses);
+    calls
+        .map(|call| Block::ToolResult {
+            tool_use_id: call.id.into(),
+            text: "[This call has not finished yet.]".into(),
+            image: None,
+            is_error: false,
+        })
+        .collect()
+}
+
 /// The conversation so far, with the questions after it.
 fn messages(known: &[Message], rounds: &[(String, String)], question: &str) -> Vec<Message> {
     let mut messages = known.to_vec();
-    // Each call needs a result, but these are not there yet.
-    let open: Vec<Block> = match messages.last() {
-        Some(last) if last.role == Role::Assistant => last
-            .tool_uses()
-            .map(|call| Block::ToolResult {
-                tool_use_id: call.id.into(),
-                text: "[This call has not finished yet.]".into(),
-                image: None,
-                is_error: false,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let mut blocks = open;
+    let mut blocks = open_results(&messages);
     let answered = rounds
         .iter()
         .map(|(asked, answer)| (asked.as_str(), Some(answer)));
